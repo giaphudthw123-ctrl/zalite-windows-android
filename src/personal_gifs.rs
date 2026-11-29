@@ -106,7 +106,10 @@ pub fn import(root: &Path, source: &Path) -> Result<PersonalGif> {
     if bytes.len() as u64 > MAX_GIF_BYTES {
         bail!("GIF vượt quá 8 MB");
     }
-    let (width, height) = gif_dimensions(&bytes)?;
+    let dimensions = ctdozlite_core::gif_animation_info(&bytes)
+        .context("GIF lỗi cấu trúc hoặc vượt giới hạn 300 khung hình/64 triệu điểm ảnh cộng dồn")?
+        .dimensions;
+    let (width, height) = (dimensions.width, dimensions.height);
     image::load_from_memory_with_format(&bytes, ImageFormat::Gif)
         .context("Không giải mã được GIF")?;
 
@@ -167,6 +170,37 @@ pub fn remove(root: &Path, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_rejects_small_gif_with_excessive_frames_before_publication() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "personal-gif-budget-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("many-frames.gif");
+        let mut encoder =
+            image::codecs::gif::GifEncoder::new(std::fs::File::create(&source).unwrap());
+        for _ in 0..=ctdozlite_core::MAX_GIF_FRAMES {
+            encoder
+                .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                    1,
+                    1,
+                    image::Rgba([255, 0, 0, 255]),
+                )))
+                .unwrap();
+        }
+        drop(encoder);
+        let result = import(&root, &source);
+        let published = gallery_dir(&root).exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err(), "301-frame GIF was accepted");
+        assert!(!published, "Rejected import created library data");
+    }
 
     #[test]
     fn import_lists_and_removes_local_gif() {

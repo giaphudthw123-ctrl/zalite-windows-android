@@ -1,6 +1,9 @@
 //! Pure local rules shared by desktop and mobile clients.
 //! No UI, account, network, or platform storage dependency belongs here.
 
+mod gif;
+pub use gif::{gif_animation_info, GifAnimationInfo, MAX_GIF_FRAMES, MAX_GIF_RENDER_PIXELS};
+
 pub const MAX_GIF_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_GIF_PIXELS: u64 = 4_000_000;
 pub const MAX_QUICK_TEMPLATES: usize = 100;

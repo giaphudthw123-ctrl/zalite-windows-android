@@ -94,6 +94,7 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
     private String galleryProblem="";
     private AlertDialog gifPickerDialog;
     private AlertDialog gifMessagePreview;
+    private AlertDialog gifImportError;
     private Runnable refreshGifPicker;
     private MobileShell mobileShell;
     private View gifSection,templateSection,updateSection;
@@ -218,7 +219,7 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
 
     private int pixels(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void showTools(){viewChanged();setContentView(toolsRoot);toolsRoot.requestApplyInsets();}
-    @Override public void viewChanged(){sendViewGeneration++;if(sendConfirmation!=null&&sendConfirmation.isShowing())sendConfirmation.cancel();previewGeneration++;stopGif(gifPreview);if(gifPickerDialog!=null)gifPickerDialog.cancel();if(gifMessagePreview!=null)gifMessagePreview.cancel();}
+    @Override public void viewChanged(){sendViewGeneration++;if(sendConfirmation!=null&&sendConfirmation.isShowing())sendConfirmation.cancel();previewGeneration++;stopGif(gifPreview);if(gifPickerDialog!=null)gifPickerDialog.cancel();if(gifMessagePreview!=null)gifMessagePreview.cancel();if(gifImportError!=null)gifImportError.cancel();}
     private void openUtility(String section) {
         if(section.equals("privacy")){showPrivacy();return;}
         showTools();
@@ -491,7 +492,16 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
                 renderGallery();
             });
         } catch (Exception error) {
-            runOnUiThread(() -> {if(!isDestroyed())status.setText("Không nhập được GIF. Kiểm tra quyền đọc và định dạng; tối đa 8 MiB/tệp, 100 GIF hoặc 256 MiB cho thư viện.");});
+            runOnUiThread(() -> {
+                if(isDestroyed())return;
+                String reason="Kiểm tra quyền đọc/định dạng. Giới hạn: 8 MiB/tệp, ảnh 4 triệu điểm ảnh, 300 khung hình và 64 triệu điểm ảnh cộng dồn. Thư viện tối đa 100 GIF/256 MiB. Thư viện cũ được giữ nguyên.";
+                status.setText("Không nhập được GIF. "+reason);
+                if(uiLifecycle.accepts(importTicket)&&!isFinishing()){
+                    if(gifImportError!=null)gifImportError.cancel();
+                    AlertDialog dialog=new CaptureProtection.Builder(this).setTitle("Không nhập được GIF").setMessage(reason).setPositiveButton("Đóng",null).create();
+                    gifImportError=dialog;dialog.setOnDismissListener(value->{if(gifImportError==dialog)gifImportError=null;});dialog.show();
+                }
+            });
         }
         });
     }
@@ -693,7 +703,7 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
     private static void stopGif(ImageView view){if(view!=null){Drawable old=view.getDrawable();if(old instanceof AnimatedImageDrawable)((AnimatedImageDrawable)old).stop();view.setImageDrawable(null);view.setOnClickListener(null);}}
     private Drawable decodeGif(byte[] bytes) throws Exception {return decodeGif(bytes,nativeGifDimensions(bytes));}
     private Drawable decodeGif(byte[] bytes,long dimensions) throws Exception {
-        if(dimensions==0)throw new java.io.IOException("GIF không hợp lệ");
+        if(dimensions==0)throw new java.io.IOException("GIF lỗi cấu trúc hoặc vượt ngân sách ảnh động");
         return ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)),(decoder,info,source)->{
             if(!"image/gif".equals(info.getMimeType()))throw new IllegalArgumentException("Không phải GIF");
             int width=info.getSize().getWidth(),height=info.getSize().getHeight();double scale=Math.min(1.0,384.0/Math.max(width,height));decoder.setTargetSize(Math.max(1,(int)(width*scale)),Math.max(1,(int)(height*scale)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);decoder.setOnPartialImageListener(error->false);

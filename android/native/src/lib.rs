@@ -280,14 +280,20 @@ pub extern "system" fn Java_org_ctdozlite_mobile_MainActivity_nativeGifDimension
     _receiver: JObject,
     bytes: JByteArray,
 ) -> jlong {
+    if !env
+        .get_array_length(&bytes)
+        .is_ok_and(|length| length > 0 && length as u64 <= ctdozlite_core::MAX_GIF_BYTES)
+    {
+        return 0;
+    }
     let Ok(bytes) = env.convert_byte_array(bytes) else {
         return 0;
     };
     if bytes.len() as u64 > ctdozlite_core::MAX_GIF_BYTES {
         return 0;
     }
-    ctdozlite_core::gif_dimensions(&bytes)
-        .map(|size| ((size.width as jlong) << 32) | size.height as jlong)
+    ctdozlite_core::gif_animation_info(&bytes)
+        .map(|info| ((info.dimensions.width as jlong) << 32) | info.dimensions.height as jlong)
         .unwrap_or(0)
 }
 

@@ -16,7 +16,7 @@ impl PhotoSnapshot {
     /// Bind a bounded GIF snapshot to the library content identity supplied by the caller.
     ///
     /// # Errors
-    /// Rejects invalid size, GIF header/pixel bounds or a mismatching SHA-256 identity.
+    /// Rejects invalid size, GIF structure/animation budgets or a mismatching SHA-256 identity.
     /// Callers must also run their full decoder before allowing confirmation.
     pub fn from_gif(expected: &str, bytes: Vec<u8>) -> Result<Self> {
         use sha2::{Digest, Sha256};
@@ -24,8 +24,9 @@ impl PhotoSnapshot {
             !bytes.is_empty() && bytes.len() as u64 <= ctdozlite_core::MAX_GIF_BYTES,
             "invalid GIF size"
         );
-        let dimensions = ctdozlite_core::gif_dimensions(&bytes)
-            .ok_or_else(|| anyhow::anyhow!("invalid GIF dimensions"))?;
+        let dimensions = ctdozlite_core::gif_animation_info(&bytes)
+            .ok_or_else(|| anyhow::anyhow!("invalid GIF structure or animation budget"))?
+            .dimensions;
         let digest = Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -379,11 +380,22 @@ mod tests {
     fn photo_budget_is_released_by_terminal_result_and_cancel() {
         let mut ledger = Ledger::default();
         let mut bytes = sample().bytes().to_vec();
-        bytes.resize(8 * 1024 * 1024, 0);
+        bytes.pop();
+        bytes.extend([0x21, 0xfe]);
+        while bytes.len() + 258 < 8 * 1024 * 1024 {
+            bytes.push(255);
+            bytes.extend([0; 255]);
+        }
+        let remaining = 8 * 1024 * 1024 - bytes.len() - 3;
+        assert!((1..=255).contains(&remaining));
+        bytes.push(remaining as u8);
+        bytes.extend(vec![0; remaining]);
+        bytes.extend([0, 0x3b]);
+        assert_eq!(bytes.len(), 8 * 1024 * 1024);
         let first = ledger
             .prepare_photo(1, "100", "200", false, "", photo(bytes.clone()))
             .unwrap();
-        bytes[3551] = 1;
+        bytes[3553] = 1;
         let second = ledger
             .prepare_photo(1, "100", "201", false, "", photo(bytes))
             .unwrap();
