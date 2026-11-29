@@ -392,3 +392,93 @@ async fn encrypted_response_envelopes_preserve_success_and_inner_rejection() {
     );
     assert_eq!(fixture.finish().len(), 1);
 }
+
+#[tokio::test]
+async fn confirmed_gif_snapshot_survives_draft_mutation_and_unknown_outcome_blocks_retry() {
+    use crate::outgoing::{Ledger, Phase, PhotoSnapshot};
+    use sha2::{Digest, Sha256};
+    let original = include_bytes!("../../../docs/verification/sample-animated-48x48.gif").to_vec();
+    let digest = Sha256::digest(&original)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    for acknowledged in [true, false] {
+        let fixture = Fixture::start(vec![
+            uploaded().to_string(),
+            if acknowledged {
+                json!({"error_code":0,"data":{"msgId":"snapshot-id"}}).to_string()
+            } else {
+                "{}".into()
+            },
+        ]);
+        let mut source = original.clone();
+        let snapshot = PhotoSnapshot::from_gif(&digest, source.clone()).unwrap();
+        let mut ledger = Ledger::default();
+        let id = ledger
+            .prepare_photo(1, "100", "200", false, "caption", snapshot)
+            .unwrap();
+        source.fill(0);
+        let intent = ledger.begin(id, 1).unwrap();
+        assert!(ledger.begin(id, 1).is_err());
+        let photo = intent.photo.as_ref().unwrap();
+        let file_name = format!("{}.gif", photo.digest());
+        let payload = PhotoInput {
+            bytes: photo.bytes(),
+            file_name: &file_name,
+            mime: "image/gif",
+            caption: &intent.text,
+            width: photo.width(),
+            height: photo.height(),
+            original: true,
+        };
+        let result = photo_transport::send_photo_if_current(
+            &fixture.session(),
+            &intent.target,
+            intent.group,
+            &payload,
+            intent.id,
+            PhotoPolicy::Companion,
+            || true,
+        )
+        .await;
+        let phase = match result {
+            Ok(receipt) => crate::outgoing::response_phase(&receipt.response),
+            Err(_) => Phase::Unknown,
+        };
+        assert_eq!(
+            phase,
+            if acknowledged {
+                Phase::Accepted
+            } else {
+                Phase::Unknown
+            }
+        );
+        ledger.finish(id, phase);
+        let stored = ledger.get(id, 1).unwrap().photo.as_ref().unwrap();
+        assert!(stored.bytes().is_empty());
+        assert_eq!(stored.original_len(), original.len());
+        assert_eq!(stored.digest(), digest);
+        let requests = fixture.finish();
+        assert_eq!(requests.len(), 2);
+        let uploaded_body = &requests[0].body;
+        let start = uploaded_body
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap()
+            + 4;
+        assert_eq!(&uploaded_body[start..start + original.len()], &original);
+        assert_eq!(requests[1].params["clientId"], id);
+        if !acknowledged {
+            assert!(ledger
+                .prepare_photo(
+                    1,
+                    "100",
+                    "200",
+                    false,
+                    "caption",
+                    PhotoSnapshot::from_gif(&digest, original.clone()).unwrap()
+                )
+                .is_err());
+        }
+    }
+}

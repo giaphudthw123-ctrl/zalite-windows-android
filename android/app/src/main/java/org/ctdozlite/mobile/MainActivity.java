@@ -53,11 +53,13 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
     private native String nativeRecentConversations();
     private native void nativeRecentCancel();
     private native String nativePrepareSend(String account,String target,boolean group,String text);
+    private native String nativePreparePhoto(String account,String target,boolean group,String caption,String digest,byte[] bytes);
     private native String nativeConfirmSend(long ticket);
     private native void nativeCancelSendPreview(long ticket);
     private native String nativeSendStatus(String account,String target,boolean group);
     private AlertDialog sendConfirmation;
     private boolean sendPreparing;
+    private long sendViewGeneration;
     private boolean recentLoading;
     private boolean sessionSaving;
     private final UiLifecycle uiLifecycle = new UiLifecycle();
@@ -91,6 +93,7 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
     private boolean galleryReady;
     private String galleryProblem="";
     private AlertDialog gifPickerDialog;
+    private AlertDialog gifMessagePreview;
     private Runnable refreshGifPicker;
     private MobileShell mobileShell;
     private View gifSection,templateSection,updateSection;
@@ -215,7 +218,7 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
 
     private int pixels(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void showTools(){viewChanged();setContentView(toolsRoot);toolsRoot.requestApplyInsets();}
-    @Override public void viewChanged(){previewGeneration++;stopGif(gifPreview);if(gifPickerDialog!=null)gifPickerDialog.cancel();}
+    @Override public void viewChanged(){sendViewGeneration++;if(sendConfirmation!=null&&sendConfirmation.isShowing())sendConfirmation.cancel();previewGeneration++;stopGif(gifPreview);if(gifPickerDialog!=null)gifPickerDialog.cancel();if(gifMessagePreview!=null)gifMessagePreview.cancel();}
     private void openUtility(String section) {
         if(section.equals("privacy")){showPrivacy();return;}
         showTools();
@@ -263,7 +266,7 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
     }
     @Override protected void onStop() {
         uiLifecycle.stop();
-        previewGeneration++;stopGif(gifPreview);if(gifPickerDialog!=null)gifPickerDialog.cancel();
+        viewChanged();
         for(AlertDialog dialog:new ArrayList<>(templateDialogs))dialog.cancel();
         if(sendConfirmation!=null)sendConfirmation.cancel();
         nativeRecentCancel();
@@ -337,33 +340,52 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
         catch(Exception error){done.accept(sendResult("error","Không đọc được trạng thái lượt gửi."));}
     }
     @Override public void request(String account,String target,boolean group,String name,String text,java.util.function.Consumer<org.json.JSONObject> done) {
+        prepareMessage(account,target,group,name,text,null,false,done);
+    }
+    @Override public void requestPhoto(String account,String target,boolean group,String name,String text,GifChoice photo,boolean localDemo,java.util.function.Consumer<org.json.JSONObject> done) {
+        prepareMessage(account,target,group,name,text,photo,localDemo,done);
+    }
+    private void prepareMessage(String account,String target,boolean group,String name,String text,GifChoice photo,boolean localDemo,java.util.function.Consumer<org.json.JSONObject> done) {
         if(sendPreparing){done.accept(sendResult("error","Đang xử lý lượt gửi trước."));return;}
-        sendPreparing=true;final long uiTicket=uiLifecycle.ticket();
+        sendPreparing=true;final long uiTicket=uiLifecycle.ticket();final long viewTicket=sendViewGeneration;
         new Thread(()->{
             org.json.JSONObject parsed;
-            try{parsed=new org.json.JSONObject(nativePrepareSend(account,target,group,text));}catch(Exception error){parsed=sendResult("error","Không chuẩn bị được lượt gửi.");}
+            try {
+                if(photo==null)parsed=new org.json.JSONObject(nativePrepareSend(account,target,group,text));
+                else {
+                    byte[] bytes=gifFiles().read(photo.id);decodeGif(bytes);
+                    if(localDemo){long dimensions=nativeGifDimensions(bytes);parsed=sendResult("prepared",null);parsed.put("kind","gif").put("photo_hash",photo.id).put("bytes",bytes.length).put("width",dimensions>>>32).put("height",dimensions&0xffffffffL);}
+                    else parsed=new org.json.JSONObject(nativePreparePhoto(account,target,group,text,photo.id,bytes));
+                }
+            }catch(Exception error){parsed=sendResult("error","Không chuẩn bị được lượt gửi. GIF có thể thiếu, bị thay đổi hoặc vượt giới hạn; bản nháp được giữ.");}
             final org.json.JSONObject prepared=parsed;
             runOnUiThread(()->{
                 long ticket=prepared.optLong("ticket");
-                if(!uiLifecycle.accepts(uiTicket)||isFinishing()||isDestroyed()){if(ticket!=0)nativeCancelSendPreview(ticket);sendPreparing=false;return;}
-                if(!prepared.optString("phase").equals("prepared")||ticket==0){sendPreparing=false;done.accept(prepared);return;}
-                sendConfirmation=new CaptureProtection.Builder(this).setTitle("Xác nhận gửi thử nghiệm")
-                    .setMessage("Từ tài khoản: "+account+"\nĐến: "+SendStatus.previewName(name)+"\nMã "+(group?"nhóm: ":"liên hệ: ")+target+"\n\n"+text+"\n\nLuồng Android chưa được kiểm chứng với tài khoản thật. Nếu mất phản hồi, không tự gửi lại; hãy kiểm tra lịch sử trước.")
-                    .setNegativeButton("Hủy",(dialog,which)->{nativeCancelSendPreview(ticket);sendPreparing=false;done.accept(sendResult("cancelled",null));})
-                    .setOnCancelListener(dialog->{nativeCancelSendPreview(ticket);sendPreparing=false;done.accept(sendResult("cancelled",null));})
-                    .setPositiveButton("Gửi một lần",(dialog,which)->{
-                        if(!uiLifecycle.accepts(uiTicket)){nativeCancelSendPreview(ticket);sendPreparing=false;done.accept(sendResult("cancelled",null));return;}
+                Runnable cancel=()->{if(!localDemo&&ticket!=0)nativeCancelSendPreview(ticket);if(photo!=null&&photo.sendTicket.equals(Long.toString(ticket)))photo.sendTicket="";sendPreparing=false;};
+                if(!uiLifecycle.accepts(uiTicket)||viewTicket!=sendViewGeneration||isFinishing()||isDestroyed()){cancel.run();if(!isDestroyed())done.accept(sendResult("cancelled",null));return;}
+                if(!prepared.optString("phase").equals("prepared")||(!localDemo&&ticket==0)){sendPreparing=false;done.accept(prepared);return;}
+                if(photo!=null&&!photo.id.equals(prepared.optString("photo_hash"))){cancel.run();done.accept(sendResult("error","Bản sao GIF không khớp lựa chọn; chưa gửi."));return;}
+                if(photo!=null&&!localDemo)photo.sendTicket=Long.toString(ticket);
+                String image=photo==null?"":"\nGIF: "+SendStatus.previewName(photo.name)+"\n"+prepared.optLong("bytes")+" byte • "+prepared.optInt("width")+"×"+prepared.optInt("height")+"\nMã tệp: "+photo.id.substring(0,12)+"…\n"+(localDemo?"GIF thử trên máy.":"Tệp đã chốt thành bản sao trước xác nhận.")+"\n";
+                String warning=localDemo?"Chỉ thêm dữ liệu mẫu trên máy, không gửi qua Zalo.":"Luồng Android chưa kiểm chứng bằng tài khoản thật. Nếu mất phản hồi, không tự gửi lại; hãy kiểm tra lịch sử trước.";
+                sendConfirmation=new CaptureProtection.Builder(this).setTitle(localDemo?"GIF trong bản xem thử":"Xác nhận gửi thử nghiệm")
+                    .setMessage((localDemo?"Dữ liệu thử":"Từ tài khoản: "+account)+"\nĐến: "+SendStatus.previewName(name)+"\nMã "+(group?"nhóm: ":"liên hệ: ")+target+image+"\n\n"+text+"\n\n"+warning)
+                    .setNegativeButton("Hủy",(dialog,which)->{cancel.run();done.accept(sendResult("cancelled",null));})
+                    .setOnCancelListener(dialog->{cancel.run();done.accept(sendResult("cancelled",null));})
+                    .setPositiveButton(localDemo?"Thêm GIF thử":"Gửi một lần",(dialog,which)->{
+                        if(!uiLifecycle.accepts(uiTicket)||viewTicket!=sendViewGeneration){cancel.run();done.accept(sendResult("cancelled",null));return;}
+                        if(sendConfirmation!=null)sendConfirmation.dismiss();
+                        if(localDemo){cancel.run();org.json.JSONObject result=sendResult("local_demo",null);try{result.put("kind","gif").put("photo_hash",photo.id);}catch(org.json.JSONException error){throw new IllegalStateException(error);}done.accept(result);return;}
                         new Thread(()->{
                             org.json.JSONObject result;
                             try{result=new org.json.JSONObject(nativeConfirmSend(ticket));}catch(Exception error){result=sendResult("unknown",null);}
                             final org.json.JSONObject receipt=result;
                             runOnUiThread(()->{sendPreparing=false;if(uiLifecycle.accepts(uiTicket)&&!isFinishing()&&!isDestroyed())done.accept(receipt);});
-                        },"confirmed-text-send").start();
+                        },"confirmed-message-send").start();
                     }).create();
-                sendConfirmation.setOnDismissListener(dialog->sendConfirmation=null);
-                sendConfirmation.show();
+                sendConfirmation.setOnDismissListener(dialog->sendConfirmation=null);sendConfirmation.show();
             });
-        },"prepare-text-send").start();
+        },"prepare-message-send").start();
     }
     private void showLogin() {
         if(sessionSaving){Toast.makeText(this,"Đang bảo vệ phiên. Vui lòng chờ lưu xong.",Toast.LENGTH_SHORT).show();return;}
@@ -627,6 +649,13 @@ public final class MainActivity extends Activity implements MobileShell.SendActi
         stopGif(gifPreview);
         gifPreview.setImageDrawable(drawable);
         if (drawable instanceof AnimatedImageDrawable) {((AnimatedImageDrawable) drawable).setRepeatCount(1);((AnimatedImageDrawable) drawable).start();}
+    }
+    @Override public void previewGif(String id,String name) {
+        if(gifMessagePreview!=null)gifMessagePreview.cancel();
+        final long ticket=uiLifecycle.ticket();final int generation=++previewGeneration;
+        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setContentDescription("GIF từ thư viện trên máy");content.addView(image,new LinearLayout.LayoutParams(-1,pixels(200)));TextView note=new TextView(this);note.setText("Đang đọc GIF cục bộ…");content.addView(note);
+        AlertDialog dialog=new CaptureProtection.Builder(this).setTitle(SendStatus.previewName(name)).setView(content).setNegativeButton("Đóng",null).create();gifMessagePreview=dialog;dialog.setOnDismissListener(value->{previewGeneration++;stopGif(image);if(gifMessagePreview==dialog)gifMessagePreview=null;});dialog.show();
+        GIF_IO.execute(()->{if(generation!=previewGeneration)return;try{Drawable drawable=decodeGif(gifFiles().read(id));runOnUiThread(()->{if(!dialog.isShowing()||!uiLifecycle.accepts(ticket)||generation!=previewGeneration)return;image.setImageDrawable(drawable);if(drawable instanceof AnimatedImageDrawable){((AnimatedImageDrawable)drawable).setRepeatCount(1);((AnimatedImageDrawable)drawable).start();}note.setText("Bản GIF trên máy • chạm ảnh để phát lại.");image.setOnClickListener(v->{if(drawable instanceof AnimatedImageDrawable)((AnimatedImageDrawable)drawable).start();});});}catch(Exception error){runOnUiThread(()->{if(dialog.isShowing())note.setText("GIF cục bộ đã bị xóa, thay đổi hoặc không đọc được.");});}});
     }
     @Override public void gif(String recipient,java.util.function.Consumer<GifChoice> select) {
         if(gifPickerDialog!=null&&gifPickerDialog.isShowing())return;

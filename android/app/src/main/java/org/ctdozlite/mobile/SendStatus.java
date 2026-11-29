@@ -3,6 +3,8 @@ package org.ctdozlite.mobile;
 /** Transport acknowledgement is never presented as delivered or read. */
 final class SendStatus {
     static boolean canClearDraft(String draft,String sent,String phase) { return phase.equals("accepted")&&!sent.isEmpty()&&draft.equals(sent); }
+    static boolean canClearGif(String current,String sent,String phase) { return phase.equals("accepted")&&!sent.isEmpty()&&current.equals(sent); }
+    static boolean canApplyGifReceipt(String current,String pendingTicket,String sent,String receiptTicket,String phase){return canClearGif(current,sent,phase)&&!pendingTicket.isEmpty()&&pendingTicket.equals(receiptTicket);}
     static String previewName(String name) {
         StringBuilder clean=new StringBuilder();
         name.codePoints().limit(160).forEach(code->{int type=Character.getType(code);clean.appendCodePoint(type==Character.CONTROL||type==Character.FORMAT||type==Character.LINE_SEPARATOR||type==Character.PARAGRAPH_SEPARATOR?' ':code);});

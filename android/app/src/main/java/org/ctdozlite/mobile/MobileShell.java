@@ -14,6 +14,8 @@ final class MobileShell {
         void template(String recipient,java.util.function.Consumer<String> insert);
         void gif(String recipient,java.util.function.Consumer<GifChoice> select);
         void request(String account,String target,boolean group,String name,String text,java.util.function.Consumer<org.json.JSONObject> done);
+        void requestPhoto(String account,String target,boolean group,String name,String text,GifChoice photo,boolean localDemo,java.util.function.Consumer<org.json.JSONObject> done);
+        void previewGif(String id,String name);
         void status(String account,String target,boolean group,java.util.function.Consumer<org.json.JSONObject> done);
     }
     private final SendActions sends;
@@ -167,6 +169,7 @@ final class MobileShell {
             LinearLayout bubble=new LinearLayout(activity);bubble.setOrientation(LinearLayout.VERTICAL);bubble.setPadding(dp(12),dp(9),dp(12),dp(7));bubble.setBackground(background(outgoing?0xffd9eaff:Color.WHITE,12));
             TextView content=text(message.optString("text"),16,0xff172334);content.setMaxWidth(activity.getResources().getDisplayMetrics().widthPixels-dp(80));bubble.addView(content);bubble.addView(text(time(message.optLong("ts")),10,muted));line.addView(bubble);messages.addView(line);
             if(message.has("send_state"))bubble.addView(text(SendStatus.describe(message.optString("send_state")),10,muted));
+            if(message.has("gif_id")){Button preview=new Button(activity);preview.setAllCaps(false);preview.setText("GIF • Xem ảnh động");preview.setOnClickListener(v->sends.previewGif(message.optString("gif_id"),message.optString("gif_name","GIF")));bubble.addView(preview);}
         }
         scroll.post(()->scroll.fullScroll(android.view.View.FOCUS_DOWN));
         LinearLayout toolbar=new LinearLayout(activity);toolbar.setGravity(Gravity.CENTER_VERTICAL);toolbar.setPadding(dp(4),0,dp(4),0);toolbar.setBackgroundColor(0xfff7f9fc);
@@ -175,7 +178,7 @@ final class MobileShell {
         String key=(entry.optBoolean("group")?"g:":"u:")+entry.optString("id");
         final boolean demoChat=demo;final String account=conversationAccount;
         LinearLayout attachment=new LinearLayout(activity);attachment.setGravity(Gravity.CENTER_VERTICAL);attachment.setPadding(dp(12),0,dp(8),0);attachment.setBackgroundColor(0xffeef4fc);TextView attachmentLabel=text("",13,0xff526479);attachment.addView(attachmentLabel,new LinearLayout.LayoutParams(0,-2,1));TextView removeGif=text("×",26,blue);removeGif.setGravity(Gravity.CENTER);removeGif.setContentDescription("Bỏ GIF khỏi bản nháp");attachment.addView(removeGif,new LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(attachment);
-        Runnable renderAttachment=()->{GifChoice choice=gifDrafts.get(key);attachment.setVisibility(choice==null?android.view.View.GONE:android.view.View.VISIBLE);if(choice!=null)attachmentLabel.setText("GIF: "+choice.name+" • "+choice.width+"×"+choice.height+"\nĐã chọn trên máy • gửi GIF chưa hỗ trợ");};renderAttachment.run();
+        Runnable renderAttachment=()->{GifChoice choice=gifDrafts.get(key);attachment.setVisibility(choice==null?android.view.View.GONE:android.view.View.VISIBLE);if(choice!=null)attachmentLabel.setText("GIF: "+choice.name+" • "+choice.width+"×"+choice.height+"\nCần xác nhận trước khi gửi");};renderAttachment.run();
         LinearLayout composer=new LinearLayout(activity);composer.setGravity(Gravity.CENTER_VERTICAL);composer.setPadding(dp(4),dp(4),dp(4),dp(4));
         EditText input=new EditText(activity);input.setTextSize(16);input.setPadding(dp(12),dp(10),dp(12),dp(10));input.setBackground(background(0xfff1f4f8,20));input.setMinLines(2);input.setMaxLines(5);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4000)});input.setHint(demoChat?"Nhập tin thử…":"Tin nhắn");input.setText(drafts.getOrDefault(key,""));composer.addView(input,new LinearLayout.LayoutParams(0,-2,1));
         ImageButton send=icon(12,demoChat?"Gửi tin thử trên máy":"Gửi tin nhắn",blue,()->{});composer.addView(send,new LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(composer);
@@ -185,7 +188,7 @@ final class MobileShell {
         gif.setOnClickListener(v->sends.gif(entry.optString("name"),choice->{
             if(!inConversation||composition!=composerGeneration||!activeConversationKey.equals(key)||!conversationAccount.equals(account)||demo!=demoChat)return;
             if(!gifDrafts.containsKey(key)&&gifDrafts.size()>=32){result.setText("Đã có 32 bản nháp GIF; hãy bỏ bớt trước khi chọn thêm.");return;}
-            gifDrafts.put(key,choice);renderAttachment.run();result.setText("GIF chỉ ở bản nháp, chưa gửi. Bỏ GIF để gửi tin chữ.");
+            gifDrafts.put(key,choice);renderAttachment.run();result.setText("GIF đã chọn • bấm gửi để xem trước và xác nhận.");
         }));
         quick.setOnClickListener(v->{
             String expected=input.getText().toString();int start=Math.max(0,input.getSelectionStart()),end=Math.max(start,input.getSelectionEnd());
@@ -195,18 +198,20 @@ final class MobileShell {
             });
         });
         ImageButton check=icon(8,"Trạng thái lượt gửi",muted,()->{});toolbar.addView(check,new LinearLayout.LayoutParams(dp(48),dp(48)));
-        check.setOnClickListener(v->{if(demoChat)result.setText(SendStatus.describe("local_demo"));else sends.status(account,entry.optString("id"),entry.optBoolean("group"),value->{String phase=value.optString("phase");result.setText(value.optString("message",SendStatus.describe(phase)));send.setEnabled(!phase.equals("sending"));if(SendStatus.canClearDraft(input.getText().toString(),value.optString("text"),phase)){drafts.remove(key);input.setText("");}});});
+        check.setOnClickListener(v->{if(demoChat)result.setText(SendStatus.describe("local_demo"));else sends.status(account,entry.optString("id"),entry.optBoolean("group"),value->{String phase=value.optString("phase");result.setText(value.optString("message",SendStatus.describe(phase)));send.setEnabled(!phase.equals("sending"));GifChoice current=gifDrafts.get(key);boolean matches=current==null?value.optString("kind").equals("text"):value.optString("kind").equals("gif")&&SendStatus.canApplyGifReceipt(current.id,current.sendTicket,value.optString("photo_hash"),value.optString("ticket"),phase);if(matches&&SendStatus.canClearDraft(input.getText().toString(),value.optString("text"),phase)){drafts.remove(key);input.setText("");}if(current!=null&&matches&&SendStatus.canClearGif(current.id,value.optString("photo_hash"),phase)){gifDrafts.remove(key);renderAttachment.run();}});});
         input.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){drafts.put(key,s.toString());}public void afterTextChanged(android.text.Editable e){}});
         send.setOnClickListener(v->{
-            if(gifDrafts.containsKey(key)){result.setText("Gửi GIF qua Zalo chưa hỗ trợ ở bản này. Bỏ GIF để gửi tin chữ.");return;}
-            String content=input.getText().toString();if(content.trim().isEmpty())return;send.setEnabled(false);
+            final GifChoice selectedGif=gifDrafts.get(key);
+            String content=input.getText().toString();if(content.trim().isEmpty()&&selectedGif==null)return;send.setEnabled(false);gif.setEnabled(false);quick.setEnabled(false);removeGif.setEnabled(false);
             java.util.function.Consumer<org.json.JSONObject> completed=value->{
-                send.setEnabled(true);String phase=value.optString("phase");result.setText(value.optString("message",SendStatus.describe(phase)));
-                if((phase.equals("accepted")||phase.equals("local_demo"))&&demo==demoChat&&conversationAccount.equals(account)){
-                    try{org.json.JSONArray list=entry.optJSONArray("messages");if(list==null){list=new org.json.JSONArray();entry.put("messages",list);}long now=System.currentTimeMillis();list.put(new org.json.JSONObject().put("id",value.optString("ticket")).put("text",content).put("ts",now).put("outgoing",true).put("send_state",phase));while(list.length()>100){list.remove(0);limited=true;}entry.put("ts",now);if(input.getText().toString().equals(content)){drafts.remove(key);input.setText("");}if(inConversation&&activeConversationKey.equals(key))openConversation(entry);}catch(org.json.JSONException error){result.setText("Đã nhận kết quả nhưng không cập nhật được phần xem trước.");}
+                send.setEnabled(true);gif.setEnabled(true);quick.setEnabled(true);removeGif.setEnabled(true);String phase=value.optString("phase");result.setText(value.optString("message",SendStatus.describe(phase)));
+                boolean samePhoto=selectedGif==null||value.optString("kind").equals("gif")&&selectedGif.id.equals(value.optString("photo_hash"));
+                if((phase.equals("accepted")||phase.equals("local_demo"))&&demo==demoChat&&conversationAccount.equals(account)&&samePhoto){
+                    try{org.json.JSONArray list=entry.optJSONArray("messages");if(list==null){list=new org.json.JSONArray();entry.put("messages",list);}long now=System.currentTimeMillis();org.json.JSONObject message=new org.json.JSONObject().put("id",value.optString("ticket")).put("text",content).put("ts",now).put("outgoing",true).put("send_state",phase);if(selectedGif!=null){message.put("gif_id",selectedGif.id).put("gif_name",selectedGif.name);GifChoice current=gifDrafts.get(key);if(current==selectedGif)gifDrafts.remove(key);}list.put(message);while(list.length()>100){list.remove(0);limited=true;}entry.put("ts",now);if(drafts.getOrDefault(key,"").equals(content)&&(gifDrafts.get(key)==null||gifDrafts.get(key)==selectedGif)){drafts.remove(key);if(composition==composerGeneration)input.setText("");}if(inConversation&&activeConversationKey.equals(key))openConversation(entry);}catch(org.json.JSONException error){result.setText("Đã nhận kết quả nhưng không cập nhật được phần xem trước.");}
                 }
             };
-            if(demoChat){new CaptureProtection.Builder(activity).setTitle("Gửi trong bản xem thử").setMessage("Người nhận: "+SendStatus.previewName(entry.optString("name"))+"\n\n"+content+"\n\nChỉ thêm dữ liệu mẫu trên máy, không gửi qua Zalo.").setPositiveButton("Thêm tin thử",(dialog,which)->{org.json.JSONObject value=new org.json.JSONObject();try{value.put("phase","local_demo");}catch(org.json.JSONException error){throw new IllegalStateException(error);}completed.accept(value);}).setNegativeButton("Hủy",(dialog,which)->send.setEnabled(true)).setOnCancelListener(dialog->send.setEnabled(true)).show();}
+            if(selectedGif!=null)sends.requestPhoto(account,entry.optString("id"),entry.optBoolean("group"),entry.optString("name"),content,selectedGif,demoChat,completed);
+            else if(demoChat){new CaptureProtection.Builder(activity).setTitle("Gửi trong bản xem thử").setMessage("Người nhận: "+SendStatus.previewName(entry.optString("name"))+"\n\n"+content+"\n\nChỉ thêm dữ liệu mẫu trên máy, không gửi qua Zalo.").setPositiveButton("Thêm tin thử",(dialog,which)->{org.json.JSONObject value=new org.json.JSONObject();try{value.put("phase","local_demo");}catch(org.json.JSONException error){throw new IllegalStateException(error);}completed.accept(value);}).setNegativeButton("Hủy",(dialog,which)->{send.setEnabled(true);gif.setEnabled(true);quick.setEnabled(true);removeGif.setEnabled(true);result.setText("Đã hủy • bản nháp được giữ.");}).setOnCancelListener(dialog->{send.setEnabled(true);gif.setEnabled(true);quick.setEnabled(true);removeGif.setEnabled(true);result.setText("Đã hủy • bản nháp được giữ.");}).show();}
             else sends.request(account,entry.optString("id"),entry.optBoolean("group"),entry.optString("name"),content,completed);
         });
     }

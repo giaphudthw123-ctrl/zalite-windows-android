@@ -1,6 +1,66 @@
 //! Bounded, memory-only send intents. An uncertain POST is never automatically retried.
 use anyhow::{ensure, Result};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Immutable GIF bytes verified outside the ledger lock; terminal receipts keep only metadata.
+#[derive(Clone)]
+pub struct PhotoSnapshot {
+    bytes: Arc<[u8]>,
+    digest: String,
+    width: u32,
+    height: u32,
+    original_len: usize,
+}
+impl PhotoSnapshot {
+    /// Bind a bounded GIF snapshot to the library content identity supplied by the caller.
+    ///
+    /// # Errors
+    /// Rejects invalid size, GIF header/pixel bounds or a mismatching SHA-256 identity.
+    /// Callers must also run their full decoder before allowing confirmation.
+    pub fn from_gif(expected: &str, bytes: Vec<u8>) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        ensure!(
+            !bytes.is_empty() && bytes.len() as u64 <= ctdozlite_core::MAX_GIF_BYTES,
+            "invalid GIF size"
+        );
+        let dimensions = ctdozlite_core::gif_dimensions(&bytes)
+            .ok_or_else(|| anyhow::anyhow!("invalid GIF dimensions"))?;
+        let digest = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        ensure!(digest == expected, "GIF identity changed");
+        let original_len = bytes.len();
+        Ok(Self {
+            bytes: bytes.into(),
+            digest,
+            width: dimensions.width,
+            height: dimensions.height,
+            original_len,
+        })
+    }
+    /// Snapshot bytes; never a path reopened after confirmation.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    /// Content fingerprint retained even after receipt bytes are released.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+    /// Width validated by the portable GIF rules.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    /// Height validated by the portable GIF rules.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    /// Original compressed size, retained in terminal metadata after bytes are released.
+    pub fn original_len(&self) -> usize {
+        self.original_len
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -30,6 +90,7 @@ pub struct Intent {
     pub group: bool,
     pub text: String,
     pub phase: Phase,
+    pub photo: Option<PhotoSnapshot>,
     created: std::time::Instant,
 }
 #[derive(Default)]
@@ -57,6 +118,33 @@ impl Ledger {
         group: bool,
         text: &str,
     ) -> Result<u64> {
+        self.prepare_payload(generation, account, target, group, text, None)
+    }
+    /// Prepare a single-use image intent sharing the same capacity and in-flight gate as text.
+    ///
+    /// # Errors
+    /// Rejects invalid recipients/captions, equivalent pending/uncertain intents, expired snapshots
+    /// or more than 16 MiB of retained image bytes. The caption may be empty.
+    pub fn prepare_photo(
+        &mut self,
+        generation: u64,
+        account: &str,
+        target: &str,
+        group: bool,
+        caption: &str,
+        photo: PhotoSnapshot,
+    ) -> Result<u64> {
+        self.prepare_payload(generation, account, target, group, caption, Some(photo))
+    }
+    fn prepare_payload(
+        &mut self,
+        generation: u64,
+        account: &str,
+        target: &str,
+        group: bool,
+        text: &str,
+        photo: Option<PhotoSnapshot>,
+    ) -> Result<u64> {
         self.entries.retain(|_, entry| {
             entry.phase != Phase::Prepared
                 || entry.created.elapsed() < std::time::Duration::from_secs(120)
@@ -69,9 +157,22 @@ impl Ledger {
             );
         }
         ensure!(
-            !text.trim().is_empty() && text.encode_utf16().count() <= 4000,
+            (photo.is_some() || !text.trim().is_empty()) && text.encode_utf16().count() <= 4000,
             "invalid text length"
         );
+        if let Some(photo) = &photo {
+            ensure!(!photo.bytes.is_empty(), "released photo snapshot");
+            let retained: usize = self
+                .entries
+                .values()
+                .filter_map(|entry| entry.photo.as_ref())
+                .map(|photo| photo.bytes.len())
+                .sum();
+            ensure!(
+                retained + photo.bytes.len() <= 16 * 1024 * 1024,
+                "photo outbox byte capacity reached"
+            );
+        }
         ensure!(
             !text
                 .chars()
@@ -87,6 +188,8 @@ impl Ledger {
                     && entry.target == target
                     && entry.group == group
                     && entry.text == text
+                    && entry.photo.as_ref().map(PhotoSnapshot::digest)
+                        == photo.as_ref().map(PhotoSnapshot::digest)
                     && matches!(
                         entry.phase,
                         Phase::Prepared | Phase::InFlight | Phase::Unknown
@@ -115,6 +218,7 @@ impl Ledger {
                 group,
                 text: text.into(),
                 phase: Phase::Prepared,
+                photo,
                 created: std::time::Instant::now(),
             },
         );
@@ -147,6 +251,9 @@ impl Ledger {
                 && matches!(phase, Phase::Accepted | Phase::Rejected | Phase::Unknown)
             {
                 entry.phase = phase;
+                if let Some(photo) = entry.photo.as_mut() {
+                    photo.bytes = Arc::from([]);
+                }
             }
         }
     }
@@ -215,6 +322,101 @@ pub fn response_phase(response: &serde_json::Value) -> Phase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn photo(bytes: Vec<u8>) -> PhotoSnapshot {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        PhotoSnapshot::from_gif(&digest, bytes).unwrap()
+    }
+    fn sample() -> PhotoSnapshot {
+        photo(include_bytes!("../../../docs/verification/sample-animated-48x48.gif").to_vec())
+    }
+    #[test]
+    fn image_snapshot_requires_matching_identity_size_and_dimensions() {
+        let bytes = include_bytes!("../../../docs/verification/sample-animated-48x48.gif").to_vec();
+        assert!(PhotoSnapshot::from_gif(&"0".repeat(64), bytes).is_err());
+        for bytes in [
+            Vec::new(),
+            vec![0; 10],
+            vec![0; 8 * 1024 * 1024 + 1],
+            b"GIF89a\xff\xff\xff\xff".to_vec(),
+        ] {
+            assert!(PhotoSnapshot::from_gif(&"0".repeat(64), bytes).is_err());
+        }
+        let photo = sample();
+        assert_eq!((photo.width(), photo.height()), (48, 48));
+        assert_eq!(photo.bytes().len(), 3551);
+    }
+    #[test]
+    fn photo_and_text_share_single_flight_but_not_payload_identity() {
+        let mut ledger = Ledger::default();
+        let image = ledger
+            .prepare_photo(1, "100", "group_200", true, "hello", sample())
+            .unwrap();
+        let text = ledger
+            .prepare(1, "100", "group_200", true, "hello")
+            .unwrap();
+        let snapshot = ledger.begin(image, 1).unwrap();
+        assert!(ledger.begin(text, 1).is_err());
+        ledger.finish(image, Phase::Unknown);
+        assert_eq!(snapshot.photo.as_ref().unwrap().bytes().len(), 3551);
+        assert!(ledger
+            .get(image, 1)
+            .unwrap()
+            .photo
+            .as_ref()
+            .unwrap()
+            .bytes()
+            .is_empty());
+        assert!(ledger
+            .prepare_photo(1, "100", "group_200", true, "hello", sample())
+            .is_err());
+        assert!(ledger.begin(text, 1).is_ok());
+    }
+    #[test]
+    fn photo_budget_is_released_by_terminal_result_and_cancel() {
+        let mut ledger = Ledger::default();
+        let mut bytes = sample().bytes().to_vec();
+        bytes.resize(8 * 1024 * 1024, 0);
+        let first = ledger
+            .prepare_photo(1, "100", "200", false, "", photo(bytes.clone()))
+            .unwrap();
+        bytes[3551] = 1;
+        let second = ledger
+            .prepare_photo(1, "100", "201", false, "", photo(bytes))
+            .unwrap();
+        assert!(ledger
+            .prepare_photo(1, "100", "202", false, "", sample())
+            .is_err());
+        ledger.begin(first, 1).unwrap();
+        ledger.finish(first, Phase::Rejected);
+        assert!(ledger
+            .prepare_photo(1, "100", "202", false, "", sample())
+            .is_ok());
+        ledger.cancel_preview(second);
+        assert!(ledger.get(second, 1).is_none());
+    }
+    #[test]
+    fn empty_photo_caption_is_valid_but_controls_and_stale_confirmation_are_not() {
+        let mut ledger = Ledger::default();
+        assert!(ledger
+            .prepare_photo(1, "100", "200", false, "bad\0caption", sample())
+            .is_err());
+        let id = ledger
+            .prepare_photo(1, "100", "200", false, "", sample())
+            .unwrap();
+        assert!(ledger.begin(id, 2).is_err());
+        ledger.entries.get_mut(&id).unwrap().created =
+            std::time::Instant::now() - std::time::Duration::from_secs(121);
+        assert!(ledger.begin(id, 1).is_err());
+        let next = ledger
+            .prepare_photo(1, "100", "200", false, "", sample())
+            .unwrap();
+        assert_ne!(next, id);
+        assert!(ledger.get(id, 1).is_none());
+    }
     #[test]
     fn validates_unicode_limits_controls_and_recipient_boundaries() {
         let mut ledger = Ledger::default();

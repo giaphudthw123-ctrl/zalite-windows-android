@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation android:name="org.ctdozlite.mobile.OfflineSendInstrumentation" android:targetPackage="${applicationId}" android:label="Offline JNI send gate" />
+</manifest>

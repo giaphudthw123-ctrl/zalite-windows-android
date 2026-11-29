@@ -2,6 +2,12 @@ package org.ctdozlite.mobile;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class SendStatusTest {
+    @Test public void photoReceiptOnlyClearsTheSameAcknowledgedAttachment() {
+        assertTrue(SendStatus.canClearGif("same","same","accepted"));assertFalse(SendStatus.canClearGif("new","old","accepted"));assertFalse(SendStatus.canClearGif("same","same","unknown"));assertFalse(SendStatus.canClearGif("same","same","rejected"));assertFalse(SendStatus.canClearGif("","","accepted"));
+    }
+    @Test public void sameImageReselectedForANewDraftDoesNotConsumeTheOldReceipt(){
+        assertFalse(SendStatus.canApplyGifReceipt("hash","","hash","old","accepted"));assertFalse(SendStatus.canApplyGifReceipt("hash","new","hash","old","accepted"));assertTrue(SendStatus.canApplyGifReceipt("hash","old","hash","old","accepted"));assertFalse(SendStatus.canApplyGifReceipt("hash","old","hash","old","unknown"));
+    }
     @Test public void resumedReceiptOnlyClearsTheUnchangedAcknowledgedDraft() {
         assertTrue(SendStatus.canClearDraft("tin cũ","tin cũ","accepted"));
         assertFalse(SendStatus.canClearDraft("tin mới","tin cũ","accepted"));

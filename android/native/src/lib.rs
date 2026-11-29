@@ -15,6 +15,43 @@ fn bounded_string(env: &mut JNIEnv, input: &JString, limit: usize) -> Option<Str
 }
 
 #[no_mangle]
+pub extern "system" fn Java_org_ctdozlite_mobile_MainActivity_nativePreparePhoto(
+    mut env: JNIEnv,
+    _this: JObject,
+    account: JString,
+    target: JString,
+    group: jni::sys::jboolean,
+    caption: JString,
+    digest: JString,
+    bytes: JByteArray,
+) -> jstring {
+    let response = match (
+        bounded_string(&mut env, &account, 64),
+        bounded_string(&mut env, &target, 80),
+        bounded_string(&mut env, &caption, 24000),
+        bounded_string(&mut env, &digest, 64),
+        env.get_array_length(&bytes),
+    ) {
+        (Some(account), Some(target), Some(caption), Some(digest), Ok(size))
+            if size > 0 && size as u64 <= ctdozlite_core::MAX_GIF_BYTES =>
+        {
+            match env.convert_byte_array(bytes) {
+                Ok(bytes) => {
+                    sending::prepare_photo(&account, &target, group != 0, &caption, &digest, bytes)
+                }
+                Err(_) => {
+                    serde_json::json!({"phase":"error","message":"Không đọc được bản sao GIF."})
+                }
+            }
+        }
+        _ => serde_json::json!({"phase":"error","message":"Dữ liệu GIF gửi không hợp lệ."}),
+    };
+    env.new_string(response.to_string())
+        .map(|value| value.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_ctdozlite_mobile_MainActivity_nativePrepareSend(
     mut env: JNIEnv,
     _this: JObject,

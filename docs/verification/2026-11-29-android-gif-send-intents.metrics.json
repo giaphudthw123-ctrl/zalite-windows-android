@@ -1,0 +1,22 @@
+{
+  "date": "2026-11-29",
+  "versionCode": 14,
+  "versionName": "0.14-local-prototype",
+  "environment": "Dedicated ctdozlite_test emulator, Android 16/API36, x86_64, 320x640; no real Zalo account",
+  "artifacts": [
+    {"variant": "fork", "path": "android/app/build/outputs/apk/fork/debug/app-fork-debug.apk", "bytes": 15065877, "sha256": "68E7F100E4F9285D13EC65AB5E8FFD9239AEA47E67F5E178EF2C916F00D3689B"},
+    {"variant": "internal", "path": "android/app/build/outputs/apk/internal/debug/app-internal-debug.apk", "bytes": 15065885, "sha256": "7D29098136193D976E3480788B1C20FBFE3E66AC819011F3E6626D5B70FBFFB9"}
+  ],
+  "tests": {"auth_passed": 87, "native_host_passed": 3, "jvm_passed_per_variant": 30, "photo_contract_functions": 7, "photo_contract_fake_posts": 39, "offline_jni_probe_passed_variants": ["fork", "internal"]},
+  "final_internal_sample": {
+    "dataset": "2 local GIFs, 4 templates, 3 messages in the synthetic conversation; preview closed",
+    "pss_kib": 48352,
+    "rss_kib": 180600,
+    "total_swap_kib": 0,
+    "allocated_directory_kib": {"files": 32, "cache": 8, "no_backup": 24},
+    "background_cpu": {"pid": 2979, "clock_ticks_per_second": 100, "ticks_before": 922, "ticks_after": 922, "elapsed_seconds": 20.2708905, "observed_one_core_percent": 0}
+  },
+  "network_bytes": null,
+  "matched_baseline": null,
+  "limits": ["Short emulator sample, not a sustained benchmark or comparison with Zalo", "ARM64 compiled only; no physical-device run", "No authenticated Zalo GIF interoperability proof", "No APK release or Windows rebuild in this milestone"]
+}
