@@ -1,0 +1,16 @@
+{
+  "phase": "after-restore",
+  "pid": 12476,
+  "secondExitCode": 0,
+  "cpuStart": 0.53125,
+  "cpuEnd": 0.65625,
+  "elapsed": 20.2816013,
+  "oneCoreCpuPercent": 0.6163221441494366,
+  "workingSetBytes": 99655680,
+  "privateBytes": 47013888,
+  "exeBytes": 83035809,
+  "exeSha256": "54A2D900A7E6B82A74D76A06AC45CDB77287C882C69466D6F79C493894AC94B4",
+  "isolatedStorageBytes": 77824.0,
+  "networkBytes": null,
+  "workload": "New empty data directory, localhost:9 proxy, second CLI launch requests restore; 2s settling after restore, 20s sample; no CUA/input"
+}

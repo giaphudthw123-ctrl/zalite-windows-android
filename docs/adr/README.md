@@ -54,5 +54,7 @@ What we will do, in one paragraph, present tense.
 | [0017](0017-android-gif-composer-selection.md) | In-chat GIF selection and bounded content-addressed files | Prototype testing |
 | [0018](0018-shared-photo-upload-dispatch.md) | Shared photo upload/dispatch and explicit companion policy | Prototype testing |
 | [0019](0019-android-gif-send-intents.md) | Immutable Android GIF intents and scoped confirmation | Prototype testing |
+| [0020](0020-shared-gif-animation-budget.md) | Shared GIF structure and animation-work preflight | Prototype testing |
+| [0021](0021-eframe-sleeping-event-loop.md) | Backport explicit sleeping event-loop control flow | Prototype verification |
 
 Related domain language lives in [`/GLOSSARY.md`](../../GLOSSARY.md).

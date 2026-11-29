@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-29",
+  "versionCode": 15,
+  "versionName": "0.15-local-prototype",
+  "environment": "Dedicated ctdozlite_test Android16/API36 x86_64 emulator, 320x640, no real account",
+  "artifacts": [
+    {"variant": "fork", "bytes": 15066917, "sha256": "6FA790ACE126E4A4D37E677FA6946150516EA5483CBC3182EEA891FD8D21B62F"},
+    {"variant": "internal", "bytes": 15066925, "sha256": "EB75A1012C0BC66656D35F8D965E59C56959F9DB2CD823D68BB7DE5D4D219BCF"}
+  ],
+  "final_internal_preview_sample": {"pss_kib": 45343, "rss_kib": 174916, "swap_kib": 0, "allocated_directory_kib": {"files": 32, "cache": 8, "no_backup": 24}},
+  "jvm_tests_per_flavor": 30,
+  "offline_jni_probes": {"fork": "pass", "internal": "pass", "calls_confirm_send": false},
+  "network_bytes": null,
+  "cpu": null,
+  "matched_baseline": null,
+  "limits": ["Single sample with two local GIFs, valid preview and four templates", "No full live-account flow or physical ARM64 device", "No APK release"]
+}

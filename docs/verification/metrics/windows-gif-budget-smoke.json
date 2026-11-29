@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-29",
+  "platform": "Windows",
+  "pid": 8836,
+  "workload": "Isolated unauthenticated GUI; localhost:9 proxy; no real account",
+  "exeBytes": 83039127,
+  "exeSha256": "1DA0878F94E8D6CC1C54EA8966C749B9926FFD220BD073C09468DD48DD5100B8",
+  "workingSetBytes": 111644672,
+  "privateMemoryBytes": 55967744,
+  "cpuSecondsStart": 6.46875,
+  "cpuSecondsEnd": 25.765625,
+  "elapsedSeconds": 20.0197959,
+  "oneCoreCpuPercent": 96.38896967975583,
+  "isolatedStorageBytes": 77824.0,
+  "networkBytes": null,
+  "matchedBaseline": null
+}

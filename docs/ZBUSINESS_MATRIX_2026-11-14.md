@@ -1,5 +1,7 @@
 # Đối chiếu zBusiness và phạm vi client — 14/11/2026
 
+Đây là snapshot14/11. Phần triển khai dưới đây đã cũ; xem [trạng thái nghiệm thu29/11](FEATURE_STATUS_2026-11-29.md) cho mã/build hiện tại. Không dùng các dòng “Android chưa dùng transport” trong snapshot này để mô tả bản v15.
+
 Nguồn: [trang zBusiness chính thức](https://business.zbox.vn/?scroll_to=benefit-pro-package) và [mục Basic trên cùng hệ thống](https://business.zbox.vn/?tag=trial), truy cập 14/11/2026. Dấu `?` nghĩa là bảng HTML công khai không nêu con số hoặc chỉ hiển thị biểu tượng không đọc được; không suy đoán quyền. Đây là quyền Zalo bán/cấp, không phải hạn mức của ứng dụng này.
 
 | Quyền lợi chính thức | Basic | Lite | Pro | Max |

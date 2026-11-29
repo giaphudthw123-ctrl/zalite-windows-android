@@ -1,0 +1,12 @@
+{
+  "phase": "before",
+  "pid": 23112,
+  "cpuStart": 0.890625,
+  "cpuEnd": 0.921875,
+  "elapsed": 20.0140215,
+  "oneCoreCpuPercent": 0.1561405337752835,
+  "workingSetBytes": 110227456,
+  "privateBytes": 46608384,
+  "exeSha256": "1DA0878F94E8D6CC1C54EA8966C749B9926FFD220BD073C09468DD48DD5100B8",
+  "workload": "CLI launch with new empty data directory and localhost:9 proxy; 5s settling, 20s sample; no CUA/input"
+}

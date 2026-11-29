@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-29",
+  "phase": "final-after-restore",
+  "pid": 12420,
+  "secondExitCode": 0,
+  "cpuStart": 0.671875,
+  "cpuEnd": 1.125,
+  "elapsed": 20.0201797,
+  "oneCoreCpuPercent": 2.2633413225556613,
+  "workingSetBytes": 99340288,
+  "privateBytes": 46911488,
+  "exeBytes": 83035830,
+  "exeSha256": "E134E240218B2EE32FF27EE5BAC98B6D5F4E8E7B458E972098A73E200E6029BC",
+  "isolatedStorageBytes": 77824.0,
+  "networkBytes": null,
+  "workload": "New empty data directory, localhost:9 proxy, second CLI launch requests restore; 2s settling after restore, 20s sample; no CUA/input"
+}
