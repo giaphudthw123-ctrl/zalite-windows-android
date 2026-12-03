@@ -23,6 +23,8 @@ use crate::session::Session;
 
 mod background;
 #[cfg(target_os = "windows")]
+mod app_lock_ui;
+#[cfg(target_os = "windows")]
 mod capture_guard;
 mod doc_preview_ui;
 #[cfg(target_os = "macos")]
@@ -755,6 +757,8 @@ impl GuiTx {
 }
 
 pub struct ZaloGuiApp {
+    #[cfg(target_os = "windows")]
+    app_lock: app_lock_ui::State,
     saved_accounts_owner: Option<String>,
     saved_accounts_pending: bool,
     saved_accounts: Vec<crate::account_manager::AccountProfile>,
@@ -1149,6 +1153,8 @@ impl ZaloGuiApp {
             .unwrap_or(0);
 
         let app = Self {
+            #[cfg(target_os = "windows")]
+            app_lock: app_lock_ui::State::start(cc.egui_ctx.clone()),
             productivity: Default::default(),
             saved_accounts_owner: None,
             saved_accounts_pending: false,
@@ -1769,7 +1775,7 @@ impl ZaloGuiApp {
                             }
                         }
 
-                        if new_incoming_alert && self.settings.enable_notifications {
+                        if new_incoming_alert && self.settings.enable_notifications && !crate::app_lock::notifications_blocked() {
                             if self.settings.play_notification_sound {
                                 crate::media::play_notification_chime();
                             }
@@ -3047,6 +3053,8 @@ impl eframe::App for ZaloGuiApp {
         // real quit was requested (updater restart sets `allow_quit`).
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            #[cfg(target_os = "windows")]
+            self.app_lock.lock();
             background::hide_app(ctx);
         }
         if tray::take_show_request() {
@@ -3075,7 +3083,18 @@ impl eframe::App for ZaloGuiApp {
 
         // Keep draining worker events (messages, calls, notifications) while hidden.
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        #[cfg(target_os = "windows")]
+        self.app_lock.tick(ctx);
         self.check_events(ctx);
+        #[cfg(target_os = "windows")]
+        if self.app_lock.blocked() {
+            // Never render identity, chat, inspector, popups or call viewports behind the gate.
+            let children=ctx.input(|input|input.raw.viewports.keys().copied().filter(|id|*id!=egui::ViewportId::ROOT).collect::<Vec<_>>());
+            for id in children {ctx.send_viewport_cmd_to(id,egui::ViewportCommand::Close);}
+            let lock_palette=self.palette();
+            self.app_lock.render_gate(ctx,&lock_palette);
+            return;
+        }
 
         self.ime_just_committed = false;
         ctx.input_mut(|i| {
@@ -3275,6 +3294,19 @@ impl eframe::App for ZaloGuiApp {
 
         // Auto-notification modal for new GitHub Releases (works on both Login & Chat screens)
         self.render_update_notification_modal(ctx, &pal);
+        #[cfg(target_os="windows")]
+        if !self.settings_modal_open||self.settings_tab!=SettingsTab::Privacy {self.app_lock.cancel_editor();}
+
+        #[cfg(target_os="windows")]
+        if self.app_lock.blocked() {
+            // A settings button can lock late in this frame; cover its already-built shapes.
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Debug,Id::new("app-lock-late-curtain")))
+                .rect_filled(ctx.screen_rect(),Rounding::ZERO,pal.bg_chat_canvas);
+            self.app_lock.hide_title(ctx);
+            let children=ctx.input(|input|input.raw.viewports.keys().copied().filter(|id|*id!=egui::ViewportId::ROOT).collect::<Vec<_>>());
+            for id in children {ctx.send_viewport_cmd_to(id,egui::ViewportCommand::Close);}
+            ctx.request_repaint();
+        }
 
         if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             let screen = ctx.screen_rect();
@@ -3468,6 +3500,8 @@ impl ZaloGuiApp {
                         let close_resp =
                             close_resp.on_hover_text("Chạy nền (Ctrl+Q để thoát hẳn)");
                         if close_resp.clicked() || close_resp.secondary_clicked() {
+                            #[cfg(target_os = "windows")]
+                            self.app_lock.lock();
                             background::hide_app(ctx);
                         }
 
@@ -3540,6 +3574,8 @@ impl ZaloGuiApp {
                             Stroke::new(1.4_f32, min_fg),
                         );
                         if min_resp.on_hover_text("Thu nhỏ").clicked() {
+                            #[cfg(target_os="windows")]
+                            self.app_lock.minimize();
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 

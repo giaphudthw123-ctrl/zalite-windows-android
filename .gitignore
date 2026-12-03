@@ -4,6 +4,8 @@ dist/
 
 # Active session credentials and tokens (CRITICAL: NEVER COMMIT)
 session.json
+app-lock.bin
+app-lock.guard
 session*.json
 session*.bak
 accounts/

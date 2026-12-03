@@ -4,6 +4,7 @@
 pub const APP_DISPLAY_NAME: &str = "ctdozlite-next";
 
 pub mod account_manager;
+pub mod app_lock;
 pub mod audio;
 pub mod call;
 pub mod chat;

@@ -89,13 +89,17 @@ async fn main() -> Result<()> {
         }
     }
     let data_path = data_dir::initialize(&args)?;
+    let force_tui = args.iter().any(|arg| arg == "--tui");
+    let force_gui = args.iter().any(|arg| arg == "--gui");
+    let force_qr = args.iter().any(|arg| arg == "--qr");
+    let force_logout = args.iter().any(|arg| arg == "--logout");
+    let gui_launch = force_gui || !(force_tui || force_qr || args.iter().any(|arg| arg.starts_with("--phone")));
     #[cfg(target_os = "windows")]
     let _single_instance = {
-        let gui_launch = args.iter().any(|arg| arg == "--gui")
-            || !args
-                .iter()
-                .any(|arg| arg == "--tui" || arg == "--qr" || arg.starts_with("--phone"));
-        if gui_launch && !args.iter().any(|arg| arg == "--logout") {
+        if !gui_launch || force_logout {
+            zalo_rust::app_lock::require_non_gui_allowed(&std::env::current_dir()?)?;
+        }
+        if gui_launch && !force_logout {
             match zalo_rust::single_instance::SingleInstance::acquire(&data_path)? {
                 Some(instance) => Some(instance),
                 None => return Ok(()),
@@ -133,10 +137,6 @@ async fn main() -> Result<()> {
     if dump || dump_raw {
         anyhow::bail!("Chế độ ghi nội dung phiên và tin nhắn đã bị vô hiệu hóa");
     }
-    let force_tui = args.iter().any(|a| a == "--tui");
-    let force_gui = args.iter().any(|a| a == "--gui");
-    let force_qr = args.iter().any(|a| a == "--qr");
-    let force_logout = args.iter().any(|a| a == "--logout");
     let cli_proxy: Option<String> = args
         .iter()
         .position(|a| a == "--proxy")
@@ -178,16 +178,8 @@ async fn main() -> Result<()> {
     // Attempt to restore persistent session from disk
     let session_restored = if !force_logout {
         if let Ok(_) = s.load_from_file("session.json") {
-            if let Some(li) = &s.login {
-                let name = if li.display_name.is_empty() {
-                    "Zalo User"
-                } else {
-                    &li.display_name
-                };
-                println!(
-                    "✓ Đã khôi phục phiên từ session.json: {name} (UIN: {})",
-                    li.uin
-                );
+            if s.login.is_some() {
+                println!("✓ Đã khôi phục phiên đăng nhập.");
                 true
             } else {
                 false
@@ -203,7 +195,7 @@ async fn main() -> Result<()> {
     // If `--gui` is specified (or default when not `--tui` / `--qr` / `--phone`):
     // Open the native GUI window IMMEDIATELY without blocking on network requests!
     // Background worker in `gui.rs` handles `get_server_info`, `get_friends`, and `poll_new_messages`.
-    if force_gui || (!force_tui && !force_qr && !args.iter().any(|a| a.starts_with("--phone"))) {
+    if gui_launch {
         println!("🚀 Đang khởi chạy giao diện đồ họa ctdozlite (egui)…");
         #[cfg(target_os = "windows")]
         if dev_mode {

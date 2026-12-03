@@ -36,6 +36,35 @@ impl Drop for Fixture {
 }
 
 #[test]
+#[cfg(windows)]
+fn configured_pin_blocks_cli_logout_before_session_deletion() {
+    let fixture = Fixture::new();
+    let mut lock = ctdozlite_security::Record::fresh();
+    lock.verifier = Some(ctdozlite_security::Verifier::create("654321").unwrap());
+    lock.revision = 1;
+    let lock_path = fixture.0.join("app-lock.bin");
+    zalo_rust::session_storage::write(&lock_path, &serde_json::to_vec(&lock).unwrap()).unwrap();
+    let session = fixture.0.join("session.json");
+    std::fs::write(&session, b"synthetic marker").unwrap();
+    for flags in [
+        &["--logout"][..],
+        &["--gui", "--logout"],
+        &["--tui", "--print-data-dir"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_ctdozlite"))
+            .arg("--data-dir")
+            .arg(&fixture.0)
+            .args(flags)
+            .current_dir(&fixture.0)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("PIN"));
+        assert_eq!(std::fs::read(&session).unwrap(), b"synthetic marker");
+    }
+}
+
+#[test]
 fn explicit_storage_is_stable_and_invalid_directory_fails_before_network() {
     let fixture = Fixture::new();
     let data = fixture.0.join("explicit-data");

@@ -56,5 +56,6 @@ What we will do, in one paragraph, present tense.
 | [0019](0019-android-gif-send-intents.md) | Immutable Android GIF intents and scoped confirmation | Prototype testing |
 | [0020](0020-shared-gif-animation-budget.md) | Shared GIF structure and animation-work preflight | Prototype testing |
 | [0021](0021-eframe-sleeping-event-loop.md) | Backport explicit sleeping event-loop control flow | Prototype verification |
+| [0022](0022-windows-app-pin.md) | Windows app PIN and protected local verifier | Prototype verification |
 
 Related domain language lives in [`/GLOSSARY.md`](../../GLOSSARY.md).

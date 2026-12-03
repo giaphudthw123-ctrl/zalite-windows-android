@@ -21,7 +21,7 @@
 | Sticker pack/WebP/thư mục/nguồn ngoài | Chưa xong | Chưa xong | Không lấy cookie dịch vụ khác; chưa tích hợp nguồn/API có điều khoản và attribution đầy đủ |
 | Chủ đề/nền/bố cục riêng | Chỉ cục bộ một phần | Chưa xong ngoài shell hiện tại | Không đổi zStyle/nhạc chờ/hình nền cuộc gọi mà người khác thấy |
 | Hạn chế chụp cửa sổ | Chỉ cục bộ: Win32 affinity có mã/test/readback trước đây | Chỉ cục bộ: FLAG_SECURE Activity/dialog + tùy chọn đã thử ở mốc trước | Không ngăn máy ảnh/thiết bị khác/recipient; OBS/casting/OEM và Windows tương tác sau vá cần thử thêm |
-| Khóa ứng dụng PIN/tự khóa | Chưa xong: chỉ thấy công tắc hidden_chat_pin_enabled, chưa có verifier/tự khóa ứng dụng được chứng minh | Chưa xong | Không coi công tắc hoặc che giao diện là khóa bảo mật đã hoàn thành |
+| Khóa ứng dụng PIN/tự khóa (cập nhật 02/12) | Chỉ cục bộ. Đặt/đổi/tắt PIN, Ctrl+L, tự khóa và lưu bằng DPAPI. Đã thử với dữ liệu giả trên Windows | Chưa tích hợp PIN vào giao diện | Cần thử thủ công khay hệ thống, cửa sổ cuộc gọi và máy thật. [Thiết kế và phạm vi](adr/0022-windows-app-pin.md) |
 | Mã hóa dữ liệu trên máy | Chỉ cục bộ một phần: Session DPAPI; DB/chat/media chưa được bảo vệ đầy đủ | Chỉ cục bộ một phần: Session/template Keystore; GIF/metadata chưa mã hóa | Không có tuyên bố mã hóa đầu cuối; cùng Windows user vẫn có thể giải DPAPI |
 | Sao lưu/khôi phục có mật khẩu | Chưa xong | Chưa xong | Session vault theo thiết bị/user không phải backup di động; không phải zCloud |
 | Cookie/token/nguồn cập nhật | Chỉ cục bộ: allowlist và updater có mã/test, không tự chạy bộ cài | Chỉ cục bộ: Session chung, hai repo riêng, APK identity/signer/version checks có mã/test | Chưa qua toàn bộ audit/release signing; chưa có APK release cho hai kênh |

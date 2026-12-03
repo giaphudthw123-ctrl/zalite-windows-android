@@ -1305,13 +1305,16 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             body,
                             avatar_url,
                         } => {
+                            if crate::app_lock::notifications_blocked(){continue;}
                             let snapshot = session.lock().await.clone();
                             tokio::spawn(async move {
+                                if crate::app_lock::notifications_blocked(){return;}
                                 let attachment = match avatar_url {
                                     Some(url) => cache_notification_avatar(&snapshot, &url).await,
                                     None => None,
                                 };
                                 // Delivery is best-effort; a failure must never disturb chat flow.
+                                if crate::app_lock::notifications_blocked(){return;}
                                 if let Err(e) = crate::native_notifications::notify_with_attachment(
                                     &title,
                                     &body,

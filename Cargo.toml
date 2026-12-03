@@ -10,6 +10,8 @@ default-run = "ctdozlite"
 
 [dependencies]
 ctdozlite-core = { path = "crates/ctdozlite-core" }
+ctdozlite-security = { path = "crates/ctdozlite-security" }
+zeroize = "1"
 aes = "0.8"
 cbc = "0.1"
 cipher = "0.4"

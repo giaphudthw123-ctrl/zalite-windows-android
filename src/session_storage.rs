@@ -8,11 +8,26 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Read a bounded session, decrypting the Windows envelope when present.
 /// Returns an error for corrupt data or an unavailable Windows protection context.
 pub fn read(path: &Path) -> Result<Vec<u8>> {
+    read_with_policy(path, MAX_BYTES, false)
+}
+
+/// Read only a protected Windows envelope within a caller's byte budget.
+/// # Errors
+/// Rejects legacy plaintext, unsupported protection contexts, malformed files or invalid limits.
+pub fn read_protected_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    ensure!(
+        limit > 0 && limit <= MAX_BYTES,
+        "Giới hạn kho bảo vệ không hợp lệ"
+    );
+    read_with_policy(path, limit, true)
+}
+
+fn read_with_policy(path: &Path, limit: u64, protected_only: bool) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(MAX_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_BYTES, "Tệp phiên quá lớn");
+    ensure!(bytes.len() as u64 <= limit, "Tệp bảo vệ quá lớn");
     if let Some(payload) = bytes.strip_prefix(MAGIC) {
         #[cfg(target_os = "windows")]
         {
@@ -27,6 +42,10 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
     ensure!(
         !bytes.starts_with(b"ZALITE-DPAPI-"),
         "Định dạng phiên không được hỗ trợ"
+    );
+    ensure!(
+        !protected_only,
+        "Kho này yêu cầu dữ liệu đã được Windows bảo vệ"
     );
     Ok(bytes)
 }

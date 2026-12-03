@@ -2052,6 +2052,8 @@ impl ZaloGuiApp {
                                             });
                                         }
                                         SettingsTab::Privacy => {
+                                            #[cfg(target_os = "windows")]
+                                            self.render_app_lock_settings(ui,pal);
                                             ui.label(RichText::new("Cá nhân").color(pal.text_primary).size(13.5).strong());
                                             ui.add_space(6.0);
                                             egui::Frame::none()
@@ -2766,23 +2768,10 @@ impl ZaloGuiApp {
                                                 self.render_quick_message_overview(ui, pal);
                                             ui.add_space(14.0);
 
-                                            ui.label(RichText::new("Thiết lập ẩn trò chuyện").color(pal.text_primary).size(13.5).strong());
-                                            ui.add_space(2.0);
-                                            ui.label(RichText::new("Đặt mã PIN cho các cuộc trò chuyện riêng tư để tránh người khác nhìn thấy trên máy của bạn").color(pal.text_secondary).size(12.0));
-                                            ui.add_space(6.0);
-                                            egui::Frame::none()
-                                                .fill(pal.bg_elevated)
-                                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                                .rounding(Rounding::same(8.0))
-                                                .inner_margin(Margin::symmetric(14.0, 10.0))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(RichText::new("Mã PIN").color(pal.text_primary).size(13.2));
-                                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                            render_toggle_switch(ui, &mut self.settings.hidden_chat_pin_enabled, pal);
-                                                        });
-                                                    });
-                                                });
+                                            #[cfg(target_os="windows")]
+                                            if ui.button("Khóa ứng dụng: mở cài đặt PIN").clicked(){self.settings_tab=SettingsTab::Privacy;}
+                                            #[cfg(not(target_os="windows"))]
+                                            ui.label("Khóa ứng dụng bằng PIN chưa hỗ trợ trên hệ điều hành này.");
                                             ui.add_space(14.0);
 
                                             ui.label(RichText::new("Chia mục Ưu tiên và Khác").color(pal.text_primary).size(13.5).strong());
