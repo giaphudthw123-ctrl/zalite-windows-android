@@ -30,15 +30,17 @@ final class MobileShell {
     private final java.util.Map<String,GifChoice> gifDrafts=new java.util.HashMap<>();
     private String conversationAccount="";
     private String searchQuery="";
+    private boolean directoryGroups;
     private String activeConversationKey="";
     private long composerGeneration;
-    void clearRecent(){conversations=new org.json.JSONArray();drafts.clear();gifDrafts.clear();demo=false;limited=false;conversationAccount="";searchQuery="";selected=0;if(root!=null)show();}
+    void clearRecent(){conversations=new org.json.JSONArray();drafts.clear();gifDrafts.clear();demo=false;limited=false;conversationAccount="";searchQuery="";directoryGroups=false;selected=0;if(root!=null)show();}
     void setRecentLoading(boolean loading) { recentLoading=loading;if(selected==0&&!inConversation&&body!=null)select(0); }
     void acceptRecent(org.json.JSONObject data,boolean isDemo) {
         String account=data.optString("account");
         if(!isDemo&&!account.equals(conversationAccount)){drafts.clear();gifDrafts.clear();conversationAccount=account;}
         conversations=data.optJSONArray("conversations");if(conversations==null)conversations=new org.json.JSONArray();
-        demo=isDemo;limited=data.optBoolean("limited");if(selected==0&&!inConversation&&body!=null)select(0);
+        demo=isDemo;limited=data.optBoolean("limited");
+        if((selected==0||selected==1)&&!inConversation&&body!=null)select(selected);
     }
     private final int blue = Color.rgb(0, 104, 255), muted = Color.rgb(116, 126, 141);
     private final String[] labels = {"Tin nhắn", "Danh bạ", "Khám phá", "Nhật ký", "Cá nhân"};
@@ -88,7 +90,7 @@ final class MobileShell {
         }
         search.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-            public void onTextChanged(CharSequence s,int start,int before,int count){ searchQuery=s.toString(); select(0); }
+            public void onTextChanged(CharSequence s,int start,int before,int count){ searchQuery=s.toString(); select(selected==1?1:0); }
             public void afterTextChanged(android.text.Editable e){}
         });
         select(selected);
@@ -111,10 +113,85 @@ final class MobileShell {
                 empty("Tin nhắn của bạn", "Kết nối tài khoản bằng mã QR thiết bị đồng hành.", "Đăng nhập bằng QR", login);
                 if(BuildConfig.DEBUG){Button examples=new Button(activity);examples.setAllCaps(false);examples.setText("Xem hội thoại mẫu • dữ liệu thử");examples.setOnClickListener(v->loadExamples());body.addView(examples);}
             }
-        } else if(index==1) empty("Danh bạ", "Bạn bè  •  Nhóm  •  OA\nChưa có dữ liệu danh bạ Zalo được kết nối.", "Mở tiện ích", tools);
+        } else if(index==1) renderDirectory();
         else if(index==2) utilities(false);
         else if(index==3) empty("Nhật ký", "Chưa có kết nối dữ liệu Nhật ký Zalo.", "Về tin nhắn", () -> select(0));
         else utilities(true);
+    }
+    private void renderDirectory() {
+        LinearLayout tabs = new LinearLayout(activity);
+        body.addView(tabs);
+        for (boolean groups : new boolean[]{false, true}) {
+            boolean active = groups == directoryGroups;
+            TextView tab = text(groups ? "Nhóm" : "Cá nhân", 16, active ? blue : muted);
+            tab.setGravity(Gravity.CENTER);
+            tab.setSelected(active);
+            tab.setFocusable(true);
+            if (active) tab.setTypeface(null, Typeface.BOLD);
+            tab.setOnClickListener(v -> { directoryGroups = groups; select(1); });
+            LinearLayout column = new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.addView(tab, new LinearLayout.LayoutParams(-1, dp(48)));
+            android.view.View underline = new android.view.View(activity);
+            underline.setBackgroundColor(active ? blue : 0xffeef1f5);
+            column.addView(underline, new LinearLayout.LayoutParams(-1, dp(2)));
+            tabs.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        if (conversations.length() == 0) {
+            empty("Chưa có liên hệ gần đây", "Liên hệ sẽ xuất hiện khi có hội thoại trên máy.", "Về tin nhắn", () -> select(0));
+            return;
+        }
+        TextView scope = text(demo ? "Liên hệ từ hội thoại mẫu" : "Liên hệ từ hội thoại đã tải", 13, muted);
+        scope.setPadding(dp(16), dp(12), dp(16), dp(8));
+        body.addView(scope);
+        java.util.List<org.json.JSONObject> matches = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int index = 0; index < conversations.length(); index++) {
+            org.json.JSONObject entry = conversations.optJSONObject(index);
+            if (entry == null || entry.optBoolean("group") != directoryGroups) continue;
+            String id = entry.optString("id");
+            if (id.isEmpty() || !ConversationSearch.matches(entry.optString("name"), "", searchQuery)) continue;
+            if (seen.add(id)) matches.add(entry);
+        }
+        java.text.Collator order = java.text.Collator.getInstance(java.util.Locale.forLanguageTag("vi"));
+        matches.sort((a, b) -> order.compare(a.optString("name"), b.optString("name")));
+        if (matches.isEmpty()) {
+            TextView none = text(searchQuery.isEmpty() ? "Chưa có mục nào trong danh sách này." : "Không tìm thấy tên phù hợp.", 15, muted);
+            none.setPadding(dp(16), dp(24), dp(16), 0);
+            body.addView(none);
+            return;
+        }
+        ListView list = new ListView(activity);
+        list.setAdapter(new BaseAdapter() {
+            public int getCount() { return matches.size(); }
+            public org.json.JSONObject getItem(int position) { return matches.get(position); }
+            public long getItemId(int position) { return position; }
+            public android.view.View getView(int position, android.view.View recycled, android.view.ViewGroup parent) {
+                LinearLayout row = (LinearLayout) recycled;
+                if (row == null) {
+                    row = new LinearLayout(activity);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(16), dp(8), dp(16), dp(8));
+                    TextView avatar = text("", 20, blue);
+                    avatar.setGravity(Gravity.CENTER);
+                    row.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                    TextView label = text("", 16, 0xff172334);
+                    label.setPadding(dp(14), 0, 0, 0);
+                    label.setSingleLine(true);
+                    label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+                }
+                String name = getItem(position).optString("name");
+                if (name.isEmpty()) name = directoryGroups ? "Nhóm" : "Liên hệ";
+                TextView avatar = (TextView) row.getChildAt(0);
+                avatar.setBackground(background(directoryGroups ? 0xffe8e3fc : 0xffe2efff, 22));
+                avatar.setText(name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT));
+                ((TextView) row.getChildAt(1)).setText(name);
+                return row;
+            }
+        });
+        list.setOnItemClickListener((parent, row, position, id) -> openConversation(matches.get(position)));
+        body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
     }
     private void utilities(boolean personal) {
         ScrollView scroll=new ScrollView(activity);LinearLayout list=new LinearLayout(activity);list.setOrientation(LinearLayout.VERTICAL);list.setPadding(0,dp(8),0,dp(16));list.setBackgroundColor(0xfff3f5f8);scroll.addView(list);body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -160,7 +237,7 @@ final class MobileShell {
         final long composition=++composerGeneration;
         inConversation=true;activeConversationKey=(entry.optBoolean("group")?"g:":"u:")+entry.optString("id");root.removeAllViews();
         LinearLayout header=new LinearLayout(activity);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(8),dp(8),dp(12),dp(8));header.setBackgroundColor(blue);
-        header.addView(icon(7,"Về danh sách tin nhắn",Color.WHITE,this::show),new LinearLayout.LayoutParams(dp(48),dp(48)));
+        header.addView(icon(7,selected==1?"Về danh bạ":"Về danh sách tin nhắn",Color.WHITE,this::show),new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout title=new LinearLayout(activity);title.setOrientation(LinearLayout.VERTICAL);title.addView(text(entry.optString("name"),18,Color.WHITE));title.addView(text(demo?"Dữ liệu thử • không kết nối Zalo":"Gửi thử nghiệm • cần xác nhận mỗi tin",11,0xffdbeaff));header.addView(title,new LinearLayout.LayoutParams(0,-2,1));root.addView(header);
         ScrollView scroll=new ScrollView(activity);scroll.setBackgroundColor(0xffeaf0f6);LinearLayout messages=new LinearLayout(activity);messages.setOrientation(LinearLayout.VERTICAL);messages.setPadding(dp(12),dp(16),dp(12),dp(16));scroll.addView(messages);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         org.json.JSONArray rows=entry.optJSONArray("messages");if(rows!=null)for(int i=0;i<rows.length();i++){
