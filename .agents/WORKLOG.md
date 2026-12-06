@@ -1176,3 +1176,7 @@ Entry template:
 ## 2026-12-06 — Android v17 personal draft migration
 - Migrated the plaintext personal draft to a dedicated Keystore-backed vault with round-trip verification before deleting the legacy preference. Added worker-side autosave and visible save status.
 - Both v16 → v17 in-place upgrades, ciphertext checks, edits and process restarts passed on the API 36 emulator in the dedicated secondary user. Both flavors passed 1,030 JVM tests each. Report: docs/verification/2026-12-06-android-private-draft.md.
+
+## 2026-12-06 — Windows no-account network and resource comparison
+- Measured both release binaries twice, reversing order. Fresh profiles, non-forwarding loopback proxy, 30 s visible plus 30 s minimized. Candidate sent 448 bytes over two startup connections vs 722 over five for upstream. No further proxy traffic in either interval. Minimized RAM and CPU were higher for the candidate in both runs.
+- Report and raw measurements: docs/verification/2026-12-06-windows-idle-network.md. No real account or agent-wide traffic capture.

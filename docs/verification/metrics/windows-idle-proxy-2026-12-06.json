@@ -1,0 +1,68 @@
+{
+  "original": {
+    "executable_bytes": 89112636,
+    "sha256": "4e7abac928e7ab66495b69eb195c1996c05f75186a0025cba4c2cd683945c992",
+    "startup": {
+      "connections": 5,
+      "client_bytes": 722,
+      "proxy_bytes": 370
+    },
+    "total_observed": {
+      "connections": 5,
+      "client_bytes": 722,
+      "proxy_bytes": 370
+    },
+    "visible": {
+      "seconds": 30.031,
+      "connections": 0,
+      "client_bytes": 0,
+      "proxy_bytes": 0,
+      "one_core_cpu_percent": 0.99,
+      "working_set_bytes": 90882048,
+      "private_bytes": 42205184
+    },
+    "minimized": {
+      "seconds": 30.0,
+      "connections": 0,
+      "client_bytes": 0,
+      "proxy_bytes": 0,
+      "one_core_cpu_percent": 0.73,
+      "working_set_bytes": 79466496,
+      "private_bytes": 44187648
+    },
+    "profile_file_bytes": 147456
+  },
+  "candidate": {
+    "executable_bytes": 83324353,
+    "sha256": "b0d62ec514fad40be419dd03cf8b69981b8b51596d4ecb70b9359d13c703f3b1",
+    "startup": {
+      "connections": 2,
+      "client_bytes": 448,
+      "proxy_bytes": 148
+    },
+    "total_observed": {
+      "connections": 2,
+      "client_bytes": 448,
+      "proxy_bytes": 148
+    },
+    "visible": {
+      "seconds": 30.031,
+      "connections": 0,
+      "client_bytes": 0,
+      "proxy_bytes": 0,
+      "one_core_cpu_percent": 2.24,
+      "working_set_bytes": 110796800,
+      "private_bytes": 47464448
+    },
+    "minimized": {
+      "seconds": 30.016,
+      "connections": 0,
+      "client_bytes": 0,
+      "proxy_bytes": 0,
+      "one_core_cpu_percent": 1.25,
+      "working_set_bytes": 86749184,
+      "private_bytes": 47292416
+    },
+    "profile_file_bytes": 77824
+  }
+}
