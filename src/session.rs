@@ -1607,6 +1607,12 @@ mod tests {
         source.secret_key = Some(vec![7; 32]);
         source.session_key = Some("fixture-session-key".into());
         source.zpw_sek = Some("fixture-auth-token".into());
+        source.login = Some(LoginInfo {
+            uin: "fixture-account".into(),
+            display_name: "Offline fixture".into(),
+            zpw_sek: "fixture-auth-token".into(),
+            ..LoginInfo::default()
+        });
         source.save_to_file(path.to_str().unwrap()).unwrap();
         let bytes = crate::session_storage::read(&path).unwrap();
         let saved: SavedSession = serde_json::from_slice(&bytes).unwrap();
@@ -1622,6 +1628,8 @@ mod tests {
         assert_eq!(restored.computer_name, source.computer_name);
         assert_eq!(restored.secret_key, source.secret_key);
         assert_eq!(restored.session_key, source.session_key);
+        assert_eq!(restored.login.as_ref().map(|info| info.uin.as_str()), Some("fixture-account"));
+        assert!(!restored.is_expired_marked());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

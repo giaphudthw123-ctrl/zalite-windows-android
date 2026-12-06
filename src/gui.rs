@@ -1076,7 +1076,7 @@ impl ZaloGuiApp {
         initial_threads: Vec<Thread>,
     ) -> Self {
         #[cfg(target_os = "windows")]
-        tray::register_restore_context(&cc.egui_ctx);
+        tray::register_restore_context(cc);
         setup_custom_fonts(&cc.egui_ctx);
         let mut loaded_settings = AppSettings::load();
         if session.proxy_url.is_none() && !loaded_settings.proxy_url.trim().is_empty() {
@@ -3026,8 +3026,6 @@ impl ZaloGuiApp {
 
 impl eframe::App for ZaloGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        #[cfg(target_os = "windows")]
-        tray::register_restore_window();
         // Open filling the screen (owner preference). Done after the first frame: on macOS a
         // borderless window created with `with_maximized(true)` never became visible.
         if !self.startup_maximized {

@@ -21,7 +21,6 @@ static RESTORE_WINDOW: AtomicIsize = AtomicIsize::new(0);
 #[cfg(target_os = "windows")]
 #[link(name = "user32")]
 extern "system" {
-    fn GetActiveWindow() -> *mut c_void;
     fn GetWindowThreadProcessId(window: *mut c_void, process_id: *mut u32) -> u32;
     fn IsWindow(window: *mut c_void) -> i32;
     fn ShowWindowAsync(window: *mut c_void, command: i32) -> i32;
@@ -34,32 +33,23 @@ extern "system" {
 }
 
 #[cfg(target_os = "windows")]
-pub fn register_restore_context(ctx: &eframe::egui::Context) {
-    let _ = RESTORE_CONTEXT.set(ctx.clone());
-}
-
-/// Capture the main HWND on the GUI thread before the user hides it.
-#[cfg(target_os = "windows")]
-pub fn register_restore_window() {
-    if RESTORE_WINDOW.load(Ordering::Relaxed) != 0 {
-        return;
+pub fn register_restore_context(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(handle) = cc.window_handle() {
+        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+            RESTORE_WINDOW.store(win32.hwnd.get(), Ordering::Release);
+        }
     }
-    let window = unsafe { GetActiveWindow() };
-    if window.is_null() {
-        return;
-    }
-    let mut owner = 0;
-    if unsafe { GetWindowThreadProcessId(window, &mut owner) } != 0
-        && owner == unsafe { GetCurrentProcessId() }
-    {
-        RESTORE_WINDOW.store(window as isize, Ordering::Release);
-    }
+    let _ = RESTORE_CONTEXT.set(cc.egui_ctx.clone());
 }
 
 #[cfg(target_os = "windows")]
 fn reveal_native_window() {
     let window = RESTORE_WINDOW.load(Ordering::Acquire) as *mut c_void;
-    if window.is_null() || unsafe { IsWindow(window) } == 0 {
+    let mut owner = 0;
+    if window.is_null() || unsafe { IsWindow(window) } == 0
+        || unsafe { GetWindowThreadProcessId(window, &mut owner) } == 0
+        || owner != unsafe { GetCurrentProcessId() } {
         return;
     }
     // A hidden winit window may not repaint, so make it visible from the event thread first.
