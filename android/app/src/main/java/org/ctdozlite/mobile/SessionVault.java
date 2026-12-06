@@ -17,6 +17,7 @@ final class SessionVault {
     private final AtomicFile file;
     private final String alias;
     SessionVault(Context context) { this(context,"zalite.session.v1","session-vault.bin"); }
+    static SessionVault draft(Context context) { return new SessionVault(context,"zalite.draft.v1","draft-vault.bin"); }
     static SessionVault templates(Context context) { return new SessionVault(context,"zalite.templates.v1","templates-vault.bin"); }
     static SessionVault templateSelfTest(Context context) { return new SessionVault(context,"zalite.templates.selftest","templates-vault-selftest.bin"); }
     void deleteSelfTest() throws Exception {

@@ -319,7 +319,7 @@ final class MobileShell {
         LinearLayout toolbar=new LinearLayout(activity); toolbar.setPadding(dp(12),dp(4),dp(12),dp(4));
         Button gif=new Button(activity); gif.setText("GIF / Sticker"); gif.setOnClickListener(v->utility.accept("gif")); toolbar.addView(gif);
         Button templates=new Button(activity); templates.setText("Mẫu tin nhanh"); templates.setOnClickListener(v->utility.accept("templates")); toolbar.addView(templates); root.addView(toolbar);
-        EditText input=new EditText(activity); input.setHint("Nhập nội dung bản nháp…"); input.setMinLines(2); input.setMaxLines(6); input.setPadding(dp(16),dp(12),dp(16),dp(12)); input.setText(activity.getPreferences(0).getString("local_chat_draft","")); root.addView(input);
-        input.addTextChangedListener(new android.text.TextWatcher(){ public void beforeTextChanged(CharSequence s,int st,int c,int a){} public void onTextChanged(CharSequence s,int st,int b,int c){activity.getPreferences(0).edit().putString("local_chat_draft",s.toString()).apply();} public void afterTextChanged(android.text.Editable e){} });
+        EditText input=new EditText(activity); input.setHint("Nhập nội dung bản nháp…"); input.setMinLines(2); input.setMaxLines(6); input.setPadding(dp(16),dp(12),dp(16),dp(12)); root.addView(input);
+        PrivateDraft.bind(activity,input,canvas);
     }
 }

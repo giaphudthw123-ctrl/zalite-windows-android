@@ -1172,3 +1172,7 @@ Entry template:
 - Bound four expiry handlers and the profile write to the originating login. Serialized account switch/logout with expiry writes and discarded obsolete QR results.
 - Windows library tests: 399 passed, 2 ignored. Final release restored the same root window in 166 ms and preserved the protected fixture. No real login tested.
 - Android conversation search: 1,000 parameterized cases plus 30 existing JVM tests passed for each flavor. APKs unchanged. Measurements and limitations in docs/verification/2026-12-06-windows-session-ownership.md.
+
+## 2026-12-06 — Android v17 personal draft migration
+- Migrated the plaintext personal draft to a dedicated Keystore-backed vault with round-trip verification before deleting the legacy preference. Added worker-side autosave and visible save status.
+- Both v16 → v17 in-place upgrades, ciphertext checks, edits and process restarts passed on the API 36 emulator in the dedicated secondary user. Both flavors passed 1,030 JVM tests each. Report: docs/verification/2026-12-06-android-private-draft.md.
