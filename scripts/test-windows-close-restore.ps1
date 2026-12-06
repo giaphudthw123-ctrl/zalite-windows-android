@@ -68,6 +68,18 @@ try {
     if (![ZaliteCloseWindowProbe]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'OS close request failed.' }
     Wait-Condition { ![ZaliteCloseWindowProbe]::IsWindowVisible($hwnd) -or [ZaliteCloseWindowProbe]::IsIconic($hwnd) } 'Close did not hide or minimize the window.'
     if ((Get-FileHash -LiteralPath $sessionFile).Hash -ne $before) { throw 'Close changed the Session file.' }
+    $process.Refresh()
+    $hiddenCpu = $process.TotalProcessorTime.TotalSeconds
+    $hiddenSample = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds 10
+    $process.Refresh()
+    $hiddenSample.Stop()
+    if ($process.HasExited -or ([ZaliteCloseWindowProbe]::IsWindowVisible($hwnd) -and ![ZaliteCloseWindowProbe]::IsIconic($hwnd))) {
+        throw 'The fixture did not remain running in the background.'
+    }
+    $hiddenCpuPercent = 100 * ($process.TotalProcessorTime.TotalSeconds - $hiddenCpu) / $hiddenSample.Elapsed.TotalSeconds
+    $hiddenWorkingSet = $process.WorkingSet64
+    $hiddenPrivate = $process.PrivateMemorySize64
     $restoreTimer = [Diagnostics.Stopwatch]::StartNew()
     $secondary = [Diagnostics.Process]::Start($info)
     try {
@@ -89,6 +101,10 @@ try {
         originalWindowRestored = $true
         protectedMarkerPreserved = $true
         restoreMilliseconds = $restoreTimer.ElapsedMilliseconds
+        backgroundSeconds = $hiddenSample.Elapsed.TotalSeconds
+        backgroundOneCoreCpuPercent = $hiddenCpuPercent
+        backgroundWorkingSetBytes = $hiddenWorkingSet
+        backgroundPrivateBytes = $hiddenPrivate
         elapsedSeconds = $sample.Elapsed.TotalSeconds
         oneCoreCpuPercent = 100 * ($process.TotalProcessorTime.TotalSeconds - $initialCpu) / $sample.Elapsed.TotalSeconds
         workingSetBytes = $process.WorkingSet64

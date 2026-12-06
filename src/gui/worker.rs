@@ -1,5 +1,53 @@
 use super::*;
 
+// Only the login that issued a request may consume its expiry verdict.
+fn same_active_login(live: &Session, request: &Session) -> bool {
+    let (Some(active), Some(sent)) = (&live.login, &request.login) else {
+        return false;
+    };
+    active.uin == sent.uin
+        && std::sync::Arc::ptr_eq(&live.jar, &request.jar)
+        && live.zpw_sek.is_some()
+        && live.zpw_sek == request.zpw_sek
+}
+
+fn expire_if_current(live: &mut Session, request: &Session, path: &str) -> bool {
+    if !same_active_login(live, request) {
+        return false;
+    }
+    live.mark_expired();
+    if live.save_to_file(path).is_err() {
+        crate::logger::log_error("gui::expiry", "Không lưu được trạng thái phiên hết hạn");
+    }
+    live.logout();
+    true
+}
+
+fn begin_login_qr(live: &mut Session) -> bool {
+    if live.login.is_some() && !live.is_expired_marked() {
+        return false;
+    }
+    live.logout();
+    true
+}
+
+async fn report_session_expiry(
+    session: &tokio::sync::Mutex<Session>,
+    request: &Session,
+    gui_tx: &GuiTx,
+    ctx: &egui::Context,
+    message: &str,
+) {
+    let mut live = session.lock().await;
+    if expire_if_current(&mut live, request, "session.json") {
+        let _ = gui_tx.send(GuiEvent::SessionExpired(message.to_owned()));
+        if let Some(tx) = WORKER_TX.get() {
+            let _ = tx.send(WorkerCmd::RequestQr);
+        }
+        ctx.request_repaint();
+    }
+}
+
 /// Thread (id, name, is_group) list the poll timer maps incoming messages onto; the GUI
 /// republishes it whenever its threads change.
 pub(super) static KNOWN_THREADS: std::sync::Mutex<Vec<(String, String, bool)>> =
@@ -1347,10 +1395,8 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             crate::history_sync::REFRESH_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
                             let _phone_sync = crate::history_sync::PHONE_SYNC_LOCK.lock().await;
                             let _decoding = crate::history_sync::V2_BATCH_LOCK.lock().await;
-                            let cur_uin = {
-                                let s = session.lock().await;
-                                s.login.as_ref().map(|l| l.uin.clone()).unwrap_or_default()
-                            };
+                            let mut live = session.lock().await;
+                            let cur_uin = live.login.as_ref().map(|l| l.uin.clone()).unwrap_or_default();
                             if !cur_uin.is_empty() {
                                 let _ = crate::account_manager::save_current_account_snapshot(&cur_uin);
                             }
@@ -1360,10 +1406,8 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             let _ = std::fs::remove_file("session.json");
                             let _ = std::fs::remove_file("threads_cache.json");
                             let _ = std::fs::remove_file("zalo_history.db");
-                            {
-                                let mut s = session.lock().await;
-                                s.logout();
-                            }
+                            live.logout();
+                            drop(live);
                             {
                                 let mut ps = poll_state.lock().await;
                                 *ps = crate::chat::PollState::default();
@@ -1394,16 +1438,16 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             crate::history_sync::REFRESH_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
                             let _phone_sync = crate::history_sync::PHONE_SYNC_LOCK.lock().await;
                             let _decoding = crate::history_sync::V2_BATCH_LOCK.lock().await;
-                            let cur_uin = {
-                                let s = session.lock().await;
-                                s.login.as_ref().map(|l| l.uin.clone()).unwrap_or_default()
-                            };
+                            let mut live = session.lock().await;
+                            let cur_uin = live.login.as_ref().map(|l| l.uin.clone()).unwrap_or_default();
                             if let Err(e) = crate::account_manager::switch_to_account(&cur_uin, &target_uin) {
                                 let _ = gui_tx.send(GuiEvent::StatusUpdate(format!("⚠️ Lỗi chuyển tài khoản: {e}")));
                                 egui_ctx.request_repaint();
                             } else {
-                                let mut s = session.lock().await;
+                                live.logout();
+                                let mut s = live.clone();
                                 if s.load_from_file("session.json").is_ok() {
+                                    *live = s.clone();
                                     let uin = s.login.as_ref().map(|l| l.uin.clone()).unwrap_or_default();
                                     let name = s.login.as_ref().map(|l| l.display_name.clone()).unwrap_or_default();
                                     let ava = s.login.as_ref().and_then(|l| if l.avatar.is_empty() { None } else { Some(l.avatar.clone()) });
@@ -1417,6 +1461,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         avatar: ava,
                                         threads,
                                     });
+                                } else {
+                                    let _ = gui_tx.send(GuiEvent::LoggedOut);
+                                    let _ = gui_tx.send(GuiEvent::LoginFailed(
+                                        "Không đọc được phiên đã chọn. Tệp phiên vẫn được giữ trên máy.".into(),
+                                    ));
                                 }
                                 egui_ctx.request_repaint();
                             }
@@ -1599,19 +1648,22 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             });
                         }
                         WorkerCmd::RequestQr => {
+                            let mut live = session.lock().await;
+                            // An auto-refresh command can arrive after a successful login.
+                            if !begin_login_qr(&mut live) {
+                                continue;
+                            }
                             if let Some(task) = current_qr_task.take() {
                                 task.abort();
                             }
+                            let s_snap = live.clone();
+                            drop(live);
                             let session_clone = session.clone();
                             let poll_clone = poll_state.clone();
                             let gui_tx_clone = gui_tx.clone();
                             let ctx_clone = egui_ctx.clone();
 
                             let handle = tokio::spawn(async move {
-                                {
-                                    let mut s = session_clone.lock().await;
-                                    s.logout();
-                                }
                                 {
                                     let mut ps = poll_clone.lock().await;
                                     *ps = crate::chat::PollState::default();
@@ -1620,7 +1672,6 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     .send(GuiEvent::StatusUpdate("Đang xin mã QR mới…".into()));
                                 ctx_clone.request_repaint();
 
-                                let s_snap = { session_clone.lock().await.clone() };
                                 let q_res = crate::qr::request_qr(&s_snap, "vi").await;
 
                                 match q_res {
@@ -1694,6 +1745,9 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                     }
                                                     if let Ok(resp) = confirm_res {
                                                         let mut s = session_clone.lock().await;
+                                                        if s.login.is_some() || !std::sync::Arc::ptr_eq(&s.jar, &s_snap.jar) {
+                                                            return;
+                                                        }
                                                         if let Some(sek) =
                                                             crate::qr::extract_zpw_sek(&resp)
                                                         {
@@ -1719,6 +1773,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                             !login.uin.trim().is_empty()
                                                         }) && s.zpw_sek.as_ref().is_some_and(|key| !key.is_empty());
                                                         if !ready_to_save {
+                                                            s.logout();
                                                             let _ = gui_tx_clone.send(GuiEvent::LoginFailed(
                                                                 "Máy chủ chưa trả đủ thông tin phiên; hãy thử đăng nhập lại".into(),
                                                             ));
@@ -1726,6 +1781,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                             return;
                                                         }
                                                         if s.save_to_file("session.json").is_err() {
+                                                            s.logout();
                                                             let _ = gui_tx_clone.send(GuiEvent::LoginFailed(
                                                                 "Không lưu được phiên vào thư mục dữ liệu; hãy kiểm tra quyền ghi".into(),
                                                             ));
@@ -1899,20 +1955,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         crate::session::SessionStatus::Expired => {
                                             // Keep `session.json`: the old credentials stay
                                             // readable until a new login replaces the file (#21).
-                                            {
-                                                let mut sl = session_clone.lock().await;
-                                                sl.mark_expired();
-                                                let _ = sl.save_to_file("session.json");
-                                                sl.logout();
-                                            }
-                                            let _ = gui_tx_clone.send(GuiEvent::SessionExpired(
-                                                "Phiên đăng nhập (zpw_sek) đã hết hạn trên máy chủ Zalo"
-                                                    .into(),
-                                            ));
-                                            ctx_clone.request_repaint();
-                                            if let Some(tx) = WORKER_TX.get() {
-                                                let _ = tx.send(WorkerCmd::RequestQr);
-                                            }
+                                            report_session_expiry(&session_clone, &s, &gui_tx_clone, &ctx_clone, "Phiên đăng nhập (zpw_sek) đã hết hạn trên máy chủ Zalo").await;
                                             return;
                                         }
                                         crate::session::SessionStatus::Unreachable => {
@@ -1929,9 +1972,13 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             return;
                                         }
                                     }
+                                    let profile_request = s.clone();
                                     if let Some((uid, name)) = s.sync_profile_me().await {
                                         {
                                             let mut sl = session_clone.lock().await;
+                                            if !same_active_login(&sl, &profile_request) {
+                                                return;
+                                            }
                                             if let Some(ref mut li) = sl.login {
                                                 li.uin = uid.clone();
                                                 if !name.is_empty() {
@@ -2180,19 +2227,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             if crate::session::SessionStatus::from_error(&e)
                                                 == crate::session::SessionStatus::Expired
                                             {
-                                                {
-                                                    let mut sl = session_clone.lock().await;
-                                                    sl.mark_expired();
-                                                    let _ = sl.save_to_file("session.json");
-                                                    sl.logout();
-                                                }
-                                                let _ = gui_tx_clone.send(GuiEvent::SessionExpired(
-                                                    "Phiên đăng nhập (zpw_sek) đã hết hạn".into(),
-                                                ));
-                                                ctx_clone.request_repaint();
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ = tx.send(WorkerCmd::RequestQr);
-                                                }
+                                                report_session_expiry(&session_clone, &s, &gui_tx_clone, &ctx_clone, "Phiên đăng nhập (zpw_sek) đã hết hạn").await;
                                             } else {
                                                 // The session is untouched: report and retry on
                                                 // the next poll instead of logging the user out.
@@ -2631,18 +2666,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         if crate::session::SessionStatus::from_error(&e)
                                             == crate::session::SessionStatus::Expired
                                         {
-                                            {
-                                                let mut sl = session_clone.lock().await;
-                                                sl.mark_expired();
-                                                let _ = sl.save_to_file("session.json");
-                                                sl.logout();
-                                            }
-                                            let _ = gui_tx_clone.send(GuiEvent::SessionExpired(
-                                                "Không thể gửi vì phiên zpw_sek đã hết hạn".into(),
-                                            ));
-                                            if let Some(tx) = WORKER_TX.get() {
-                                                let _ = tx.send(WorkerCmd::RequestQr);
-                                            }
+                                            report_session_expiry(&session_clone, &s, &gui_tx_clone, &ctx_clone, "Không thể gửi vì phiên zpw_sek đã hết hạn").await;
                                         }
                                         ctx_clone.request_repaint();
                                     }
@@ -3213,19 +3237,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         if crate::session::SessionStatus::from_error(&e)
                                             == crate::session::SessionStatus::Expired
                                         {
-                                            {
-                                                let mut sl = session_clone.lock().await;
-                                                sl.mark_expired();
-                                                let _ = sl.save_to_file("session.json");
-                                                sl.logout();
-                                            }
-                                            let _ = gui_tx_clone.send(GuiEvent::SessionExpired(
-                                                "Không thể gửi nhãn dán vì phiên zpw_sek đã hết hạn"
-                                                    .into(),
-                                            ));
-                                            if let Some(tx) = WORKER_TX.get() {
-                                                let _ = tx.send(WorkerCmd::RequestQr);
-                                            }
+                                            report_session_expiry(&session_clone, &s, &gui_tx_clone, &ctx_clone, "Không thể gửi nhãn dán vì phiên zpw_sek đã hết hạn").await;
                                         }
                                         ctx_clone.request_repaint();
                                     }
@@ -4909,6 +4921,43 @@ pub(crate) fn capture_screen_interactive(gui_tx: crate::gui::GuiTx, ctx: egui::C
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stale_expiry_and_queued_qr_preserve_the_current_login() {
+        use crate::session::{LoginInfo, Session};
+        fn fixture() -> Session {
+            let mut s = Session::new(false, false, false).unwrap();
+            s.login = Some(LoginInfo { uin: "offline-fixture".into(), ..Default::default() });
+            s.set_zpw_sek("fixture-key-one".into());
+            s
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("zalite-expiry-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("session.json");
+        let path = file.to_str().unwrap();
+        let mut live = fixture();
+        live.save_to_file(path).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let old_login = fixture(); // Same account/key, separate login context.
+        assert!(!super::expire_if_current(&mut live, &old_login, path));
+        let old_key = live.clone();
+        live.set_zpw_sek("fixture-key-two".into());
+        assert!(!super::expire_if_current(&mut live, &old_key, path));
+        assert!(!super::begin_login_qr(&mut live));
+        assert!(live.login.is_some());
+        assert!(std::fs::read(&file).unwrap() == before);
+        let matching = live.clone();
+        assert!(super::expire_if_current(&mut live, &matching, path));
+        assert!(!super::expire_if_current(&mut live, &matching, path));
+        assert!(live.login.is_none());
+        let mut saved = Session::new(false, false, false).unwrap();
+        saved.load_from_file(path).unwrap();
+        assert!(saved.is_expired_marked() && saved.login.is_some());
+        assert!(super::begin_login_qr(&mut saved));
+        assert!(saved.login.is_none());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
     use super::prepare_avatar_texture;
     use image::{DynamicImage, Rgba, RgbaImage};
 

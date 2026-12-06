@@ -7,7 +7,7 @@
 | Yêu cầu | Windows | Android | Giới hạn/cổng còn mở |
 | --- | --- | --- | --- |
 | Giao diện gần Zalo | Chưa xong: đã có rail/danh sách/chat/composer/sidebar, bản mới build được | Chỉ cục bộ: shell/tab/chat mẫu, composer nhiều dòng và công cụ đã thử | Chưa đạt đối chiếu1:1, font/tỷ lệ/chạm/thiết bị cần kiểm tra thêm |
-| Giữ phiên khi đóng app | Chưa xong: có lưu Session DPAPI và chạy nền/single instance, test tổng hợp đạt | Chưa xong: Keystore/session restore/JNI có mã và fixture | Chưa xác nhận restart bằng Session tài khoản thật; không gọi test tổng hợp là đăng nhập thật |
+| Giữ phiên khi đóng app | DPAPI, một tiến trình và khôi phục cửa sổ đã qua thử nghiệm. [Kiểm tra phiên cũ và QR đến muộn](verification/2026-12-06-windows-session-ownership.md) | Keystore/session restore/JNI có mã và dữ liệu thử | Chưa xác nhận máy chủ chấp nhận phiên tài khoản thật sau khi thoát hẳn và mở lại |
 | Đọc/gửi tin Zalo | Chưa xong về nghiệm thu mạng thật; fork có transport | Chưa xong: QR, recent/text/photo transport đã nối; demo chỉ cục bộ | Cần kiểm chứng đăng nhập hoàn tất, ack/echo và người nhận với sự đồng ý riêng |
 | Mẫu tin nhanh | Chỉ cục bộ: nhóm/tìm/biến/ảnh/chèn draft đã có mã | Chỉ cục bộ: tạo/sửa/tìm/xem trước/chèn, kho Keystore đã thử | Vẫn100mẫu/120ký tự ở Android; thư viện lớn, nhóm Android, import/export/backup và xác nhận gửi thật còn thiếu |
 | Trả lời tự động | Chưa xong: quy tắc cũ nằm trong REST/MCP bị tắt | Chưa xong | Không bật tự gửi; cần API ổn định, cooldown/rate limit/audit/emergency stop |

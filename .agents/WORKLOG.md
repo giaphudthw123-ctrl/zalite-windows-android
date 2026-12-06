@@ -1167,3 +1167,8 @@ Entry template:
 ## 2026-12-06 — Correct Windows close/restore probe and verify release (agent: Codex)
 - Correction to the earlier entry: MainWindowHandle could select Winit Thread Event Target during startup. The timeout on that helper window does not establish a product restore failure. The probe now locates the visible root by fixture PID, known class and title, posts WM_CLOSE to that handle and checks the same window after the second launch.
 - Verification: final release root restored in 142ms, marker bytes retained, responsive after 10.01s, WS 114606080/private 62689280 bytes, CPU 2.50% of one core, data 78101 bytes. Previous debug build also passed in 174ms. 398 Windows tests passed, 2 ignored, including the extended synthetic authenticated Session save/restore check. No real credentials or release distribution. The actual account QR problem remains unverified.
+
+## 2026-12-06 — Preserve active login across stale expiry and QR events
+- Bound four expiry handlers and the profile write to the originating login. Serialized account switch/logout with expiry writes and discarded obsolete QR results.
+- Windows library tests: 399 passed, 2 ignored. Final release restored the same root window in 166 ms and preserved the protected fixture. No real login tested.
+- Android conversation search: 1,000 parameterized cases plus 30 existing JVM tests passed for each flavor. APKs unchanged. Measurements and limitations in docs/verification/2026-12-06-windows-session-ownership.md.
