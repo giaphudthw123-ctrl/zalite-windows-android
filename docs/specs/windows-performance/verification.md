@@ -13,6 +13,7 @@ Không có EXE mới được kiểm chứng; đăng mã không đồng nghĩa n
 | LIFE-01 | Có mã và test persistence Linux | JSON cũ mặc định bật; lưu được true/false. UI mới chỉ Windows. Probe native có Default/On/Off, chưa chạy trên Windows. |
 | LIFE-02 | Bằng chứng cũ một phần | Probe 06/12 khôi phục cửa sổ/giữ marker giả; cần chạy lại với thay đổi mới. |
 | REG-01 | Test Linux đạt; Windows còn mở | 398 đạt, 2 bỏ qua. Không tương đương 400 test Windows cũ vì có mã/test theo nền tảng. Không dùng tài khoản thật. |
+| DELIVERY-01 | Đã chuẩn bị workflow; đang chờ build | Windows preview chạy test/build trên windows-2022 và tạo artifact có commit/hash. README/CAI_DAT đã chuyển sang Windows; không tạo GitHub Release. |
 
 ## Kiểm thử
 

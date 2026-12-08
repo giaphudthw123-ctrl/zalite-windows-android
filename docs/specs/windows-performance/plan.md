@@ -40,6 +40,13 @@ Không ghi file trên UI thread. Cơ chế này áp dụng cho các đường th
 
 ## Ràng buộc môi trường
 
+09/12 — DELIVERY-01: thêm workflow Windows x64 (test library, release build,
+smoke đóng/mở bằng hồ sơ giả, đóng gói artifact với hash và commit). Smoke native
+thất bại vẫn được ghi rõ trong metadata của bản thử nghiệm; test library/build
+thất bại thì không có artifact ứng dụng. Token chỉ có contents:read, không tạo
+Release. README và CAI_DAT chuyển sang Windows, không dùng hướng dẫn Homebrew
+hoặc khẳng định workflow macOS của upstream áp dụng cho repo này.
+
 Cloud hiện tại Linux, chưa có Rust và không có Windows runtime. Có thể kiểm chứng
 logic dùng chung và microbenchmark SQLite tại đây, nhưng không dùng chúng thay
 thế số đo tài nguyên hay lifecycle Windows. Không tạo EXE giả để bàn giao.

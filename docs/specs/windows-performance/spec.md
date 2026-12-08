@@ -18,6 +18,7 @@ tiện ích và chất lượng hiển thị. Tối ưu Windows trước, thiế
 | LIFE-01 | Mặc định bấm X chạy nền. Có tùy chọn tiếng Việt bật/tắt, được lưu qua khởi động; cấu hình cũ mặc định bật. Tắt thì X thoát hẳn. | Test migration/serialization và quyết định đóng; native Windows probe cả hai chế độ. |
 | LIFE-02 | Thoát từ khay luôn thoát. Mở lần hai khôi phục cửa sổ cũ, không có thêm phiên; đóng/mở không xóa phiên hay bản nháp. | Probe native với hồ sơ giả; kiểm thử hồi quy phiên. Không suy ra máy chủ chấp nhận phiên thật. |
 | REG-01 | Giữ nhắn tin, bản nháp, lịch gửi, thông báo, khóa app, hiển thị tiếng Việt/icon; không I/O mới trên UI thread. | Test module liên quan; smoke Windows với dữ liệu giả trước nghiệm thu. |
+| DELIVERY-01 | Theo yêu cầu bổ sung 09/12: có bản Windows x64 thử nghiệm tải từ Actions, build đúng commit, test library đạt, có SHA-256 và hướng dẫn Windows. Không tự tạo GitHub Release hoặc tuyên bố đã đạt hiệu năng. | Workflow Windows, artifact không hết hạn, metadata commit/hash; kết quả smoke native được ghi riêng. |
 
 ## Cổng hoàn tất
 
@@ -27,6 +28,9 @@ PERF-02 và các probe Windows có bằng chứng. Mỗi yêu cầu phải có t
 
 Không dùng tài khoản Zalo thật khi chưa có đồng ý riêng. Không phát hành bộ cài,
 không nhúng token/khóa ký. Chỉ xem xét công bố mã theo quyền đã cấp.
+
+Ngoại lệ được chủ dự án yêu cầu ngày 09/12: cho tải bản EXE thử nghiệm qua
+Actions để sử dụng/kiểm tra trên Windows. Không thay đổi cổng phát hành ổn định.
 
 ## Thay đổi spec
 

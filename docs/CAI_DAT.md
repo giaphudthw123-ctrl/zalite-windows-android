@@ -1,108 +1,74 @@
-# Cài đặt & phát hành
+# Cài đặt Zalite trên Windows
 
-## Cài bản dựng sẵn (macOS)
+Repo này ưu tiên Windows, sau đó Android. Hướng dẫn Homebrew/DMG của fork macOS
+không dùng cho Windows.
 
-**Homebrew:**
+## Tải EXE thử nghiệm từ GitHub Actions
 
-```bash
-brew tap minhkhang1008/tap
-brew trust minhkhang1008/tap     # Homebrew yêu cầu bạn xác nhận tin tap bên thứ ba
-brew install --cask ctdozlite-next
+1. Đăng nhập GitHub, mở [Windows preview](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/workflows/windows-preview.yml).
+2. Chọn một lượt build đã hoàn thành. Ở phần **Artifacts**, chọn **Zalite-Windows-x64**.
+3. Giải nén ZIP, giữ các file trong cùng thư mục rồi mở `ctdozlite.exe`.
+4. Xem `BUILD_INFO.json` để biết commit và kết quả kiểm thử. Đối chiếu EXE với
+   `SHA256SUMS.txt` bằng `Get-FileHash .\ctdozlite.exe -Algorithm SHA256`.
+
+Artifact được giữ 30 ngày, sau đó phải build lại. Không có artifact ứng dụng
+nếu bước test library, build hoặc kiểm tra khởi động EXE thất bại. Kết quả probe
+cửa sổ có thể là failure trên runner; điều đó được ghi trong metadata, không
+được đổi thành “đạt”. Bản thử nghiệm chưa ký số, chưa nghiệm thu toàn bộ tính năng.
+Không tắt bảo vệ của Windows chỉ để chạy một file không xác minh được nguồn.
+
+Đây là gói EXE chạy trực tiếp, không phải bộ cài MSI/Setup. Workflow không tạo
+GitHub Release và không cài gì trên máy của bạn.
+
+## Tự build Windows x64
+
+Cần Git, Rust **1.100.1** (toolchain mà workflow đang dùng), Visual Studio 2022
+Build Tools với **Desktop development with C++**, Windows SDK và CMake.
+Mở terminal dành cho công cụ build của Visual Studio:
+
+```powershell
+git clone https://github.com/giaphudthw123-ctrl/zalite-windows-android.git
+cd zalite-windows-android
+rustup toolchain install 1.100.1 --profile minimal
+$env:CMAKE_POLICY_VERSION_MINIMUM = '3.5'
+$env:CARGO_BUILD_JOBS = '2'
+cargo +1.100.1 test --locked --lib
+# Chỉ tiếp tục khi test đạt.
+cargo +1.100.1 build --locked --release --bin ctdozlite
+.\target\release\ctdozlite.exe --gui
 ```
 
-Homebrew bắt buộc xác nhận tin cậy (`brew trust`) với mọi tap ngoài kho chính thức. Tap
-[`minhkhang1008/homebrew-tap`](https://github.com/minhkhang1008/homebrew-tap) chỉ có một tệp cask: tải
-`.dmg` từ GitHub Releases (Homebrew đối chiếu SHA-256), cài vào Applications và gỡ cờ cách ly cho app.
+Mã dùng cả thư viện Rust và C/C++; việc có Rust riêng chưa đủ để build trên Windows.
+Nếu EXE báo thiếu `VCRUNTIME`/`MSVCP`, cài Microsoft Visual C++ Redistributable x64
+từ Microsoft, không tải DLL rời từ nguồn khác.
 
-**Hoặc một lệnh, không bị Gatekeeper chặn** (script hỏi trước khi cài; muốn đọc trước thì tải về bằng
-`curl -fsSLO <đường dẫn bên dưới>` rồi mở ra xem):
+## Build trên Actions
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/minhkhang1008/ctdozlite-next/main/scripts/install-macos.sh | bash
-```
+Chủ repo có thể chọn **Run workflow → main** ở trang Windows preview. Workflow
+cũng chạy khi thay chính file cấu hình workflow trên main. Nó có quyền
+`contents: read`, không dùng token Zalo, không tải session và không publish Release.
+Actions chuẩn bị Rust, chạy library tests, build release x64, thử `--version`,
+probe đóng/mở bằng hồ sơ giả rồi tải artifact và log lên GitHub.
 
-Script (`scripts/install-macos.sh`) tải bản mới nhất đúng chip, đối chiếu SHA-256 với
-`SHA256SUMS.txt`, chép `ctdozlite.app` vào `/Applications`, gỡ cờ cách ly rồi mở app. Gatekeeper chỉ
-chặn tệp có cờ `com.apple.quarantine` mà trình duyệt gắn vào; `curl` không gắn cờ này. Tuỳ chọn:
-`CTDOZ_VERSION=0.2.1` (cài bản cụ thể), `CTDOZ_APP_DIR=~/Applications`, `CTDOZ_YES=1` (không hỏi),
-`CTDOZ_NO_OPEN=1`. Kiểm tra nguồn gốc tệp: `gh attestation verify <tệp> --repo minhkhang1008/ctdozlite-next`
-(xem mục "An toàn & minh bạch" trong README).
+Bản mới phải tiếp tục được nghiệm thu theo [spec](specs/windows-performance/spec.md).
+Build xanh không thay thế đo RAM/CPU đối xứng, thử tài khoản thật hoặc kiểm tra
+trải nghiệm trên máy người dùng. Không gắn tag phát hành ổn định từ kết quả build này.
 
-Vì sao không ký "thật": muốn macOS mở app tải bằng trình duyệt mà không hỏi, app phải được ký
-Developer ID **và** công chứng với Apple — cần Apple Developer Program (99 USD/năm). Từ macOS 15, mẹo
-chuột phải → Open cũng không còn tác dụng với app chưa công chứng. Các bản cập nhật tải trong app
-không mang cờ cách ly nên không bị chặn; chỉ lần cài đầu cần cách ở trên.
+## Dữ liệu, cập nhật và gỡ bỏ
 
-**Hoặc tải `.dmg` thủ công:**
+- Windows mặc định dùng `%APPDATA%\ctdozlite-next`; `--data-dir` chọn hồ sơ khác.
+- Trước khi thay EXE, chọn **Thoát** từ khay để process cũ dừng hẳn.
+- Giải nén bản mới vào thư mục riêng. Giữ bản cũ để quay lại khi gặp lỗi.
+- Xóa thư mục EXE để gỡ chương trình; dữ liệu trong AppData vẫn giữ lại.
+- Không chia sẻ `session.json`, cookie, kho khóa hoặc DB tin nhắn.
+- Artifact Actions chưa tích hợp vào cơ chế cập nhật tự động; không coi nó là
+  GitHub Release mà app tự tải/cài.
 
-Tải tại [Releases](https://github.com/minhkhang1008/ctdozlite-next/releases):
+## Android và macOS
 
-| Máy | Tệp |
-|---|---|
-| Apple Silicon (M1–M4) | `ctdozlite-<phiên bản>-macos-arm64.dmg` |
-| Intel | `ctdozlite-<phiên bản>-macos-x86_64.dmg` |
-| Chạy được trên cả hai | `ctdozlite-<phiên bản>-macos.dmg` |
+Android: xem [android/README.md](../android/README.md); hai flavor cần build và
+ký đúng kênh. Workflow Windows này không tạo APK.
 
-Mở `.dmg`, kéo `ctdozlite.app` vào **Applications**. App chỉ được ký tạm (ad-hoc), chưa được Apple
-công chứng, nên lần đầu mở macOS sẽ chặn. Vào **System Settings → Privacy & Security → Open Anyway**,
-hoặc chạy:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/ctdozlite.app
-```
-
-Muốn kiểm tra tệp tải về còn nguyên vẹn: tải kèm `SHA256SUMS.txt`, đặt cùng thư mục rồi chạy
-`shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
-
-Mỗi bản Release cũng có gói Windows (`.exe`) và Linux (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`) do CI
-dựng tự động, nhưng tôi chỉ kiểm thử thường xuyên trên macOS.
-
-Sau khi cài, app tự kiểm tra bản mới khi mở và mỗi 30 phút. Khi có bản mới, bấm **Cập nhật ngay**:
-app tải `.dmg`, kiểm tra SHA-256 và chữ ký, thay chính nó rồi tự mở lại. Nếu app không nằm ở thư mục
-ghi được, app sẽ mở `.dmg` để bạn cài tay.
-
-Gỡ cài đặt: xoá `ctdozlite.app`; muốn xoá cả dữ liệu thì xoá thêm
-`~/Library/Application Support/ctdozlite`.
-
-## Tự build từ mã nguồn
-
-Cần: Rust 1.75+, Xcode Command Line Tools (`xcode-select --install`) và CMake (`brew install cmake`).
-
-```bash
-git clone https://github.com/minhkhang1008/ctdozlite-next.git && cd ctdozlite-next
-export CMAKE_POLICY_VERSION_MINIMUM=3.5    # bắt buộc với CMake 4.x
-cargo run --release -- --gui
-```
-
-Đóng gói `.dmg` trên máy (đúng kiến trúc của máy đang dùng; số phiên bản đọc từ `Cargo.toml`):
-
-```bash
-bash packaging/package-local.sh            # → dist/ctdozlite-<phiên bản>-macos-<arch>.dmg
-```
-
-`.dmg` này đã kèm helper thông báo DailyNotifier và icon. Trên Windows dùng
-`pwsh -File packaging\package-local.ps1`.
-
-## Phát hành phiên bản mới
-
-CI (`.github/workflows/ci-release.yml`) chỉ chạy test (~2 phút) khi push vào `main`, và bỏ qua hoàn
-toàn nếu commit chỉ sửa tài liệu. Khi bạn đẩy một tag `v*`, CI dựng gói cho macOS/Windows/Linux
-(~10–25 phút) rồi tự tạo bản Release; app đang cài sẽ tự nhận bản mới.
-
-1. Nâng `version` trong `Cargo.toml` (ví dụ `0.2.0`), chạy `cargo check` để cập nhật `Cargo.lock`.
-2. Trong `CHANGELOG.md`, đổi `## [Unreleased]` thành `## [0.2.0] - <ngày>` và thêm một mục
-   `## [Unreleased]` trống ở trên.
-3. Commit, gắn tag rồi đẩy lên. Tag phải trùng phiên bản trong `Cargo.toml` và nằm trên `main`,
-   nếu không CI sẽ dừng:
-
-   ```bash
-   git commit -am "chore(release): v0.2.0"
-   git push origin main
-   git tag -a v0.2.0 -m "ctdozlite-next v0.2.0"
-   git push origin v0.2.0
-   ```
-
-4. Theo dõi tiến trình ở tab **Actions** (hoặc `gh run watch`). Khi xong, bản Release có đủ các gói
-   và `SHA256SUMS.txt`.
-
-Có thể chạy lại thủ công: **Actions → CI & Cross-Platform Release → Run workflow**, bật `publish`.
+macOS: xem [dự án gốc](https://github.com/minhkhang1008/ctdozlite-next).
+Các cam kết notarization, Homebrew, attestation và cập nhật của repo gốc không
+được mặc nhiên áp dụng cho bản Windows hoặc Android ở repo này.

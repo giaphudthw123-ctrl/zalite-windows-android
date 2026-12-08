@@ -1,0 +1,122 @@
+name: Windows preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/windows-preview.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      RUST_BACKTRACE: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default 1.100.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force ci-logs | Out-Null
+          rustc --version
+          cmake --version
+      - name: Test library on Windows
+        run: |
+          cargo test --locked --lib 2>&1 | Tee-Object ci-logs/library-tests.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64 release
+        run: |
+          cargo build --locked --release --bin ctdozlite 2>&1 | Tee-Object ci-logs/release-build.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check executable startup
+        run: |
+          $process = Start-Process -FilePath target/release/ctdozlite.exe -ArgumentList '--version' -PassThru -NoNewWindow -RedirectStandardOutput ci-logs/version.txt -RedirectStandardError ci-logs/version-error.txt
+          if (!$process.WaitForExit(15000)) { $process.Kill(); throw 'Version probe timed out.' }
+          if ($process.ExitCode -ne 0) { throw "Version probe exited $($process.ExitCode)." }
+      - name: Probe close and restore with synthetic profiles
+        id: lifecycle
+        continue-on-error: true
+        run: |
+          $failed = $false
+          foreach ($mode in @('Default', 'On', 'Off')) {
+            pwsh -NoProfile -File scripts/test-windows-close-restore.ps1 -Executable target/release/ctdozlite.exe -BackgroundMode $mode 2>&1 | Tee-Object "ci-logs/close-$mode.txt"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { throw 'At least one native lifecycle probe failed; see logs. This is a preview build.' }
+      - name: Package preview with provenance
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+          BUILD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LIFECYCLE_OUTCOME: ${{ steps.lifecycle.outcome }}
+        run: |
+          New-Item -ItemType Directory -Force dist/preview | Out-Null
+          Copy-Item target/release/ctdozlite.exe dist/preview/ctdozlite.exe
+          Copy-Item LICENSE-MIT, LICENSE-APACHE dist/preview/
+          $hash = (Get-FileHash dist/preview/ctdozlite.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  ctdozlite.exe" | Set-Content dist/preview/SHA256SUMS.txt -Encoding utf8NoBOM
+          @{
+            product = 'Zalite Windows preview'
+            target = 'x86_64-pc-windows-msvc'
+            source_commit = $env:SOURCE_COMMIT
+            run_url = $env:BUILD_RUN_URL
+            sha256 = $hash
+            rust = (rustc --version)
+            library_tests = 'passed'
+            lifecycle_probe = $env:LIFECYCLE_OUTCOME
+            performance_acceptance = 'pending'
+            real_account_test = 'not performed'
+            signed = $false
+          } | ConvertTo-Json | Set-Content dist/preview/BUILD_INFO.json -Encoding utf8NoBOM
+          @'
+          Zalite - ban thu nghiem Windows 10/11 x64
+
+          Giai nen toan bo ZIP vao mot thu muc, mo ctdozlite.exe.
+          Day la ban chua ky so, chua nghiem thu hieu nang va tai khoan Zalo that.
+          Xem BUILD_INFO.json de biet commit va ket qua probe dong/mo.
+          Kiem tra SHA-256 bang PowerShell:
+            Get-FileHash .\ctdozlite.exe -Algorithm SHA256
+          Doi chieu voi SHA256SUMS.txt. Khong chia se session.json/cookie.
+          X mac dinh chay nen; tuy chon tat nam trong Cai dat chung.
+          Tai lieu: https://github.com/giaphudthw123-ctrl/zalite-windows-android
+          '@ | Set-Content dist/preview/README.txt -Encoding utf8NoBOM
+      - name: Upload downloadable Windows preview
+        id: artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Zalite-Windows-x64
+          path: dist/preview/*
+          if-no-files-found: error
+          retention-days: 30
+      - name: Link download in summary
+        env:
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+          LIFECYCLE_OUTCOME: ${{ steps.lifecycle.outcome }}
+        run: |
+          "## Zalite Windows x64 preview" >> $env:GITHUB_STEP_SUMMARY
+          "[Download ZIP]($env:ARTIFACT_URL) (GitHub sign-in required)." >> $env:GITHUB_STEP_SUMMARY
+          "Library tests passed. Lifecycle probe: $env:LIFECYCLE_OUTCOME. Performance acceptance remains pending." >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload build and probe logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Windows-build-logs
+          path: ci-logs/*
+          if-no-files-found: ignore
+          retention-days: 30

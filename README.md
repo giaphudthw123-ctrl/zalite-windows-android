@@ -1,141 +1,77 @@
-# ctdozlite Windows + Android (nhánh thử nghiệm)
+# Zalite — Windows và Android
 
-Nhánh này phát triển từ [ctdozlite-next của Minh Khang](https://github.com/minhkhang1008/ctdozlite-next), vốn dựa trên [ctdozlite của ctdoteam1110](https://github.com/ctdoteam1110/ctdozlite). Mục tiêu là ưu tiên Windows và dùng chung một lõi Rust nhỏ với giao diện Android riêng. Đây là dự án cộng đồng, không phải ứng dụng chính thức của Zalo hoặc zBusiness.
+Zalite là ứng dụng Zalo viết bằng Rust, ưu tiên **Windows**, sau đó Android dùng
+chung lõi ở nơi phù hợp. Phát triển từ [ctdozlite-next](https://github.com/minhkhang1008/ctdozlite-next)
+và [ctdozlite](https://github.com/ctdoteam1110/ctdozlite).
+Đây là dự án cộng đồng, không phải ứng dụng chính thức của Zalo/VNG.
 
-**Trạng thái ngày 21/11/2026:** bản Windows v0.3.2 đã có danh mục sản phẩm cục bộ và ảnh sản phẩm đang kiểm thử; chưa đủ điều kiện dùng tài khoản thật hay phân phối. Hai APK Android debug đã build và chạy trên giả lập ở mốc trước; hiện chỉ có thư viện GIF và mẫu tin cục bộ, chưa đăng nhập hoặc gửi tin Zalo.
+## Tải và chạy trên Windows
 
-| Cải tiến ở nhánh này | Trạng thái |
+**Windows 10/11 x64 — bản thử nghiệm:**
+
+1. Mở [Windows preview trong Actions](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/workflows/windows-preview.yml).
+2. Chọn lượt build đã hoàn thành, tìm phần **Artifacts**, tải **Zalite-Windows-x64**.
+   GitHub yêu cầu đăng nhập để tải artifact; file được giữ 30 ngày.
+3. Giải nén toàn bộ ZIP vào một thư mục, mở **ctdozlite.exe**.
+4. `BUILD_INFO.json` ghi commit nguồn, kết quả test và probe đóng/mở.
+   `SHA256SUMS.txt` ghi hash của EXE để đối chiếu:
+
+```powershell
+Get-FileHash .\ctdozlite.exe -Algorithm SHA256
+```
+
+Bản Actions chưa ký số, không tự cài đặt hoặc tự chạy trên máy bạn. Nó là bản
+thử nghiệm; build thành công không chứng minh đã đạt mục tiêu RAM/CPU hoặc gửi
+nhận với tài khoản Zalo thật. Trạng thái nghiệm thu nằm trong
+[báo cáo của mốc tối ưu](docs/specs/windows-performance/verification.md).
+Nếu một lượt build thất bại, xem **Windows-build-logs**; lượt đó có thể chưa có EXE.
+
+Các lệnh Homebrew, file `.dmg` và `install-macos.sh` thuộc
+[nhánh macOS của dự án gốc](https://github.com/minhkhang1008/ctdozlite-next),
+không dùng để cài Zalite trên Windows.
+
+## Những gì đang được phát triển
+
+| Nhóm | Trạng thái và giới hạn |
 | --- | --- |
-| Windows: dữ liệu mặc định trong AppData, giới hạn nơi gửi phiên, cập nhật thủ công có kiểm tra URL/SHA-256 và không tự chạy bộ cài | Phiên mới lưu được bảo vệ bằng DPAPI theo người dùng Windows; đọc được JSON cũ. Chat/ảnh chưa mã hóa, còn cần thử phiên thật và người dùng Windows khác |
-| GIF cá nhân: nhập tệp, khử trùng, xem trước, chọn/xóa trên Windows; nhập/xem trước trên Android | Đã chạy cục bộ; chưa chứng minh gửi GIF qua Zalo hoạt động |
-| Mẫu tin nhanh, nhãn hội thoại, nhắc việc | Fork v0.3.2 có mẫu tin; nhánh này thêm nhóm, tìm kiếm trong trình quản lý và biến cục bộ; Android có 100 mẫu tạo/sửa/tìm/xóa |
-| Danh mục sản phẩm cục bộ trên Windows | Thêm/sửa/tìm/xóa có xác nhận, giá/biến thể/ghi chú riêng, nhập/xem trước ảnh PNG/JPEG/GIF theo tài khoản và chèn thẻ văn bản cùng ảnh vào ô soạn; chưa kiểm thử UI sau đăng nhập hoặc gửi ảnh thật |
-| Hai APK với định danh và kênh GitHub khác nhau | Đã build/cài trên giả lập; chưa có APK tương thích từ fork và repo nội bộ chưa phát hành |
-| Giao diện Windows: ô nhập nhiều dòng, thanh công cụ phía trên, tab Chưa đọc, menu công cụ và menu cài đặt ở thanh trái | Đã code, đang kiểm thử bản chạy mới; những mục cục bộ không đại diện cho quyền zBusiness |
+| Phiên Windows | Có DPAPI theo Windows user, single-instance và bảo vệ phản hồi login cũ; server chấp nhận phiên thật sau khởi động lại còn cần nghiệm thu. |
+| Đóng cửa sổ | Mặc định X chạy nền. Có tùy chọn “Tiếp tục chạy nền khi đóng cửa sổ” trong Cài đặt chung; tắt để X thoát. Probe native được ghi riêng theo từng build. |
+| Tối ưu tài nguyên | Đã sửa event loop và giảm công việc SQLite không cần thiết. Chưa đạt kết luận nhẹ hơn bản gốc toàn diện. |
+| Nhắn tin và giao diện | Kế thừa transport và các tính năng chat; còn cần kiểm thử tài khoản thật với sự đồng ý riêng. Thiết kế lại giao diện là mốc tiếp theo. |
+| Công cụ cục bộ | Mẫu tin, GIF cá nhân, nhãn/ghi chú/nhắc việc, danh mục sản phẩm có mã và bằng chứng từng phần; không cấp quyền zBusiness. |
+| Bảo mật | REST/MCP tắt; phiên có allowlist domain Zalo. Chat/media/backup chưa được mã hóa đầy đủ. Không áp quyền Unix 0600 như một bảo đảm cho Windows. |
+| Android | Hai kênh `fork` và `internal`; v17 đã thử bản nháp Keystore trên giả lập. Chưa có APK phát hành ở repo, chưa nghiệm thu điện thoại ARM64 hoặc tài khoản thật. |
 
-Xem [bảng quyền zBusiness và phạm vi thực tế](docs/ZBUSINESS_MATRIX_2026-11-14.md), [kiểm chứng tách dữ liệu tài khoản](docs/verification/2026-11-21-account-storage.md), [Android](android/README.md) và [ghi chú bảo mật Windows](docs/verification/2026-11-14-windows-audit.md). Không có tính năng nào ở đây mở khóa quyền Premium, hạn mức tài khoản hay Catalog chính thức.
+Xem [ma trận tính năng](docs/FEATURE_STATUS_2026-11-29.md) để biết phần nào chạy
+cục bộ, phần nào cần quyền Zalo và phần nào chưa hoàn tất. Không giả mạo Premium,
+Business hoặc tăng hạn mức máy chủ. [CHANGELOG](CHANGELOG.md) có cả lịch sử kế thừa.
 
----
+## Dữ liệu và sử dụng
 
-## Tài liệu nhánh macOS kế thừa
+Windows mặc định lưu dữ liệu ở `%APPDATA%\ctdozlite-next`.
+Dùng hồ sơ riêng khi thử nghiệm:
 
-# ctdozlite-next
-
-Client Zalo desktop gọn nhẹ viết bằng Rust, là phiên bản tự phát triển từ
-[ctdozlite](https://github.com/ctdoteam1110/ctdozlite) theo trải nghiệm và nhu cầu cá nhân,
-tập trung vào **macOS**.
-
-- Không Electron, không Chromium, không Node.js: một file thực thi duy nhất, ít RAM.
-- Giao diện `egui` theo phong cách Zalo PC; lịch sử tin nhắn lưu cục bộ bằng SQLite.
-
-> [!NOTE]
-> Dự án cá nhân, phi thương mại, không liên quan tới VNG hay Zalo. Bản thân người dùng tự chịu trách nhiệm khi sử dụng.
-
-## Khác gì so với bản gốc
-
-**Riêng tư & bảo mật**
-- Tắt REST API/MCP: app không mở cổng mạng cục bộ.
-- Tự cập nhật từ Releases của repo này: kiểm tra SHA-256 rồi thay app tại chỗ (macOS) và mở lại.
-- Token phiên (`zpw_sek`, cookie) chỉ được gửi tới domain của Zalo (`*.zalo.me`, `*.zaloapp.com`, `*.zadn.vn`, `*.zdn.vn`).
-- `session.json` và cơ sở dữ liệu tin nhắn chỉ chủ máy đọc được (quyền `0600`).
-
-**Trải nghiệm**
-- Thông báo tin nhắn mới qua Notification Center của macOS.
-- Dán ảnh bằng `⌘V`; kéo-thả tệp vào vùng **Gửi nhanh** hoặc **Xem trước khi gửi**.
-- Nhấp đúp vào tin nhắn để trả lời, tự tag người gửi; `Esc` để thoát.
-- Tag thành viên bằng `@`; tìm và gửi GIF bằng `@gif từ khoá`.
-- Xem ai đã thả cảm xúc; emoji màu; giao diện sáng/tối theo Zalo PC.
-- Lịch sử tin nhắn không còn mất khi tắt app hoặc đăng nhập lại.
-
-Danh sách đầy đủ: [CHANGELOG](CHANGELOG.md).
-
-## Cài đặt
-
-**Homebrew (quen thuộc nhất với người dùng Mac):**
-
-```bash
-brew tap minhkhang1008/tap
-brew trust minhkhang1008/tap     # Homebrew yêu cầu bạn xác nhận tin tap bên thứ ba
-brew install --cask ctdozlite-next
+```powershell
+.\ctdozlite.exe --gui --data-dir "D:\Zalite-Test"
 ```
 
-`brew trust` là bước Homebrew bắt buộc với mọi tap ngoài kho chính thức; tap này chỉ chứa
-[một tệp cask](https://github.com/minhkhang1008/homebrew-tap/blob/main/Casks/ctdozlite-next.rb) đọc được.
-
-**Hoặc trình cài đặt một lệnh** (đọc được toàn bộ, in rõ từng bước và hỏi trước khi cài):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/minhkhang1008/ctdozlite-next/main/scripts/install-macos.sh | bash
-```
-
-Muốn xem trước rồi mới chạy:
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/minhkhang1008/ctdozlite-next/main/scripts/install-macos.sh
-less install-macos.sh      # đọc nội dung
-bash install-macos.sh
-```
-
-**Tải `.dmg` thủ công:** vào [Releases](https://github.com/minhkhang1008/ctdozlite-next/releases), tải
-`ctdozlite-<phiên bản>-macos-arm64.dmg` (Apple Silicon) hoặc `-x86_64` (Intel), kéo app vào
-Applications. Lần đầu mở macOS sẽ chặn: chạy `xattr -cr /Applications/ctdozlite.app` hoặc vào
-**System Settings → Privacy & Security → Open Anyway**.
-
-**Tự build:** cần Rust 1.75+, Xcode Command Line Tools và CMake.
-
-```bash
-git clone https://github.com/minhkhang1008/ctdozlite-next.git && cd ctdozlite-next
-export CMAKE_POLICY_VERSION_MINIMUM=3.5      # nếu dùng CMake 4.x
-cargo run --release -- --gui                  # chạy thử
-bash packaging/package-local.sh               # đóng gói .dmg vào dist/
-```
-
-Chi tiết: [Cài đặt & phát hành](docs/CAI_DAT.md).
-
-### An toàn & minh bạch
-
-ctdozlite-next chưa được Apple "công chứng" (việc này cần tài khoản trả phí 99 USD/năm), nên macOS
-chặn app khi tải bằng trình duyệt. Thay vì yêu cầu bạn tắt bảo vệ của macOS, mọi bước đều kiểm chứng được:
-
-- **Mã nguồn mở:** toàn bộ mã của app và [trình cài đặt](scripts/install-macos.sh) nằm trong repo này.
-- **Build công khai:** mọi tệp cài đặt được [GitHub Actions](https://github.com/minhkhang1008/ctdozlite-next/actions)
-  build từ mã nguồn, không build trên máy cá nhân.
-- **Kiểm tra được nguồn gốc:** mỗi bản phát hành có `SHA256SUMS.txt`; từ v0.2.2 có thêm chứng nhận nguồn gốc của GitHub.
-  Có `gh` (GitHub CLI) thì chạy:
-  `gh attestation verify ctdozlite-<phiên bản>-macos-arm64.dmg --repo minhkhang1008/ctdozlite-next`
-  — kết quả "Verification succeeded" nghĩa là tệp đúng do workflow của repo này build ra.
-- **Trình cài đặt chỉ làm 5 việc:** tải `.dmg` từ GitHub Releases → đối chiếu SHA-256 → kiểm tra chữ ký
-  → chép vào Applications → gỡ cờ "tải từ Internet" cho riêng app này. Không cài dịch vụ chạy nền,
-  không sửa cài đặt hệ thống, không tắt Gatekeeper, không gửi dữ liệu đi đâu.
-- **Gỡ cài đặt:** kéo `ctdozlite.app` vào Thùng rác (dữ liệu ở `~/Library/Application Support/ctdozlite`).
-
-## Sử dụng nhanh
-
-| Lệnh | Tác dụng |
-|---|---|
-| `ctdozlite --gui` | Mở giao diện đồ hoạ (mặc định) |
-| `ctdozlite --tui --qr` | Giao diện terminal, đăng nhập bằng QR |
-| `ctdozlite --data-dir <thư mục>` | Dùng thư mục dữ liệu riêng (mỗi tài khoản một thư mục) |
-| `ctdozlite --dev` | Bật Dev Inspector để xem log mạng khi gỡ lỗi |
-
-Dữ liệu (phiên đăng nhập, lịch sử, cài đặt) nằm ở `~/Library/Application Support/ctdozlite`
-khi chạy bản `.app`, hoặc ở thư mục `--data-dir` nếu bạn chỉ định. Không chia sẻ `session.json`
-cho bất kỳ ai.
+Không chia sẻ `session.json`, cookie hoặc cơ sở dữ liệu tin nhắn.
+Để thoát khi đang chạy nền, dùng **Thoát** trong menu khay hệ thống.
 
 ## Tài liệu
 
-- [Tính năng & giới hạn](docs/TINH_NANG.md)
-- [Hướng dẫn sử dụng](docs/HUONG_DAN_SU_DUNG.md)
-- [Cài đặt & phát hành](docs/CAI_DAT.md)
-- [Xử lý sự cố](docs/KHAC_PHUC_SU_CO.md)
-- Cho người phát triển: [AGENTS.md](AGENTS.md), [kiến trúc](docs/KIEN_TRUC_HE_THONG.md),
-  [quy chuẩn](docs/standards/), ghi chú giao thức trong [`re-notes/`](re-notes/)
+- [Cài đặt và tự build Windows](docs/CAI_DAT.md)
+- [Living spec mốc tối ưu](docs/specs/windows-performance/spec.md)
+- [Kế hoạch](docs/specs/windows-performance/plan.md) và [bằng chứng](docs/specs/windows-performance/verification.md)
+- [Android](android/README.md)
+- [Tính năng và giới hạn](docs/TINH_NANG.md)
+- [Hướng dẫn sử dụng](docs/HUONG_DAN_SU_DUNG.md) và [xử lý sự cố](docs/KHAC_PHUC_SU_CO.md)
+- [AGENTS.md](AGENTS.md), [kiến trúc](docs/KIEN_TRUC_HE_THONG.md), [quy chuẩn](docs/standards/)
 
-## Ghi công & giấy phép
+## Ghi công và giấy phép
 
-Xây dựng trên mã nguồn [ctdozlite](https://github.com/ctdoteam1110/ctdozlite) của nhóm
-ctdoteam1110 và các cộng tác viên. Phát hành theo giấy phép **MIT hoặc Apache-2.0**, tuỳ bạn chọn
-([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
-
-Định dạng giao thức được tìm hiểu qua phân tích client Zalo công khai để viết lại độc lập bằng
-Rust; repo không phân phối lại mã nguồn hay tài nguyên của Zalo.
+Xây dựng trên mã nguồn của nhóm ctdoteam1110, fork Minh Khang và các cộng tác viên.
+Giấy phép [MIT](LICENSE-MIT) hoặc [Apache-2.0](LICENSE-APACHE), tùy bạn chọn.
+Định dạng giao thức được tìm hiểu từ client Zalo công khai để viết lại bằng Rust;
+repo không phân phối lại mã nguồn của Zalo. Không có tuyên bố rằng bản này được
+Zalo bảo chứng hoặc cấp thêm quyền tài khoản.
