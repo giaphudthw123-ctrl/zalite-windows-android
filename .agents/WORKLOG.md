@@ -1180,3 +1180,7 @@ Entry template:
 ## 2026-12-06 — Windows no-account network and resource comparison
 - Measured both release binaries twice, reversing order. Fresh profiles, non-forwarding loopback proxy, 30 s visible plus 30 s minimized. Candidate sent 448 bytes over two startup connections vs 722 over five for upstream. No further proxy traffic in either interval. Minimized RAM and CPU were higher for the candidate in both runs.
 - Report and raw measurements: docs/verification/2026-12-06-windows-idle-network.md. No real account or agent-wide traffic capture.
+
+## 2026-12-08 — Cloud handoff
+- Collected the interrupted scheduler optimization and resident-page measurement tool for source publication. Confirmed the saved logs report 400 tests passed, 2 ignored and a completed release build.
+- Added docs/CLOUD_HANDOFF_2026-12-08.md. Scheduler performance after the change remains unmeasured. Local signing material and build artifacts stay outside source control.

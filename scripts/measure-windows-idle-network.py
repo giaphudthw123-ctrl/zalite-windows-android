@@ -1,5 +1,7 @@
 """Compare two Windows GUI binaries using fresh profiles and a non-forwarding HTTP proxy."""
 import argparse
+from bisect import bisect_right
+from collections import Counter
 import ctypes as C
 from ctypes import wintypes as W
 import hashlib
@@ -50,7 +52,59 @@ def resources(process):
     return (times[2].value + times[3].value) / 1e7, memory.working, memory.private
 
 
-def measure(exe, seconds):
+def resident_pages(process):
+    """Group observed resident pages by loaded PE image, retaining their byte counts."""
+    import mmap
+    api = C.windll.psapi
+    handle = W.HANDLE(process._handle)
+    modules = (W.HMODULE * 1024)()
+    needed = W.DWORD()
+    if not api.EnumProcessModules(handle, modules, C.sizeof(modules), C.byref(needed)):
+        raise C.WinError()
+    if needed.value > C.sizeof(modules):
+        raise RuntimeError("Module inventory exceeded buffer")
+    class ModuleInfo(C.Structure):
+        _fields_ = [("base", C.c_void_p), ("size", W.DWORD), ("entry", C.c_void_p)]
+
+    images = []
+    for module in modules[:needed.value // C.sizeof(W.HMODULE)]:
+        info, name = ModuleInfo(), C.create_unicode_buffer(512)
+        if not api.GetModuleInformation(handle, W.HMODULE(module), C.byref(info), C.sizeof(info)):
+            raise C.WinError()
+        if not api.GetModuleBaseNameW(handle, W.HMODULE(module), name, len(name)):
+            raise C.WinError()
+        images.append((info.base, info.base + info.size, name.value.lower()))
+    images.sort()
+    starts = [base for base, _, _ in images]
+    class Region(C.Structure):
+        _fields_ = [("base", C.c_void_p), ("allocation", C.c_void_p),
+                    ("protection", W.DWORD), ("size", C.c_size_t),
+                    ("state", W.DWORD), ("current_protection", W.DWORD), ("kind", W.DWORD)]
+    capacity = 1 + 2 * resources(process)[1] // mmap.PAGESIZE
+    pages = (C.c_size_t * capacity)()
+    if not api.QueryWorkingSet(handle, pages, C.sizeof(pages)):
+        raise C.WinError()
+    counts = Counter()
+    region_end, region_name = 0, ""
+    for item in sorted(pages[1:pages[0]+1]):
+        address = item & ~(mmap.PAGESIZE-1)
+        idx = bisect_right(starts, address) - 1
+        if idx >= 0 and address < images[idx][1]:
+            name = "main_executable" if images[idx][2].endswith(".exe") else images[idx][2]
+        else:
+            if address >= region_end:
+                region = Region()
+                if not C.windll.kernel32.VirtualQueryEx(handle, C.c_void_p(address), C.byref(region), C.sizeof(region)):
+                    raise C.WinError()
+                region_end = region.base + region.size
+                region_name = {0x20000: "private_pages", 0x40000: "mapped_pages",
+                               0x1000000: "other_image_pages"}.get(region.kind, "unclassified_pages")
+            name = region_name
+        counts[name] += mmap.PAGESIZE
+    return dict(counts.most_common())
+
+
+def measure(exe, seconds, profile_ram=False):
     response = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     with tempfile.TemporaryDirectory(prefix="zalite-net-") as profile, socket.socket() as server, selectors.DefaultSelector() as sel:
         server.bind(("127.0.0.1", 0))
@@ -112,6 +166,8 @@ def measure(exe, seconds):
                 pump()
             startup = totals.copy()
             visible = sample()
+            if profile_ram:
+                visible["resident_bytes_by_image"] = resident_pages(process)
             C.windll.user32.ShowWindowAsync(W.HWND(hwnd), 6)
             deadline = time.monotonic() + 5
             while not C.windll.user32.IsIconic(W.HWND(hwnd)):
@@ -141,10 +197,11 @@ if __name__ == "__main__":
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--candidate-first", action="store_true")
+    parser.add_argument("--profile-ram", action="store_true")
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error("Expected a positive sample duration")
     runs = [("original", args.original), ("candidate", args.candidate)]
     if args.candidate_first:
         runs.reverse()
-    print(json.dumps({name: measure(exe.resolve(), args.seconds) for name, exe in runs}, indent=2))
+    print(json.dumps({name: measure(exe.resolve(), args.seconds, args.profile_ram) for name, exe in runs}, indent=2))

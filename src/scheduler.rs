@@ -399,9 +399,31 @@ pub fn cancel_scheduled_message(db_path: &str, id: i64) -> Result<bool> {
     Ok(changed > 0)
 }
 
+fn scheduler_table_exists(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduled_messages')",
+        [], |row| row.get(0),
+    )
+}
+
 /// Atomically claim all scheduled messages whose `deliver_at <= now_ts` and `status = 'pending'`.
 pub fn claim_due_scheduled_messages(db_path: &str, now_ts: i64) -> Result<Vec<ScheduledMessage>> {
-    let conn = open_scheduler_db(db_path)?;
+    // Polling an unused queue should neither initialize a database nor reserve its writer.
+    if !std::path::Path::new(db_path).try_exists()? {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    if !scheduler_table_exists(&conn)? {
+        return Ok(Vec::new());
+    }
+    let due: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scheduled_messages WHERE status = 'pending' AND deliver_at <= ?1)",
+        [now_ts], |row| row.get(0),
+    )?;
+    if !due {
+        return Ok(Vec::new());
+    }
+    // Producers and competing claimers may run after the read. Re-select inside the write lock.
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let res = (|| -> Result<Vec<ScheduledMessage>> {
         let mut stmt = conn.prepare(
@@ -455,6 +477,25 @@ pub fn mark_scheduled_failed(db_path: &str, id: i64, err: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_poll_leaves_an_unused_or_busy_history_database_alone() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("zalite-idle-{}-{nonce}.db", std::process::id()));
+        let db = path.to_str().unwrap();
+        assert!(claim_due_scheduled_messages(db, 10).unwrap().is_empty());
+        assert!(!path.exists());
+        let writer = Connection::open(db).unwrap();
+        writer.execute_batch("CREATE TABLE history(id INTEGER)").unwrap();
+        assert!(claim_due_scheduled_messages(db, 10).unwrap().is_empty());
+        assert!(!scheduler_table_exists(&writer).unwrap());
+        init_scheduler_schema(&writer).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(claim_due_scheduled_messages(db, 10).unwrap().is_empty());
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn presets_and_custom_input_parsing_produce_future_timestamps() {
