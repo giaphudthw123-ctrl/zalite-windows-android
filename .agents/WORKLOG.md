@@ -1184,3 +1184,16 @@ Entry template:
 ## 2026-12-08 — Cloud handoff
 - Collected the interrupted scheduler optimization and resident-page measurement tool for source publication. Confirmed the saved logs report 400 tests passed, 2 ignored and a completed release build.
 - Added docs/CLOUD_HANDOFF_2026-12-08.md. Scheduler performance after the change remains unmeasured. Local signing material and build artifacts stay outside source control.
+
+## 2026-12-08 — Spec-driven Windows performance milestone (agent: Codex)
+- Request: implement the agreed Windows optimization milestone using a living spec before code; UI redesign follows later.
+- Context: cloud checkout main de121a7 already contains the interrupted poll optimization. Listing schedules still bootstrapped SQLite on startup/refresh, defeating the unused-queue guard. No Windows runtime or previous EXE is available here.
+- Changes: docs/specs/windows-performance spec/plan/verification with acceptance IDs. Read-only listing avoids creating unused DB/schema. Windows close-to-background toggle defaults on for legacy settings. Explicit quit waits for the worker's final settings write then uses the existing authenticated draft-save path; write failure keeps the app open. Native close probe covers Default/On/Off; resource probe adds root-window timing and process I/O. Standalone scheduler probe compiles the actual module and benchmarks source hashes in reversed order.
+- Verification: new listing test failed before the fix; all 4 scheduler tests now pass. Linux library 398 passed/2 ignored; scheduler probe Clippy warnings-denied passed. Main library Clippy remains red on 115 identical primary diagnostic signatures in base/candidate. Two controlled Linux release microbenchmark rounds recorded: unused list no longer creates 16KiB DB; history-only DB stays 8KiB rather than growing to20KiB. Full results/limits in the living verification doc. Python parse and diff checks pass.
+- Status: partial. No Windows release/resource/lifecycle claim, no RAM-cause attribution, no real Zalo account or installer release. Source changes remain uncommitted on perf/windows-idle-lifecycle. Windows native acceptance and the whole-app RAM/CPU target remain open; do not start the UI milestone as if this one passed.
+
+## 2026-12-08 — Publish the Windows performance source update (agent: Codex)
+- Request: upload the completed source changes to the owner's GitHub repository.
+- Checks: origin matches giaphudthw123-ctrl/zalite-windows-android; freshly fetched main is de121a7, identical to the local base. Reviewed the source/doc/fixture file list and diff; no release workflow, account files, signing material or installer artifacts are included. Existing verification results remain applicable; only publication wording changed.
+- Changes: package the living spec, scheduler read optimization, configurable close behavior, probes and measured evidence in one source milestone commit; use a normal fast-forward push to main, never force-push.
+- Status: source-only update. Windows runtime/performance acceptance remains open; no artifact release or real-account testing is authorized by this publication.

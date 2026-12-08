@@ -63,6 +63,8 @@ fn merge_sent_message(thread: &mut Thread, message: ChatMessage) {
 }
 
 pub enum GuiEvent {
+    /// Ordered settings persistence finished; the UI may now complete an explicit quit.
+    AppQuitPrepared(bool),
     VoiceProgress {
         account: String,
         generation: u64,
@@ -569,6 +571,7 @@ struct AppSettings {
     show_all_contacts: bool,
     language: String,
     autostart_on_boot: bool,
+    run_in_background_on_close: bool,
     remember_login: bool,
     download_dir: String,
     // 2. Quyền riêng tư
@@ -642,6 +645,7 @@ impl Default for AppSettings {
             show_all_contacts: false,
             language: "Tiếng Việt".into(),
             autostart_on_boot: true,
+            run_in_background_on_close: true,
             remember_login: true,
             download_dir: default_dl,
             show_birthday: "Không hiện".into(),
@@ -936,6 +940,7 @@ pub struct ZaloGuiApp {
     business_menu_open: bool,
     user_online_map: HashMap<String, (bool, String)>,
     allow_quit: bool,
+    quit_pending: bool,
     #[cfg(target_os = "windows")]
     capture_affinity_applied: Option<bool>,
     /// Tray icon handle; dropping it removes the icon.
@@ -1299,6 +1304,7 @@ impl ZaloGuiApp {
             business_menu_open: false,
             user_online_map: HashMap::new(),
             allow_quit: false,
+            quit_pending: false,
             #[cfg(target_os = "windows")]
             capture_affinity_applied: None,
             _tray: tray::Tray::new(&cc.egui_ctx),
@@ -1443,6 +1449,18 @@ impl ZaloGuiApp {
     fn check_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
+                GuiEvent::AppQuitPrepared(saved) => {
+                    self.quit_pending = false;
+                    if saved {
+                        if self.is_logged_in {
+                            self.request_local_quit(ctx);
+                            continue;
+                        }
+                        std::process::exit(0);
+                    }
+                    self.allow_quit = false;
+                    self.show_toast("Không lưu được cài đặt. Hãy thử thoát lại.");
+                }
                 GuiEvent::VoiceProgress {
                     account,
                     generation,
@@ -3047,10 +3065,19 @@ impl eframe::App for ZaloGuiApp {
                 }
             }
         }
-        // Window close (Cmd+W, taskbar, OS) keeps the app running in the background unless a
-        // real quit was requested (updater restart sets `allow_quit`).
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        #[cfg(target_os = "windows")]
+        let close_exits = close_requested && !self.settings.run_in_background_on_close;
+        #[cfg(not(target_os = "windows"))]
+        let close_exits = false;
+        // Explicit quit takes precedence over hiding, including when both events arrive together.
+        let quit_requested = tray::take_quit_request()
+            || ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Q))
+            || (close_requested && (self.allow_quit || close_exits));
+        if close_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if close_requested && !quit_requested && !self.quit_pending {
             #[cfg(target_os = "windows")]
             self.app_lock.lock();
             background::hide_app(ctx);
@@ -3058,15 +3085,18 @@ impl eframe::App for ZaloGuiApp {
         if tray::take_show_request() {
             background::show_app(ctx);
         }
-        if tray::take_quit_request()
-            || ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Q))
-            || (self.allow_quit && ctx.input(|i| i.viewport().close_requested()))
-        {
-            self.allow_quit = true;
-            if let Some(tx) = WORKER_TX.get() {
+        if quit_requested && !self.quit_pending {
+            // Persist the final snapshot after earlier writes before terminating the process.
+            let queued = serde_json::to_string_pretty(&self.settings).ok().is_some_and(|json| {
+                let Some(tx) = WORKER_TX.get() else { return false; };
                 let _ = tx.send(WorkerCmd::EndCall);
+                tx.send(WorkerCmd::PrepareAppQuit { json }).is_ok()
+            });
+            self.quit_pending = queued;
+            if !queued {
+                self.allow_quit = false;
+                self.show_toast("Chưa thể lưu cài đặt để thoát. Hãy thử lại.");
             }
-            std::process::exit(0);
         }
         if ctx.input(|i| {
             (i.modifiers.ctrl || i.modifiers.command) && i.modifiers.shift && i.key_pressed(Key::P)
@@ -4039,6 +4069,21 @@ impl ZaloGuiApp {
 #[cfg(test)]
 mod tests {
     use super::{is_newer_semver, phone_sync_completion_message, video_position_seconds};
+
+    #[test]
+    fn background_close_defaults_on_for_legacy_settings_and_preserves_choice() {
+        let legacy: super::AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.run_in_background_on_close);
+        for enabled in [false, true] {
+            let settings: super::AppSettings = serde_json::from_value(serde_json::json!({
+                "run_in_background_on_close": enabled
+            }))
+            .unwrap();
+            let restored: super::AppSettings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(restored.run_in_background_on_close, enabled);
+        }
+    }
 
     #[test]
     fn phone_platform_requires_a_choice_and_preserves_both_platforms() {

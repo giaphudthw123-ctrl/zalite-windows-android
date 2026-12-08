@@ -52,6 +52,21 @@ def resources(process):
     return (times[2].value + times[3].value) / 1e7, memory.working, memory.private
 
 
+class IoCounters(C.Structure):
+    _fields_ = [(name, C.c_uint64) for name in (
+        "read_operations", "write_operations", "other_operations",
+        "read_bytes", "write_bytes", "other_bytes",
+    )]
+
+
+def process_io(process):
+    """Process I/O includes devices/pipes/network; this is not physical disk traffic."""
+    counters = IoCounters()
+    if not C.windll.kernel32.GetProcessIoCounters(W.HANDLE(process._handle), C.byref(counters)):
+        raise C.WinError()
+    return {name: getattr(counters, name) for name, _ in counters._fields_}
+
+
 def resident_pages(process):
     """Group observed resident pages by loaded PE image, retaining their byte counts."""
     import mmap
@@ -113,6 +128,7 @@ def measure(exe, seconds, profile_ram=False):
         sel.register(server, selectors.EVENT_READ)
         proxy = f"http://127.0.0.1:{server.getsockname()[1]}"
         env = dict(os.environ, HTTP_PROXY=proxy, HTTPS_PROXY=proxy, ALL_PROXY=proxy, NO_PROXY="")
+        launch_started = time.monotonic()
         process = subprocess.Popen([exe, "--gui", "--data-dir", profile, "--proxy", proxy],
                                    cwd=profile, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         totals = [0, 0, 0]
@@ -147,16 +163,19 @@ def measure(exe, seconds, profile_ram=False):
 
         def sample():
             before = totals.copy()
+            io_before = process_io(process)
             cpu = resources(process)[0]
             start = time.monotonic()
             while time.monotonic() - start < seconds:
                 pump()
             elapsed = time.monotonic() - start
             after, working, private = resources(process)
+            io_after = process_io(process)
             return dict(seconds=round(elapsed, 3), connections=totals[0]-before[0],
                         client_bytes=totals[1]-before[1], proxy_bytes=totals[2]-before[2],
                         one_core_cpu_percent=round(100*(after-cpu)/elapsed, 2),
-                        working_set_bytes=working, private_bytes=private)
+                        working_set_bytes=working, private_bytes=private,
+                        process_io_delta={key: io_after[key] - io_before[key] for key in io_before})
 
         try:
             deadline = time.monotonic() + 40
@@ -165,6 +184,8 @@ def measure(exe, seconds, profile_ram=False):
                     raise RuntimeError("No visible root window")
                 pump()
             startup = totals.copy()
+            startup_root_window_seconds = time.monotonic() - launch_started
+            startup_io = process_io(process)
             visible = sample()
             if profile_ram:
                 visible["resident_bytes_by_image"] = resident_pages(process)
@@ -182,6 +203,7 @@ def measure(exe, seconds, profile_ram=False):
             with exe.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             return dict(executable_bytes=exe.stat().st_size, sha256=digest,
+                        startup_root_window_seconds=round(startup_root_window_seconds, 3), startup_process_io=startup_io,
                         startup=counts(startup), total_observed=counts(totals), visible=visible, minimized=minimized,
                         profile_file_bytes=sum(f.stat().st_size for f in Path(profile).rglob("*") if f.is_file()))
         finally:

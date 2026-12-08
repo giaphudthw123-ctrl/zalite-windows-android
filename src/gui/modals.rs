@@ -1680,6 +1680,18 @@ impl ZaloGuiApp {
                                                             render_toggle_switch(ui, &mut self.settings.autostart_on_boot, pal);
                                                         });
                                                     });
+                                                    #[cfg(target_os = "windows")]
+                                                    {
+                                                        ui.add_space(8.0);
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(RichText::new("Tiếp tục chạy nền khi đóng cửa sổ").color(pal.text_primary).size(13.2));
+                                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                                if render_toggle_switch(ui, &mut self.settings.run_in_background_on_close, pal).changed() {
+                                                                    self.settings.save();
+                                                                }
+                                                            });
+                                                        });
+                                                    }
                                                     ui.add_space(8.0);
                                                     ui.horizontal(|ui| {
                                                         ui.label(RichText::new("Ghi nhớ tài khoản đăng nhập lần trước").color(pal.text_primary).size(13.2));

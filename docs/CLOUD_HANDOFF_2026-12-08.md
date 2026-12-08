@@ -1,5 +1,9 @@
 # Tiếp tục phát triển trên Cloud — 08/12/2026
 
+Mốc tối ưu hiện tại thực hiện theo [living spec](specs/windows-performance/spec.md),
+[kế hoạch](specs/windows-performance/plan.md) và [bằng chứng](specs/windows-performance/verification.md).
+Các cổng Windows còn mở được ghi ở đó; không suy ra đã đạt từ test Linux.
+
 Mã phát triển đã được chuyển từ workspace Windows. Đọc AGENTS.md, .agents/WORKLOG.md và docs/FEATURE_STATUS_2026-11-29.md trước khi sửa. Bằng chứng nằm trong docs/verification/.
 
 Ưu tiên tiếp theo là giảm RAM và CPU Windows, giữ các luồng chức năng và giao diện đã yêu cầu. Phép đo trước thay đổi scheduler cho thấy RAM và CPU thu nhỏ vẫn cao hơn dự án gốc. Xem docs/verification/2026-12-06-windows-idle-network.md. Chưa chứng minh lợi ích hiệu năng của thay đổi scheduler mới.

@@ -1,0 +1,198 @@
+{
+  "os": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu": "",
+  "logical_cpus": 3,
+  "before_ref": "de121a76458f7d685e590857a07ac2e71a459789",
+  "candidate_base": "de121a76458f7d685e590857a07ac2e71a459789",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "dataset": "Disposable SQLite files, zero rows except one synthetic future row; no network",
+  "build": "release, bundled SQLite; same compiler and dependency lock",
+  "results": {
+    "before": {
+      "source_sha256": "53f7484ed877785bbae8c19f4b6aeea7dfa06454dafb07cd1fcb4126c54988f9",
+      "samples": [
+        {
+          "avg_ms": 0.0006532885000000014,
+          "db_bytes": 0,
+          "db_created": false,
+          "iterations": 2000,
+          "min_ms": 0.000566,
+          "p50_ms": 0.000597,
+          "p95_ms": 0.000627,
+          "p99_ms": 0.000848,
+          "task": "poll-unused"
+        },
+        {
+          "avg_ms": 0.10327346699999995,
+          "db_bytes": 8192,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.038954,
+          "p50_ms": 0.040681,
+          "p95_ms": 0.18288300000000002,
+          "p99_ms": 0.6020300000000001,
+          "task": "poll-history_only"
+        },
+        {
+          "avg_ms": 0.332511576,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.054734000000000005,
+          "p50_ms": 0.058968,
+          "p95_ms": 0.634114,
+          "p99_ms": 2.899752,
+          "task": "poll-empty_queue"
+        },
+        {
+          "avg_ms": 0.29119765700000005,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.054475,
+          "p50_ms": 0.06453300000000001,
+          "p95_ms": 1.205579,
+          "p99_ms": 4.242754,
+          "task": "poll-future_queue"
+        },
+        {
+          "avg_ms": 0.22752239699999985,
+          "db_bytes": 16384,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.064873,
+          "p50_ms": 0.125745,
+          "p95_ms": 0.39417800000000003,
+          "p99_ms": 1.383533,
+          "task": "list-unused"
+        },
+        {
+          "avg_ms": 0.3748149585000001,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.067115,
+          "p50_ms": 0.13492300000000002,
+          "p95_ms": 1.081204,
+          "p99_ms": 3.9791339999999997,
+          "task": "list-history_only"
+        },
+        {
+          "avg_ms": 0.18416623049999997,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.066635,
+          "p50_ms": 0.120365,
+          "p95_ms": 0.353249,
+          "p99_ms": 0.784061,
+          "task": "list-empty_queue"
+        },
+        {
+          "avg_ms": 0.22345465050000007,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.068843,
+          "p50_ms": 0.12790300000000002,
+          "p95_ms": 0.41472,
+          "p99_ms": 1.4544869999999999,
+          "task": "list-future_queue"
+        }
+      ]
+    },
+    "candidate": {
+      "source_sha256": "0fa5a249d0dbb5b89f5d97afb332ecdc8620a0561bddeb24cbee96b934ec66c1",
+      "samples": [
+        {
+          "avg_ms": 0.0010446559999999967,
+          "db_bytes": 0,
+          "db_created": false,
+          "iterations": 2000,
+          "min_ms": 0.000569,
+          "p50_ms": 0.000591,
+          "p95_ms": 0.000625,
+          "p99_ms": 0.001121,
+          "task": "poll-unused"
+        },
+        {
+          "avg_ms": 0.058658555499999966,
+          "db_bytes": 8192,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.038956,
+          "p50_ms": 0.04032,
+          "p95_ms": 0.129928,
+          "p99_ms": 0.375782,
+          "task": "poll-history_only"
+        },
+        {
+          "avg_ms": 0.0867939445,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.054231999999999995,
+          "p50_ms": 0.057946,
+          "p95_ms": 0.194804,
+          "p99_ms": 0.43732,
+          "task": "poll-empty_queue"
+        },
+        {
+          "avg_ms": 0.08812861199999991,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.054676999999999996,
+          "p50_ms": 0.059171,
+          "p95_ms": 0.17761,
+          "p99_ms": 0.49316699999999997,
+          "task": "poll-future_queue"
+        },
+        {
+          "avg_ms": 0.000856216000000001,
+          "db_bytes": 0,
+          "db_created": false,
+          "iterations": 2000,
+          "min_ms": 0.0005549999999999999,
+          "p50_ms": 0.000576,
+          "p95_ms": 0.0011179999999999999,
+          "p99_ms": 0.001286,
+          "task": "list-unused"
+        },
+        {
+          "avg_ms": 0.13457082699999998,
+          "db_bytes": 8192,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.038286,
+          "p50_ms": 0.040113,
+          "p95_ms": 0.171069,
+          "p99_ms": 1.8740059999999998,
+          "task": "list-history_only"
+        },
+        {
+          "avg_ms": 0.1619881959999999,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.059993,
+          "p50_ms": 0.104455,
+          "p95_ms": 0.279679,
+          "p99_ms": 0.716279,
+          "task": "list-empty_queue"
+        },
+        {
+          "avg_ms": 0.23887521650000001,
+          "db_bytes": 20480,
+          "db_created": true,
+          "iterations": 2000,
+          "min_ms": 0.06300399999999999,
+          "p50_ms": 0.1125,
+          "p95_ms": 0.330685,
+          "p99_ms": 0.92154,
+          "task": "list-future_queue"
+        }
+      ]
+    }
+  }
+}

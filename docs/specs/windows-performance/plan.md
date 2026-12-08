@@ -1,0 +1,45 @@
+# Kế hoạch và thiết kế — mốc 1
+
+Base: `de121a7` (main công khai). Checkout cloud sạch; không có workspace Windows
+cũ hoặc EXE baseline. Handoff xác nhận tối ưu scheduler đã được commit, không
+còn là thay đổi chưa commit như bản tóm tắt cũ.
+
+1. [x] Đọc AGENTS, worklog, handoff, ma trận tính năng và tiêu chuẩn liên quan.
+2. [x] Lưu spec cùng ID nghiệm thu trước khi sửa mã.
+3. [x] PERF-03: kiểm chứng scheduler, thêm regression listing, đo với `de121a7`.
+4. [x] LIFE-01: bổ sung setting mặc định bật, UI cài đặt chung và xử lý X.
+5. [ ] PERF-01/02: xác định nguồn tài nguyên thừa; chỉ chọn thay đổi có bằng chứng,
+   ghi phép đo cho mỗi tối ưu. Tránh thay timer toàn cục khi chưa audit các deadline
+   QR, khóa app, thông báo, GIF và sự kiện worker.
+6. [x] Test Linux và review diff theo yêu cầu; native Windows vẫn thuộc bước 7.
+7. [ ] Windows release + phép đo đối xứng + probe native; cập nhật verification.
+
+Phát hiện khi đọc mã: `list_pending_scheduled` gọi bootstrap schema ngay lúc
+khởi tạo UI và mỗi lần refresh. Bổ sung regression trước sửa; dùng đường mở DB
+hiện hữu không bootstrap cho cả đọc danh sách và poll. Đo thêm task listing.
+
+PERF-02: bổ sung thời gian đến cửa sổ root đầu tiên và GetProcessIoCounters vào
+script Windows. Đây là I/O của process (có thể gồm file/device/network), không
+gọi là số byte đĩa vật lý. Thử API trên Windows vẫn là cổng còn mở.
+
+## Thiết kế LIFE-01
+
+Thêm `run_in_background_on_close` vào AppSettings, default true và dùng
+serde(default) hiện có để giữ tương thích JSON cũ. Cài đặt đi qua worker ghi file
+như các setting hiện có. X chỉ CancelClose/hide khi setting bật và chưa có yêu cầu
+thoát; khi tắt đi qua luồng thoát hiện có để kết thúc worker cùng process. Không
+logout/xóa session. Khay và Ctrl+Q có quyền ưu tiên thoát, không bị setting chặn.
+
+Chi tiết 08/12: field được deserialize trên mọi nền tảng để test migration trên
+Linux và giữ lựa chọn trong JSON; UI và hành vi mới chỉ áp dụng Windows.
+
+Review thiết kế phát hiện thoát process ngay có thể ngắt việc ghi setting đã xếp
+hàng. Vì vậy yêu cầu thoát đi qua `PrepareAppQuit`: worker ghi snapshot cuối
+theo thứ tự, UI chỉ thoát sau xác nhận thành công; lỗi ghi giữ app mở và báo lỗi.
+Không ghi file trên UI thread. Cơ chế này áp dụng cho các đường thoát hiện có.
+
+## Ràng buộc môi trường
+
+Cloud hiện tại Linux, chưa có Rust và không có Windows runtime. Có thể kiểm chứng
+logic dùng chung và microbenchmark SQLite tại đây, nhưng không dùng chúng thay
+thế số đo tài nguyên hay lifecycle Windows. Không tạo EXE giả để bàn giao.

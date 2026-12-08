@@ -320,12 +320,21 @@ pub fn schedule_message(
     })
 }
 
-/// List all pending (or failed) scheduled messages, optionally filtered by `thread_id`.
+/// List active scheduled messages without creating an unused database or schema.
+///
+/// # Errors
+/// Returns an error if an existing database cannot be opened or queried.
 pub fn list_pending_scheduled(
     db_path: &str,
     thread_id: Option<&str>,
 ) -> Result<Vec<ScheduledMessage>> {
-    let conn = open_scheduler_db(db_path)?;
+    if !std::path::Path::new(db_path).try_exists()? {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !scheduler_table_exists(&conn)? {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
     if let Some(tid) = thread_id {
         let mut stmt = conn.prepare(
@@ -477,6 +486,28 @@ pub fn mark_scheduled_failed(db_path: &str, id: i64, err: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_does_not_create_an_unused_queue_or_take_its_writer() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("zalite-list-{}-{nonce}.db", std::process::id()));
+        let db = path.to_str().unwrap();
+        for filter in [None, Some("thread-fixture")] {
+            assert!(list_pending_scheduled(db, filter).unwrap().is_empty());
+            assert!(!path.exists(), "reading an unused queue must not create a database");
+        }
+        let writer = Connection::open(db).unwrap();
+        writer.execute_batch("CREATE TABLE history(id INTEGER)").unwrap();
+        assert!(list_pending_scheduled(db, None).unwrap().is_empty());
+        assert!(!scheduler_table_exists(&writer).unwrap());
+        init_scheduler_schema(&writer).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(list_pending_scheduled(db, None).unwrap().is_empty());
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn idle_poll_leaves_an_unused_or_busy_history_database_alone() {

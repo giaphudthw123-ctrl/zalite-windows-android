@@ -60,6 +60,11 @@ fn persist_app_settings(path: &std::path::Path, json: &str) -> std::io::Result<(
     std::fs::write(path, json)
 }
 
+async fn prepare_app_quit(path: std::path::PathBuf, json: String, tx: &GuiTx) {
+    let saved = tokio::task::spawn_blocking(move || persist_app_settings(&path, &json)).await;
+    let _ = tx.send(GuiEvent::AppQuitPrepared(matches!(saved, Ok(Ok(())))));
+}
+
 /// Absolute cache directory for notification avatars; the native helper rejects relative paths.
 fn notification_avatar_dir() -> Option<std::path::PathBuf> {
     Some(
@@ -114,6 +119,8 @@ async fn cache_notification_avatar(
 }
 
 pub enum WorkerCmd {
+    /// Save the last settings snapshot in command order before acknowledging quit.
+    PrepareAppQuit { json: String },
     StartVideo {
         account: String,
         thread: String,
@@ -1304,6 +1311,9 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 let _ = tokio::task::spawn_blocking(|| crate::media::list_media_devices(true)).await;
                                 let _ = tx.send(GuiEvent::VideoToolsChecked { available });
                             });
+                        }
+                        WorkerCmd::PrepareAppQuit { json } => {
+                            prepare_app_quit("app_settings.json".into(), json, &gui_tx).await;
                         }
                         WorkerCmd::SaveAppSettings { json } => {
                             let saved = tokio::task::spawn_blocking(move || {
@@ -4960,6 +4970,31 @@ mod tests {
     }
     use super::prepare_avatar_texture;
     use image::{DynamicImage, Rgba, RgbaImage};
+
+    #[tokio::test]
+    async fn quit_acknowledges_persisted_background_choice_and_reports_write_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "zalite-quit-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("app_settings.json");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let tx = super::GuiTx::new(sender, eframe::egui::Context::default());
+        for enabled in [true, false] {
+            let settings = super::AppSettings {
+                run_in_background_on_close: enabled,
+                ..Default::default()
+            };
+            super::prepare_app_quit(path.clone(), serde_json::to_string(&settings).unwrap(), &tx).await;
+            assert!(matches!(receiver.try_recv().unwrap(), super::GuiEvent::AppQuitPrepared(true)));
+            assert_eq!(super::AppSettings::load_from(&path).run_in_background_on_close, enabled);
+        }
+        super::prepare_app_quit(dir.clone(), "{}".into(), &tx).await;
+        assert!(matches!(receiver.try_recv().unwrap(), super::GuiEvent::AppQuitPrepared(false)));
+        assert!(!super::AppSettings::load_from(&path).run_in_background_on_close);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn saved_theme_survives_reopening_settings() {
