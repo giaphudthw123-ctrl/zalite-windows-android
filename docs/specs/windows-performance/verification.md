@@ -3,17 +3,18 @@
 Trạng thái: triển khai một phần, **chưa nghiệm thu mốc Windows**. Base
 `de121a76458f7d685e590857a07ac2e71a459789`; thay đổi được chuẩn bị trên nhánh
 `perf/windows-idle-lifecycle` để đăng mã nguồn lên `main` theo yêu cầu chủ dự án.
-Không có EXE mới được kiểm chứng; đăng mã không đồng nghĩa nghiệm thu Windows.
+Đã có EXE thử nghiệm build trên Actions Windows; xem [báo cáo và link tải](../../verification/2026-12-09-windows-preview.md).
+Đăng mã/build EXE không đồng nghĩa nghiệm thu toàn bộ Windows.
 
 | Yêu cầu | Trạng thái | Bằng chứng |
 | --- | --- | --- |
 | PERF-01 | Chưa đạt | Phép đo Windows 06/12 cho thấy RAM/CPU cao hơn upstream; chưa có số mới. |
 | PERF-02 | Công cụ đã bổ sung; Windows chưa chạy | Script đo có thời gian root window và delta GetProcessIoCounters; đây là process I/O, không phải byte đĩa vật lý. |
-| PERF-03 | Test và microbenchmark Linux đạt | 4 test scheduler, có một ca đỏ trước sửa; hai lượt đảo thứ tự trong JSON bên dưới. Chưa có số Windows toàn app. |
-| LIFE-01 | Có mã và test persistence Linux | JSON cũ mặc định bật; lưu được true/false. UI mới chỉ Windows. Probe native có Default/On/Off, chưa chạy trên Windows. |
+| PERF-03 | Test Linux/Windows và microbenchmark Linux đạt | 4 test scheduler, có một ca đỏ trước sửa; hai lượt đảo thứ tự trong JSON bên dưới. Chưa có số Windows toàn app. |
+| LIFE-01 | Test persistence đạt; probe GUI bị chặn | JSON cũ mặc định bật; lưu true/false đạt trong library Windows. Probe Default/On/Off đã thử nhưng runner thiếu OpenGL 2.0+, chưa nghiệm thu GUI. |
 | LIFE-02 | Bằng chứng cũ một phần | Probe 06/12 khôi phục cửa sổ/giữ marker giả; cần chạy lại với thay đổi mới. |
-| REG-01 | Test Linux đạt; Windows còn mở | 398 đạt, 2 bỏ qua. Không tương đương 400 test Windows cũ vì có mã/test theo nền tảng. Không dùng tài khoản thật. |
-| DELIVERY-01 | Đã chuẩn bị workflow; đang chờ build | Windows preview chạy test/build trên windows-2022 và tạo artifact có commit/hash. README/CAI_DAT đã chuyển sang Windows; không tạo GitHub Release. |
+| REG-01 | Library Linux/Windows đạt; GUI còn mở | Linux 398/2 bỏ qua, Windows 403/2 bỏ qua. Probe GUI runner thiếu OpenGL; không dùng tài khoản thật. |
+| DELIVERY-01 | Đạt bản thử nghiệm tải được | Artifact Windows x64 có commit/hash, đã tải và đối chiếu hash ZIP/EXE. README/CAI_DAT có link tải; không tạo GitHub Release. |
 
 ## Kiểm thử
 
@@ -77,7 +78,7 @@ phát hành bộ cài trong mốc này.
 
 ## Cổng Windows còn mở
 
-1. Build release trên Windows và ghi hash; so với baseline cùng máy/config.
+1. Đã có release build CI và hash; còn phải so với baseline cùng máy/config.
 2. Chạy `scripts/test-windows-close-restore.ps1 -Executable <exe>` lần lượt với
    `-BackgroundMode Default`, `On`, `Off`. Off phải thoát, giữ marker và lặp lại
    đúng sau restart; Default/On phải giữ tiến trình và khôi phục cửa sổ gốc.
@@ -85,5 +86,6 @@ phát hành bộ cài trong mốc này.
    và lần nữa với `--candidate-first`; lặp với upstream. Dùng cùng thời lượng.
 4. Thử toggle từ UI, tray Thoát, nhiều lần đóng/mở, khóa app, draft và tính năng
    chat bằng dữ liệu giả. Native I/O counters mới cũng cần xác nhận.
-5. Chỉ đánh dấu PERF-01/02 và LIFE native đạt khi có bằng chứng. Môi trường được
-   cấp hiện chỉ Linux; không có workspace/EXE Windows cũ để chạy các bước này.
+5. Chỉ đánh dấu PERF-01/02 và LIFE native đạt khi có bằng chứng. Cloud là Linux;
+   Actions Windows đã build/test nhưng thiếu OpenGL để chạy GUI. Không có EXE
+   baseline cũ trên runner để đối chiếu.
