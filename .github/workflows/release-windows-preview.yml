@@ -1,14 +1,31 @@
-name: Rename verified Windows preview executable
+name: Upload verified Windows preview draft
 
 on:
   workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full commit built by Windows preview
+        required: true
+        type: string
+      build_run_id:
+        description: Completed Windows preview run ID
+        required: true
+        type: string
+      artifact_id:
+        description: Zalite-Windows-x64 artifact ID from that run
+        required: true
+        type: string
+      release_tag:
+        description: Existing empty prerelease draft tag
+        required: true
+        type: string
 
 permissions:
   actions: read
   contents: write
 
 concurrency:
-  group: release-windows-preview-v0.3.2-1
+  group: release-windows-preview-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 jobs:
@@ -18,35 +35,31 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: v0.3.2-windows-preview.1
+      SOURCE_COMMIT: ${{ inputs.source_commit }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      ARTIFACT_ID: ${{ inputs.artifact_id }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Check release and download original build
+      - name: Validate inputs and read immutable build provenance
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-windows-preview\.[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN_ID" > build-run.json
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN_ID/artifacts" > build-artifacts.json
           gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > release.json
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          release = json.loads(Path('release.json').read_text())
-          assert release['prerelease'] and not release['draft']
-          assert release['target_commitish'] == 'd16a330bb674e35c4256f0002456a282ecd91e09'
-          for name, digest in [('Zalite-Windows-x64.exe', 'a98e4ce939993d8dad3dc0ed3e7b77195ba2c22e386528d8ce7f02db1f25f5fd'), ('Zalite-Windows-x64.zip', 'a44c1d1c6b920e3493e0a0f781c9cfd164e0a26d96b1aeba9bd558baa59d688c')]:
-              asset = next(a for a in release['assets'] if a['name'] == name)
-              assert asset['digest'] == 'sha256:' + digest
-          PY
-          gh api "repos/$GH_REPO/actions/artifacts/16605419802/zip" > original.zip
-      - name: Repackage with zalite.exe and verify unchanged binary
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > preview.zip
+      - name: Verify source, archive digest and executable before upload
+        shell: bash
+        run: python3 scripts/prepare-windows-preview-release.py
+      - name: Upload unchanged package to draft for final verification
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/repackage-windows-preview.py --input original.zip --output release-files
-      - name: Replace requested packaging and remove old executable name
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh release upload "$RELEASE_TAG" release-files/* --clobber
-          gh release delete-asset "$RELEASE_TAG" Zalite-Windows-x64.exe --yes
+          gh release upload "$RELEASE_TAG" release-files/*

@@ -58,3 +58,10 @@ src/gui/app_lock_ui.rs chỉ cho deadline repaint. Fixture đặt checkpoint5/15
 Theo thứ tự người dùng chốt: sửa biểu tượng theo chức năng, kiểm tra font icon
 và chấm giao diện độc lập nhiều vòng thuộc mốc tiếp theo. Không chặn mốc này
 vì yêu cầu điểm10/10; điểm số phải dựa trên kết quả quan sát, không cam kết trước.
+
+Delivery-01: bản Windows mới là prerelease riêng, không thay binary của0.3.2.
+Manual workflow release-windows-preview.yml nhận commit/run/artifact/tag, xác
+minh Windows workflow thành công, artifact digest, BUILD_INFO/source, PE x64 và
+SHA-256 trước khi upload vào draft rỗng. Không rebuild/repack/ghi đè asset.
+Chỉ publish sau kiểm tra hash/metadata kết quả; giữ repo private. Bổ sung file
+scripts/prepare-windows-preview-release.py cho xác minh gói tải từ Actions.
