@@ -1256,3 +1256,8 @@ Entry template:
 - Changes: spec updated first. Added checked repackage script preserving the tested EXE hash; ZIP README/checksum/BUILD_INFO now use zalite.exe. Release rename workflow replaces only requested packaging and removes old standalone name after successful upload; future Windows packaging also emits zalite.exe. Cargo target/probes keep the internal build name. README/CAI_DAT recommend one ZIP download, extract, then open zalite.exe.
 - Verification: local repack contains zalite.exe with original a98e4ce9 EXE hash and no ctdozlite.exe entry; new ZIP digest261146b615b58aa43ef2ecb6a57a1bcb6fd9e43daf05d5fb6f88201bdb62f052. Both workflows pass actionlint; diff whitespace passes. No code/binary rebuild or new runtime claim.
 - Status: preparing the updated Release assets; Task Manager screenshot is Zalo at about12.6% RAM, not a completed Zalite measurement.
+
+
+## 2026-12-13 — Verify renamed ZIP delivery (agent: Codex)
+- Release repack workflow49015072643 succeeded; published asset set now includes zalite.exe, and removes old standalone filename. API ZIP/EXE digests match locally opened/verified package; archive has zalite.exe and no ctdozlite.exe entry, inner checksum names zalite.exe. Release notes recommend one ZIP download followed by Extract All and zalite.exe.
+- Local delivery: /workspace/Zalite-Windows-x64.zip and /workspace/zalite.exe. Byte-identical tested EXE; only packaging/name/docs changed. Source/metadata/performance acceptance are preserved.

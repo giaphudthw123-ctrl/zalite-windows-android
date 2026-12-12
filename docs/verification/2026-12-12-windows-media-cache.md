@@ -103,3 +103,15 @@ Repo được API xác nhận PRIVATE. Link asset không đăng nhập trả404 
 truy cập; cần đăng nhập GitHub bằng tài khoản được phép. Không đổi visibility.
 EXE tải trong chat được lưu tại /workspace/Zalite-Windows-x64.exe, cùng hash đã
 kiểm tra. README và Release notes ghi Zalux là dự án tham khảo; chưa lấy mã GPL.
+
+## Đổi tên file — 13/12/2026
+
+Theo yêu cầu chủ dự án, Release đã cập nhật ZIP chứa **zalite.exe** (không còn
+entry ctdozlite.exe), README và checksum cùng tên. Standalone asset cũng là
+zalite.exe; tên asset Zalite-Windows-x64.exe cũ đã bỏ sau upload thành công.
+Workflow49015072643 đạt, không rebuild binary. API asset digests khớp gói kiểm
+tra cục bộ; EXE giữ SHA256a98e4ce939993d8dad3dc0ed3e7b77195ba2c22e386528d8ce7f02db1f25f5fd.
+ZIP revision2 SHA256:261146b615b58aa43ef2ecb6a57a1bcb6fd9e43daf05d5fb6f88201bdb62f052.
+Local download /workspace/Zalite-Windows-x64.zip đã mở kiểm tra danh sách file,
+byte EXE và checksum. Gói cũ trong Actions vẫn được giữ làm bằng chứng nguồn;
+gói Releases mới và hướng dẫn tải ZIP được cập nhật cho người dùng.
