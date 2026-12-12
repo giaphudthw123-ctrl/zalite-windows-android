@@ -1273,3 +1273,7 @@ Entry template:
 - Changes: replace the consumed0.3.2 one-off rename workflow with a manual draft uploader. Validate preview-tag/input format, successful Windows workflow/run/source, artifact membership+digest, exact archive entries/size bounds, BUILD_INFO, AMD64 PE and EXE/checksum match. Upload unchanged ZIP only to an empty prerelease draft; no clobber or auto-publication. Spec updated first.
 - Verification: actionlint passes; Python syntax passes. Synthetic valid package accepted byte-identically; wrong source/digest/checksum and path-traversal extra entry rejected. No credentials in fixtures and no account/network action in validation tests.
 - Status: Actions49021763750 is building runtime commit6fd8067. Final asset verification/publication waits for its actual results; source/spec publishing does not imply Windows GUI/performance acceptance.
+
+## 2026-12-13 — Validate draft lookup and repeat isolated burst measurement (agent: Codex)
+- Finding: GitHub tag endpoint returns404 for an unpublished draft. Manual upload workflow now enumerates authenticated releases and requires exactly one matching draft; confirmed draft479809236 targets6fd8067 with no assets. Uses jq slurp for compatibility with Cloud's older gh CLI.
+- Verification: actionlint and whitespace pass. Repeat isolated benchmark without simultaneous Clippy:45,915,987us baseline vs586,971us candidate;16batches and ordered11kIDs equal. Report keeps sample/OS/scope limits. Windows build remains pending.

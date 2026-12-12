@@ -24,6 +24,8 @@ Mô tả quyền riêng tư dùng ngôn ngữ người dùng, giữ nguyên hàn
   51.875.789µs, candidate541.871µs,16batch;11.000ID cuối cùng khớp thứ tự.
   Đây là workload merge/selection cô lập; baseline đồng thời với Clippy một
   phần, không phải phép đo %CPU toàn app hay Windows. Không suy ra percentile.
+  Lặp lại không chạy Clippy đồng thời:45.915.987µs vs586.971µs,16batch, ID/order
+  vẫn khớp. Hai mẫu không đủ để báo cáo percentile hay tải thực tế toàn ứng dụng.
 - Native egui offline chạy trên Cloud Linux với dữ liệu giả, không worker mạng:
   sau burst có1.004tin (4tin ban đầu+1.000tin đến), composer116pt ổn định.
   Checkpoint2s:4tin/116pt;7s:1.004tin/116pt;15s và30s không tăng chiều cao.
