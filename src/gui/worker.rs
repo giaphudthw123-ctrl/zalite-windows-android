@@ -317,12 +317,14 @@ pub enum WorkerCmd {
         is_group: bool,
     },
     FetchStickerImage {
+        ticket: super::media_cache::MediaTicket,
         key: String,
         url: String,
     },
     /// Rasterise a colour emoji cluster from the system emoji font. Terminal events are
-    /// `StickerImageReady` / `StickerImageFailed` with the same `key`.
+    /// `MediaImageFinished` carries the same key and cancellation ticket.
     RasterizeEmoji {
+        ticket: super::media_cache::MediaTicket,
         key: String,
         cluster: String,
     },
@@ -505,93 +507,6 @@ fn prepare_avatar_texture(image: image::DynamicImage) -> image::RgbaImage {
     let y = (target_side - fitted.height()) / 2;
     image::imageops::overlay(&mut canvas, &fitted, i64::from(x), i64::from(y));
     canvas
-}
-
-/// Immediately decode any disk-cached sticker thumbnails (`stickers_cache/stk_{cid}_{sid}.png`)
-/// and push `GuiEvent::StickerImageReady` *before* sending sticker list metadata, returning any
-/// missing `(key, url, cache_path)` entries for concurrent network prefetching.
-pub(super) fn preload_disk_sticker_thumbnails(
-    items: &[crate::chat::StickerItem],
-    gui_tx: &GuiTx,
-    limit: usize,
-) -> Vec<(String, String, std::path::PathBuf)> {
-    let cache_dir = std::path::Path::new("stickers_cache");
-    let _ = std::fs::create_dir_all(cache_dir);
-
-    let mut missing = Vec::new();
-    for item in items.iter().take(limit) {
-        let key = format!("stk_{}_{}", item.cate_id, item.sticker_id);
-        let cache_path = cache_dir.join(format!("{key}.png"));
-        if let Ok(disk_bytes) = std::fs::read(&cache_path) {
-            if let Ok(dyn_img) = image::load_from_memory(&disk_bytes) {
-                let rgba = dyn_img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let pixels = rgba.as_flat_samples();
-                let color_img = egui::ColorImage::from_rgba_unmultiplied(size, pixels.as_slice());
-                let _ = gui_tx.send(GuiEvent::StickerImageReady {
-                    key,
-                    image: color_img,
-                });
-                continue;
-            } else {
-                let _ = std::fs::remove_file(&cache_path);
-            }
-        }
-        let url = if item.cate_id == 0 && (1..=30).contains(&item.sticker_id) {
-            format!(
-                "https://stc-chat.zdn.vn/images/stickers/default/thumb/{}.png",
-                item.sticker_id
-            )
-        } else {
-            format!(
-                "https://api.zaloapp.com/api/emoticon/sticker/webpc?eid={}&size=130",
-                item.sticker_id
-            )
-        };
-        missing.push((key, url, cache_path));
-    }
-    missing
-}
-
-/// Concurrently download, cache, and decode missing sticker thumbnails so the popover and search
-/// grid render smoothly without waiting for frame-by-frame lazy requests.
-async fn prefetch_missing_sticker_thumbnails(
-    http: &reqwest::Client,
-    missing: Vec<(String, String, std::path::PathBuf)>,
-    gui_tx: &GuiTx,
-    egui_ctx: &egui::Context,
-) {
-    if missing.is_empty() {
-        return;
-    }
-    let futs = missing.into_iter().map(|(key, url, cache_path)| {
-        let client = http.clone();
-        let tx = gui_tx.clone();
-        let ctx = egui_ctx.clone();
-        async move {
-            if let Ok(resp) = client.get(&url).send().await {
-                if resp.status().is_success() {
-                    if let Ok(b) = resp.bytes().await {
-                        let vec = b.to_vec();
-                        if let Ok(dyn_img) = image::load_from_memory(&vec) {
-                            let _ = std::fs::write(&cache_path, &vec);
-                            let rgba = dyn_img.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            let pixels = rgba.as_flat_samples();
-                            let color_img =
-                                egui::ColorImage::from_rgba_unmultiplied(size, pixels.as_slice());
-                            let _ = tx.send(GuiEvent::StickerImageReady {
-                                key,
-                                image: color_img,
-                            });
-                            ctx.request_repaint();
-                        }
-                    }
-                }
-            }
-        }
-    });
-    futures_util::future::join_all(futs).await;
 }
 
 async fn handle_sync_v2_batch(
@@ -3136,7 +3051,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             let gui_tx_clone = gui_tx.clone();
                             let ctx_clone = egui_ctx.clone();
                             if cate_id == AMI_FAT_CAT_CATE_ID {
-                                if let Some((_lbl, png_bytes, gif_bytes)) =
+                                if let Some((_lbl, _png_bytes, gif_bytes)) =
                                     get_ami_fat_cat_gif(sticker_id)
                                 {
                                     tokio::spawn(async move {
@@ -3147,23 +3062,6 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         ));
                                         if !gif_path.exists() {
                                             let _ = std::fs::write(&gif_path, gif_bytes);
-                                        }
-                                        let key = format!("stk_{cate_id}_{sticker_id}");
-                                        if let Ok(dyn_img) = image::load_from_memory(png_bytes) {
-                                            let rgba = dyn_img.to_rgba8();
-                                            let size =
-                                                [rgba.width() as usize, rgba.height() as usize];
-                                            let pixels = rgba.as_flat_samples();
-                                            let color_img =
-                                                egui::ColorImage::from_rgba_unmultiplied(
-                                                    size,
-                                                    pixels.as_slice(),
-                                                );
-                                            let _ = gui_tx_clone
-                                                .send(GuiEvent::StickerImageReady {
-                                                    key,
-                                                    image: color_img,
-                                                });
                                         }
                                         let s = session_clone.lock().await.clone();
                                         let client_id = crate::chat::next_client_message_id();
@@ -3254,178 +3152,72 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 }
                             });
                         }
-                        WorkerCmd::FetchStickerImage { key, url } => {
+                        WorkerCmd::FetchStickerImage { key, url, ticket } => {
                             let session_clone = session.clone();
-                            let gui_tx_clone = gui_tx.clone();
-                            let ctx_clone = egui_ctx.clone();
-                            if key.starts_with("stk_99901_") {
-                                if let Some(sid) = key
-                                    .strip_prefix("stk_99901_")
-                                    .and_then(|s| s.parse::<u64>().ok())
-                                {
-                                    if let Some((_lbl, png_bytes, _gif)) = get_ami_fat_cat_gif(sid)
-                                    {
-                                        if let Ok(dyn_img) = image::load_from_memory(png_bytes) {
-                                            let rgba = dyn_img.to_rgba8();
-                                            let size =
-                                                [rgba.width() as usize, rgba.height() as usize];
-                                            let pixels = rgba.as_flat_samples();
-                                            let color_img =
-                                                egui::ColorImage::from_rgba_unmultiplied(
-                                                    size,
-                                                    pixels.as_slice(),
-                                                );
-                                            let _ = gui_tx.send(GuiEvent::StickerImageReady {
-                                                key,
-                                                image: color_img,
-                                            });
-                                            egui_ctx.request_repaint();
-                                        }
-                                        continue;
-                                    }
-                                }
-                            }
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
                             tokio::spawn(async move {
-                                let bounded_video_poster = key.starts_with("video_thumb_");
-                                let cache_dir = std::path::Path::new("stickers_cache");
-                                let _ = std::fs::create_dir_all(cache_dir);
-                                let cache_path = cache_dir.join(format!("{key}.png"));
-
-                                // Bytes come from the disk cache, a local file or the network. They
-                                // used to be decoded once to validate and again to use; now once, on
-                                // the blocking pool so a large photo cannot stall the 2-thread runtime.
-                                let cached_is_bounded = !bounded_video_poster
-                                    || std::fs::metadata(&cache_path)
-                                        .is_ok_and(|meta| {
-                                            meta.len()
-                                                <= crate::media_resources::PREVIEW_LIMIT as u64
-                                        });
-                                let cached_bytes = if cached_is_bounded {
-                                    std::fs::read(&cache_path).ok()
-                                } else {
-                                    None
-                                };
-                                let (bytes_opt, from_network) =
-                                    if let Some(disk_bytes) = cached_bytes {
-                                        (Some(disk_bytes), false)
-                                    } else if !url.starts_with("http://")
-                                        && !url.starts_with("https://")
-                                    {
-                                        let file_path = url.strip_prefix("local://").unwrap_or(&url);
-                                        (std::fs::read(file_path).ok(), false)
-                                    } else {
-                                        let client = { session_clone.lock().await.clone().http };
-                                        let fetch_url = crate::store::jxl_to_jpg_url(&url);
-                                        let body = match client
-                                            .get(&fetch_url)
-                                            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-                                            .send()
-                                            .await
-                                        {
-                                            Ok(resp) if resp.status().is_success() => {
-                                                if bounded_video_poster {
-                                                    crate::media_resources::read_bounded_response(
-                                                        resp,
-                                                        crate::media_resources::PREVIEW_LIMIT,
-                                                    )
-                                                    .await
-                                                    .ok()
-                                                    .map(Into::into)
-                                                } else {
-                                                    resp.bytes().await.ok()
-                                                }
-                                            }
-                                            _ => None,
-                                        };
-                                        (body.map(|b| b.to_vec()), true)
-                                    };
-                                let Some(bytes) = bytes_opt else {
-                                    let _ = gui_tx_clone.send(GuiEvent::StickerImageFailed { key });
-                                    ctx_clone.request_repaint();
-                                    return;
-                                };
-
-                                let _ = tokio::task::spawn_blocking(move || {
-                                    let decoded = if bounded_video_poster {
-                                        let mut reader = image::ImageReader::new(
-                                            std::io::Cursor::new(&bytes),
-                                        );
-                                        reader.set_format(image::guess_format(&bytes).unwrap_or(image::ImageFormat::Jpeg));
-                                        let mut limits = image::Limits::default();
-                                        limits.max_image_width = Some(8192);
-                                        limits.max_image_height = Some(8192);
-                                        limits.max_alloc = Some(64 * 1024 * 1024);
-                                        reader.limits(limits);
-                                        reader.decode()
-                                    } else {
-                                        image::load_from_memory(&bytes)
-                                    };
-                                    let Ok(mut dyn_img) = decoded else {
-                                        if !from_network {
-                                            // Corrupt cache entry: drop it so the next request refetches.
-                                            let _ = std::fs::remove_file(&cache_path);
-                                        }
-                                        let _ = gui_tx_clone.send(GuiEvent::StickerImageFailed { key });
-                                        ctx_clone.request_repaint();
-                                        return;
-                                    };
-                                    if from_network {
-                                        let _ = std::fs::write(&cache_path, &bytes);
+                                let result = tokio::time::timeout(Duration::from_secs(30), async {
+                                    if ticket.is_cancelled() {
+                                        return Err(crate::media_resources::MediaError::Cancelled);
                                     }
-                                    // Bubbles draw images up to 360 pt wide; resize large photos to 720px max
-                                    // so inline thumbnails stay crisp on Retina/HiDPI displays (#72).
-                                    // The viewer's `hd_` textures stay full size.
-                                    if key.starts_with("personal_") {
-                                        dyn_img = dyn_img.thumbnail(160, 160);
-                                    } else if !key.starts_with("ava_")
-                                        && !key.starts_with("hd_")
-                                        && (dyn_img.width() > 720 || dyn_img.height() > 720)
-                                    {
-                                        dyn_img = dyn_img.thumbnail(720, 720);
-                                    }
-                                    {
-                                        let rgba = if key.starts_with("ava_") {
-                                            prepare_avatar_texture(dyn_img)
-                                        } else {
-                                            dyn_img.to_rgba8()
-                                        };
-                                        let size =
-                                            [rgba.width() as usize, rgba.height() as usize];
-                                        let pixels = rgba.as_flat_samples();
-                                        let color_img = egui::ColorImage::from_rgba_unmultiplied(
-                                            size,
-                                            pixels.as_slice(),
-                                        );
-                                        let _ = gui_tx_clone.send(GuiEvent::StickerImageReady {
-                                            key,
-                                            image: color_img,
-                                        });
-                                        ctx_clone.request_repaint();
-                                    }
+                                    let http = session_clone.lock().await.http.clone();
+                                    load_ticketed_image(&http, &key, &url, &ticket).await
                                 })
-                                .await;
+                                .await
+                                .unwrap_or(Err(crate::media_resources::MediaError::Timeout));
+                                // A dropped UI receiver means this request has no remaining owner.
+                                if tx
+                                    .send(GuiEvent::MediaImageFinished {
+                                        key,
+                                        ticket,
+                                        result,
+                                    })
+                                    .is_ok()
+                                {
+                                    ctx.request_repaint();
+                                }
                             });
                         }
-                        WorkerCmd::RasterizeEmoji { key, cluster } => {
-                            let gui_tx_clone = gui_tx.clone();
-                            let ctx_clone = egui_ctx.clone();
-                            // Font mapping and PNG decode are blocking work (INV-3).
-                            tokio::task::spawn_blocking(move || {
-                                let event = match crate::emoji_raster::rasterize(&cluster, 96) {
-                                    Some(bmp) => {
-                                        let edge = bmp.size as usize;
-                                        GuiEvent::StickerImageReady {
-                                            key,
-                                            image: egui::ColorImage::from_rgba_unmultiplied(
-                                                [edge, edge],
-                                                &bmp.rgba,
-                                            ),
-                                        }
+                        WorkerCmd::RasterizeEmoji {
+                            key,
+                            cluster,
+                            ticket,
+                        } => {
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let permit = image_jobs().acquire_owned().await;
+                                let work_ticket = ticket.clone();
+                                let result = tokio::task::spawn_blocking(move || {
+                                    let permit =
+                                        permit.map_err(|_| crate::media_resources::MediaError::Cancelled)?;
+                                    if work_ticket.is_cancelled() {
+                                        return Err(crate::media_resources::MediaError::Cancelled);
                                     }
-                                    None => GuiEvent::StickerImageFailed { key },
-                                };
-                                let _ = gui_tx_clone.send(event);
-                                ctx_clone.request_repaint();
+                                    let bmp = crate::emoji_raster::rasterize(&cluster, 96)
+                                        .ok_or(crate::media_resources::MediaError::Decoder)?;
+                                    if work_ticket.is_cancelled() {
+                                        return Err(crate::media_resources::MediaError::Cancelled);
+                                    }
+                                    let edge = bmp.size as usize;
+                                    Ok(super::media_cache::DecodedMedia::new(
+                                        egui::ColorImage::from_rgba_unmultiplied([edge, edge], &bmp.rgba),
+                                        permit,
+                                    ))
+                                })
+                                .await
+                                .unwrap_or(Err(crate::media_resources::MediaError::Decoder));
+                                if tx
+                                    .send(GuiEvent::MediaImageFinished {
+                                        key,
+                                        ticket,
+                                        result,
+                                    })
+                                    .is_ok()
+                                {
+                                    ctx.request_repaint();
+                                }
                             });
                         }
                         WorkerCmd::FetchStickerStore => {
@@ -3493,23 +3285,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 let s = session_clone.lock().await.clone();
                                 match crate::chat::search_stickers_by_keyword(&s, &keyword).await {
                                     Ok(items) => {
-                                        let missing = preload_disk_sticker_thumbnails(
-                                            &items,
-                                            &gui_tx_clone,
-                                            24,
-                                        );
                                         let _ = gui_tx_clone.send(GuiEvent::StickerSearchResults {
                                             keyword,
                                             items,
                                         });
                                         ctx_clone.request_repaint();
-                                        prefetch_missing_sticker_thumbnails(
-                                            &s.http,
-                                            missing,
-                                            &gui_tx_clone,
-                                            &ctx_clone,
-                                        )
-                                        .await;
                                     }
                                     Err(e) => {
                                         crate::logger::log_error(
@@ -3534,21 +3314,12 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 let items = crate::chat::search_stickers_by_keyword(&s, &keyword)
                                     .await
                                     .unwrap_or_default();
-                                let missing =
-                                    preload_disk_sticker_thumbnails(&items, &gui_tx_clone, 16);
                                 let _ =
                                     gui_tx_clone.send(GuiEvent::ComposerStickerSuggestions {
                                         keyword,
                                         items,
                                     });
                                 ctx_clone.request_repaint();
-                                prefetch_missing_sticker_thumbnails(
-                                    &s.http,
-                                    missing,
-                                    &gui_tx_clone,
-                                    &ctx_clone,
-                                )
-                                .await;
                             });
                         }
                         WorkerCmd::ParseLinkPreview { url } => {
@@ -5155,4 +4926,204 @@ fn spawn_voice_capture(
         }
     });
     (control, cancelled)
+}
+
+/// Limit in-flight decoding as well as downloading; queued tickets hold no image buffers.
+async fn load_ticketed_image(
+    http: &reqwest::Client,
+    key: &str,
+    url: &str,
+    ticket: &super::media_cache::MediaTicket,
+) -> Result<super::media_cache::DecodedMedia, crate::media_resources::MediaError> {
+    use crate::media_resources::{MediaError, PREVIEW_LIMIT};
+    if ticket.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let permit = image_jobs()
+        .acquire_owned()
+        .await
+        .map_err(|_| MediaError::Cancelled)?;
+    if ticket.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let cache_path = std::path::PathBuf::from("stickers_cache").join(format!("{key}.png"));
+    let path = cache_path.clone();
+    let local = (!url.starts_with("http://") && !url.starts_with("https://"))
+        .then(|| std::path::PathBuf::from(url.strip_prefix("local://").unwrap_or(url)));
+    let bundled = key
+        .strip_prefix("stk_99901_")
+        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(get_ami_fat_cat_gif)
+        .map(|(_, png, _)| png.to_vec());
+    let (cached, permit) = tokio::task::spawn_blocking(move || {
+        let result = (|| {
+            use std::io::Read;
+            if let Some(bytes) = bundled {
+                return Ok(Some(bytes));
+            }
+            let mut bytes = Vec::new();
+            match std::fs::File::open(local.as_ref().unwrap_or(&path)) {
+                Ok(file) => {
+                    file.take(PREVIEW_LIMIT as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|_| MediaError::Io)?;
+                    if bytes.len() > PREVIEW_LIMIT {
+                        return Err(MediaError::TooLarge);
+                    }
+                    Ok(Some(bytes))
+                }
+                Err(_) if local.is_none() => Ok(None),
+                Err(_) => Err(MediaError::Io),
+            }
+        })();
+        (result, permit)
+    })
+    .await
+    .map_err(|_| MediaError::Io)?;
+    let cached = cached?;
+    if ticket.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let (bytes, from_network) = if let Some(bytes) = cached {
+        (bytes, false)
+    } else {
+        let fetch_url = crate::store::jxl_to_jpg_url(url);
+        let response = http
+            .get(fetch_url)
+            .header(
+                "Accept",
+                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            )
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    MediaError::Timeout
+                } else {
+                    MediaError::Offline
+                }
+            })?;
+        (
+            crate::media_resources::read_bounded_response(response, PREVIEW_LIMIT).await?,
+            true,
+        )
+    };
+    if ticket.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let key = key.to_owned();
+    let ticket = ticket.clone();
+    // A timed-out blocking decode keeps its permit until it actually finishes.
+    let result = tokio::task::spawn_blocking(move || {
+        if ticket.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        let image = match decode_media_preview(&bytes, &key) {
+            Ok(image) => image,
+            Err(error) => {
+                // Best-effort cleanup allows an explicit retry to replace corrupt cached data.
+                if !from_network && error == MediaError::Decoder {
+                    let _ = std::fs::remove_file(&cache_path);
+                }
+                return Err(error);
+            }
+        };
+        if ticket.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        if from_network {
+            // Disk cache writes are best-effort; a failed write does not hide a valid image.
+            if std::fs::create_dir_all("stickers_cache").is_ok() {
+                let _ = std::fs::write(cache_path, &bytes);
+            }
+        }
+        Ok(super::media_cache::DecodedMedia::new(image, permit))
+    })
+    .await
+    .map_err(|_| MediaError::Decoder)?;
+    result
+}
+
+/// A shared admission limit prevents raster and network image work from exceeding four jobs.
+fn image_jobs() -> std::sync::Arc<tokio::sync::Semaphore> {
+    static JOBS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    JOBS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)))
+        .clone()
+}
+
+/// Decode untrusted image bytes under allocation/dimension limits, then fit the UI preview.
+fn decode_media_preview(
+    bytes: &[u8],
+    key: &str,
+) -> Result<egui::ColorImage, crate::media_resources::MediaError> {
+    use crate::media_resources::MediaError;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| MediaError::Decoder)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| MediaError::Decoder)?;
+    let decoded = if key.starts_with("ava_") {
+        image::DynamicImage::ImageRgba8(prepare_avatar_texture(decoded))
+    } else {
+        let side = if key.starts_with("personal_") {
+            160
+        } else if key.starts_with("hd_") {
+            2048
+        } else {
+            720
+        };
+        if decoded.width() > side || decoded.height() > side {
+            decoded.thumbnail(side, side)
+        } else {
+            decoded
+        }
+    };
+    let rgba = decoded.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    if super::media_cache::rgba_bytes(size).is_none_or(|n| n > super::media_cache::IMAGE_BYTES) {
+        return Err(MediaError::TooLarge);
+    }
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        rgba.as_raw(),
+    ))
+}
+
+#[cfg(test)]
+mod media_preview_tests {
+    use super::*;
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::new(width, height));
+        let mut output = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut output, image::ImageFormat::Png)
+            .unwrap();
+        output.into_inner()
+    }
+    #[test]
+    fn small_previews_are_not_upscaled_and_hd_is_bounded() {
+        assert_eq!(
+            decode_media_preview(&png(2, 1), "thumb_fixture")
+                .unwrap()
+                .size,
+            [2, 1]
+        );
+        let hd = decode_media_preview(&png(3000, 30), "hd_fixture").unwrap();
+        assert!(hd.size[0] <= 2048 && hd.size[1] <= 2048);
+        assert!(
+            super::super::media_cache::rgba_bytes(hd.size).unwrap()
+                <= super::super::media_cache::IMAGE_BYTES
+        );
+    }
+    #[test]
+    fn corrupt_and_oversized_headers_are_rejected() {
+        assert!(decode_media_preview(b"invalid-image", "hd_fixture").is_err());
+        assert!(decode_media_preview(&png(8193, 1), "hd_fixture").is_err());
+    }
 }

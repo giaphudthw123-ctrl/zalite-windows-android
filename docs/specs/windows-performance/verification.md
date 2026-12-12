@@ -89,3 +89,11 @@ phát hành bộ cài trong mốc này.
 5. Chỉ đánh dấu PERF-01/02 và LIFE native đạt khi có bằng chứng. Cloud là Linux;
    Actions Windows đã build/test nhưng thiếu OpenGL để chạy GUI. Không có EXE
    baseline cũ trên runner để đối chiếu.
+
+## Cache ảnh 12/12/2026
+
+Nguồn triển khai và kiểm thử: [báo cáo cache](../../verification/2026-12-12-windows-media-cache.md).
+CACHE-01/02/04: có kiểm thử cache/ticket/buffer/decoder và integration media.
+CACHE-03: đã nối tray/minimize, vẫn cần smoke Windows. CACHE-05: đã chuyển
+sticker thumbnail sang cùng đường tải theo nhu cầu; cần smoke sticker trên GUI.
+PERF-01/02, LIFE và REG nghiệm thu Windows vẫn mở, không suy ra từ test Linux.

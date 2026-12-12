@@ -361,6 +361,17 @@ impl ResourceLru {
             order: VecDeque::new(),
         }
     }
+    /// Change the byte limit and return least-recent entries to release.
+    pub fn set_budget(&mut self, budget: u64) -> Vec<String> {
+        self.budget = budget;
+        self.evict()
+    }
+    /// Forget all entries when their owning account or view is discarded.
+    pub fn clear(&mut self) {
+        self.sizes.clear();
+        self.order.clear();
+        self.used = 0;
+    }
     pub fn used(&self) -> u64 {
         self.used
     }
@@ -381,8 +392,11 @@ impl ResourceLru {
         self.used = self.used.saturating_add(bytes);
         self.sizes.insert(key.clone(), bytes);
         self.order.push_back(key);
+        self.evict()
+    }
+    fn evict(&mut self) -> Vec<String> {
         let mut evicted = Vec::new();
-        while self.used > self.budget {
+        while self.used > self.budget || self.sizes.len() > 4096 {
             if let Some(key) = self.order.pop_front() {
                 if let Some(size) = self.sizes.remove(&key) {
                     self.used -= size;

@@ -457,8 +457,8 @@ fn paint_single_circle_avatar(
     name: &str,
     is_group: bool,
     avatar_url: Option<&str>,
-    textures: &HashMap<String, TextureHandle>,
-    loading: &mut HashSet<String>,
+    textures: &media_cache::TextureCache,
+    loading: &mut media_cache::PendingImages,
 ) {
     if let Some(url) = avatar_url.map(str::trim).filter(|u| {
         !u.is_empty()
@@ -480,6 +480,7 @@ fn paint_single_circle_avatar(
         if loading.insert(key.clone()) {
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                    ticket: loading.ticket(&key),
                     key,
                     url: url.to_string(),
                 });
@@ -519,8 +520,8 @@ pub(super) fn paint_user_avatar(
     name: &str,
     is_group: bool,
     avatar_url: Option<&str>,
-    textures: &HashMap<String, TextureHandle>,
-    loading: &mut HashSet<String>,
+    textures: &media_cache::TextureCache,
+    loading: &mut media_cache::PendingImages,
 ) {
     let raw_ava = avatar_url.map(str::trim).unwrap_or("");
     let has_single_custom_photo = !raw_ava.is_empty()

@@ -20,6 +20,7 @@ impl ZaloGuiApp {
         if !self.sticker_textures.contains_key(&hk) && self.loading_stickers.insert(hk.clone()) {
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                    ticket: self.loading_stickers.ticket(&hk),
                     key: hk.clone(),
                     url: full_url.to_string(),
                 });
@@ -2251,6 +2252,7 @@ impl ZaloGuiApp {
                                             {
                                                 if let Some(tx) = WORKER_TX.get() {
                                                     let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                                        ticket: self.loading_stickers.ticket(tkey),
                                                         key: tkey.clone(),
                                                         url: thumb_u.clone(),
                                                     });
@@ -6370,6 +6372,7 @@ impl ZaloGuiApp {
                                                         if let Some(tx) = WORKER_TX.get() {
                                                             let _ = tx.send(
                                                                 WorkerCmd::FetchStickerImage {
+                                                                    ticket: self.loading_stickers.ticket(&key),
                                                                     key,
                                                                     url: item
                                                                         .path
@@ -6483,6 +6486,7 @@ impl ZaloGuiApp {
                                                         if let Some(tx) = WORKER_TX.get() {
                                                             let _ = tx.send(
                                                                 WorkerCmd::FetchStickerImage {
+                                                                    ticket: self.loading_stickers.ticket(&key),
                                                                     key,
                                                                     url: item.thumb.clone(),
                                                                 },

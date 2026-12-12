@@ -33,6 +33,7 @@ mod macos_clipboard;
 mod macos_drag;
 mod messages;
 mod modals;
+mod media_cache;
 mod productivity;
 mod reactions_dialog;
 mod stickers;
@@ -168,6 +169,11 @@ pub enum GuiEvent {
     },
     QuickMessageImageDeleted {
         error: Option<String>,
+    },
+    MediaImageFinished {
+        key: String,
+        ticket: media_cache::MediaTicket,
+        result: Result<media_cache::DecodedMedia, crate::media_resources::MediaError>,
     },
     StickerImageReady {
         key: String,
@@ -863,8 +869,11 @@ pub struct ZaloGuiApp {
     // Sticker picker & image cache state
     sticker_picker_open: bool,
     sticker_tab: StickerTab,
-    sticker_textures: HashMap<String, TextureHandle>,
-    loading_stickers: HashSet<String>,
+    sticker_textures: media_cache::TextureCache,
+    loading_stickers: media_cache::PendingImages,
+    media_minimized_at: Option<std::time::Instant>,
+    media_minimized_trimmed: bool,
+    media_hidden: bool,
     emoji_textures: HashMap<String, TextureHandle>,
     app_logo_texture: Option<TextureHandle>,
     sticker_store_packs: Vec<crate::chat::StickerPackInfo>,
@@ -1233,8 +1242,11 @@ impl ZaloGuiApp {
             in_chat_search_focus_pending: false,
             sticker_picker_open: false,
             sticker_tab: StickerTab::Popular,
-            sticker_textures: HashMap::new(),
-            loading_stickers: HashSet::new(),
+            sticker_textures: Default::default(),
+            loading_stickers: Default::default(),
+            media_minimized_at: None,
+            media_minimized_trimmed: false,
+            media_hidden: false,
             emoji_textures: load_default_emoji_textures(&cc.egui_ctx),
             app_logo_texture: load_app_logo_texture(&cc.egui_ctx),
             sticker_store_packs: Vec::new(),
@@ -1570,6 +1582,9 @@ impl ZaloGuiApp {
                         format!("Đã quét bởi {name} — Vui lòng bấm 'Đăng nhập' trên điện thoại…");
                 }
                 GuiEvent::LoginSuccess { name, uin, avatar } => {
+                    if self.user_uin != uin {
+                        self.reset_media_account();
+                    }
                     if let Some(tx) = WORKER_TX.get() {
                         self.conv_labels_loading = true;
                         let _ = tx.send(WorkerCmd::FetchConvLabels);
@@ -1842,6 +1857,7 @@ impl ZaloGuiApp {
                     self.status_msg = format!("Trực tuyến · Cập nhật {}", crate::ui::clock());
                 }
                 GuiEvent::SessionExpired(reason) => {
+                    self.reset_media_account();
                     self.productivity = Default::default();
                     self.voice = Default::default();
                     self.doc_preview = Default::default();
@@ -1862,6 +1878,7 @@ impl ZaloGuiApp {
                     self.status_msg = "Đã xoá dữ liệu tin nhắn cục bộ (session giữ nguyên)".into();
                 }
                 GuiEvent::LoggedOut => {
+                    self.reset_media_account();
                     self.productivity = Default::default();
                     self.voice = Default::default();
                     self.doc_preview = Default::default();
@@ -1880,6 +1897,7 @@ impl ZaloGuiApp {
                     avatar,
                     threads,
                 } => {
+                    self.reset_media_account();
                     self.is_logged_in = true;
                     self.saved_accounts_owner = None;
                     self.saved_accounts.clear();
@@ -2204,8 +2222,23 @@ impl ZaloGuiApp {
                     }
                     ctx.request_repaint();
                 }
+                GuiEvent::MediaImageFinished { key, ticket, result } => {
+                    let valid = result.as_ref().is_ok_and(|image| {
+                        media_cache::rgba_bytes(image.image.size)
+                            .is_some_and(|n| n <= media_cache::IMAGE_BYTES)
+                    });
+                    if self.loading_stickers.complete(&key, &ticket, valid) && valid {
+                        if let Ok(image) = result {
+                            let tex = ctx.load_texture(&key, image.image, TextureOptions::LINEAR);
+                            self.sticker_textures.insert(key, tex);
+                        }
+                    }
+                }
                 GuiEvent::StickerImageReady { key, image } => {
-                    self.loading_stickers.remove(&key);
+                    // Unsolicited frames are permitted only for the existing live-call path.
+                    if !key.starts_with("call_") {
+                        continue;
+                    }
                     let tex = ctx.load_texture(&key, image, TextureOptions::LINEAR);
                     self.sticker_textures.insert(key, tex);
                 }
@@ -2213,12 +2246,6 @@ impl ZaloGuiApp {
                     if key.starts_with("call_remote_video") {
                         self.sticker_textures.remove(&key);
                         ctx.request_repaint();
-                    }
-                    // A failed emoji raster is permanent (no font / no bitmap); keeping the key
-                    // in `loading_stickers` stops a re-request every frame and the renderer
-                    // falls back to the monochrome glyph.
-                    if !key.starts_with("emoji_") {
-                        self.loading_stickers.remove(&key);
                     }
                 }
                 GuiEvent::VideoLoadProgress {
@@ -2387,6 +2414,7 @@ impl ZaloGuiApp {
                         {
                             if let Some(tx) = WORKER_TX.get() {
                                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                    ticket: self.loading_stickers.ticket(&key),
                                     key,
                                     url: meta.thumb.clone(),
                                 });
@@ -2459,6 +2487,7 @@ impl ZaloGuiApp {
                                 {
                                     if let Some(tx) = WORKER_TX.get() {
                                         let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                            ticket: self.loading_stickers.ticket(&key),
                                             key,
                                             url: ava_url.clone(),
                                         });
@@ -2584,6 +2613,7 @@ impl ZaloGuiApp {
                         members_popover_open: false,
                         invite_search_query: String::new(),
                     });
+                    self.media_hidden = false;
                     background::show_app(ctx);
                     ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                         egui::UserAttentionType::Critical,
@@ -3065,6 +3095,7 @@ impl eframe::App for ZaloGuiApp {
                 }
             }
         }
+        self.update_media_cache(ctx);
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         #[cfg(target_os = "windows")]
         let close_exits = close_requested && !self.settings.run_in_background_on_close;
@@ -3080,9 +3111,12 @@ impl eframe::App for ZaloGuiApp {
         if close_requested && !quit_requested && !self.quit_pending {
             #[cfg(target_os = "windows")]
             self.app_lock.lock();
+            self.trim_hidden_media();
+            self.media_hidden = tray::is_active();
             background::hide_app(ctx);
         }
         if tray::take_show_request() {
+            self.media_hidden = false;
             background::show_app(ctx);
         }
         if quit_requested && !self.quit_pending {
@@ -3121,6 +3155,10 @@ impl eframe::App for ZaloGuiApp {
             for id in children {ctx.send_viewport_cmd_to(id,egui::ViewportCommand::Close);}
             let lock_palette=self.palette();
             self.app_lock.render_gate(ctx,&lock_palette);
+            return;
+        }
+
+        if self.media_hidden || ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             return;
         }
 

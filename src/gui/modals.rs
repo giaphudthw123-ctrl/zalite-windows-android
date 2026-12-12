@@ -6625,7 +6625,7 @@ impl ZaloGuiApp {
                                                 None => {
                                                     if self.loading_stickers.insert(key.clone()) {
                                                         if let Some(tx) = WORKER_TX.get() {
-                                                            let _ = tx.send(WorkerCmd::FetchStickerImage { key, url: url.to_string() });
+                                                            let _ = tx.send(WorkerCmd::FetchStickerImage { ticket: self.loading_stickers.ticket(&key), key, url: url.to_string() });
                                                         }
                                                     }
                                                     let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
@@ -6899,6 +6899,7 @@ impl ZaloGuiApp {
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.image_viewer = None;
+            self.release_viewer_images();
             return;
         }
 
@@ -7260,6 +7261,7 @@ impl ZaloGuiApp {
 
         if should_close {
             self.image_viewer = None;
+            self.release_viewer_images();
         } else {
             self.image_viewer = Some(viewer);
         }
@@ -8404,6 +8406,7 @@ impl ZaloGuiApp {
                         {
                             if let Some(tx) = WORKER_TX.get() {
                                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                    ticket: self.loading_stickers.ticket(&ckey),
                                     key: ckey.clone(),
                                     url: prof.cover_url.clone(),
                                 });
@@ -8679,6 +8682,7 @@ impl ZaloGuiApp {
                             {
                                 if let Some(tx) = WORKER_TX.get() {
                                     let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                        ticket: self.loading_stickers.ticket(&mkey),
                                         key: mkey.clone(),
                                         url: m.thumbnail.clone(),
                                     });
@@ -8722,6 +8726,7 @@ impl ZaloGuiApp {
                                     {
                                         if let Some(tx) = WORKER_TX.get() {
                                             let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                                ticket: self.loading_stickers.ticket(&mkey),
                                                 key: mkey.clone(),
                                                 url: m.thumbnail.clone(),
                                             });
@@ -8928,6 +8933,7 @@ impl ZaloGuiApp {
                         {
                             if let Some(tx) = WORKER_TX.get() {
                                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                    ticket: self.loading_stickers.ticket(&tkey),
                                     key: tkey.clone(),
                                     url: item.thumbnail.clone(),
                                 });

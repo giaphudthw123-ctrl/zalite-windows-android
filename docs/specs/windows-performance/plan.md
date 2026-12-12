@@ -50,3 +50,22 @@ hoặc khẳng định workflow macOS của upstream áp dụng cho repo này.
 Cloud hiện tại Linux, chưa có Rust và không có Windows runtime. Có thể kiểm chứng
 logic dùng chung và microbenchmark SQLite tại đây, nhưng không dùng chúng thay
 thế số đo tài nguyên hay lifecycle Windows. Không tạo EXE giả để bàn giao.
+
+## Cache ảnh — thứ tự triển khai 12/12
+
+P0 spec trước mã; P1 ResourceLru resize/clear và test; P2 TextureCache cùng
+PendingImages/token hủy; P3 worker bounded load + terminal ticket; P4–P6 nối
+mọi caller và đóng viewer; P7 reset account/tray/minimize; P8 regression,
+compile và diff review; P9 báo cáo nguồn/bằng chứng, Windows artifact nếu
+GitHub khả dụng. Mỗi nhóm sửa 1–3 file trước khi kiểm tra.
+Không sửa auth/crypto/transport/store/updater/Android/Cargo dependencies.
+Không dùng mã GPL từ dự án tham khảo. Không thêm global registry cho ticket.
+
+Terminal event MediaImageFinished mang Result<DecodedMedia, MediaError>;
+DecodedMedia giữ owned semaphore permit đến khi UI nhận/bỏ ảnh, giới hạn cả
+hàng đợi ảnh đã decode (4 buffer), không chỉ số request đang chạy. Vé hủy không
+cần registry toàn cục. Có tối đa 128 pending và 4096 failed keys; cache texture
+có thêm trần 4096 entries. Preview đầu vào <=16 MiB, decode <=8192 mỗi chiều,
+allocation limit 64 MiB; HD preview <=2048 px, inline <=720 px, không upscale.
+Tệp gốc tải/lưu không đi qua phép resize preview.
+P9 bổ sung docs/verification/2026-12-12-windows-media-cache.md để ghi kết quả.

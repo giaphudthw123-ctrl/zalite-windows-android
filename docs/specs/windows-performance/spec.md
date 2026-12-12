@@ -39,3 +39,30 @@ hưởng kiểm chứng. Không hạ ngưỡng để biến kết quả chưa đ
 
 08/12 — Làm rõ PERF-03 cho đường đọc danh sách: startup gọi hàm này trước poll,
 nên chỉ tối ưu poll vẫn để lại thao tác khởi tạo bảng khi tính năng chưa dùng.
+
+## 12/12 — Cache ảnh có giới hạn (triển khai độc lập, không chép mã Zalux)
+
+- CACHE-01: texture ảnh tải theo nhu cầu dùng chung ngân sách RGBA 64 MiB,
+  tối đa 16 MiB/ảnh; kiểm tra kích thước trước khi tạo texture. Logo/QR/bộ emoji
+  cố định và khung hình cuộc gọi không thuộc ngân sách này, phải báo cáo riêng.
+- CACHE-02: mỗi yêu cầu mang ID duy nhất và token hủy; kết quả chỉ hoàn tất đúng
+  yêu cầu hiện hành cùng key. Đóng viewer hủy ảnh HD; đổi tài khoản/đăng xuất
+  hủy toàn bộ. Không nhận lại kết quả đã hủy vào cache.
+- CACHE-03: ẩn xuống tray thu gọn ngay còn 16 MiB, hủy yêu cầu đang tải;
+  thu nhỏ thông thường thu gọn sau 45 giây. Không ngắt nhận tin/thông báo.
+  Điều chỉnh kế hoạch 45 giây cho tray: cửa sổ hidden trên Windows có thể không
+  repaint, nên thu gọn ngay trước khi ẩn bảo đảm giải phóng trên UI thread.
+- CACHE-04: tải và giải mã có giới hạn, tối đa 4 job đồng thời/128 đang chờ;
+  lỗi kết thúc loading, không retry mỗi frame; có thao tác thử lại rõ ràng.
+- CACHE-05: tải sticker theo nhu cầu thay cho prefetch ảnh ngoài ticket; giữ
+  danh sách/tìm kiếm/gửi sticker. Không đổi protocol, schema hay dependency.
+
+Phạm vi bổ sung: src/gui/media_cache.rs (mới), media_resources.rs, gui.rs,
+GUI worker/messages/modals/workspace/stickers/reactions_dialog/theme.
+Legacy StickerImageReady/Failed chỉ dành cho video cuộc gọi; ảnh tải theo yêu
+cầu dùng terminal event riêng có ticket. MediaTicket dùng ID duy nhất và
+Arc<AtomicBool> hủy thay cho nhiều epoch: scope đóng/hủy sẽ vô hiệu hóa các
+vé thuộc scope, ID mới ngăn kết quả cũ xóa loading mới.
+
+Nghiệm thu Windows PERF/LIFE vẫn còn mở nếu chưa có máy Windows chạy GUI.
+Không dùng kết quả test Linux để tuyên bố giảm RAM ứng dụng trên Windows.

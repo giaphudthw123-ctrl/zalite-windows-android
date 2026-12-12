@@ -37,8 +37,8 @@ pub(super) fn is_sticker_message(msg: &ChatMessage) -> Option<(u64, u64)> {
 pub(super) fn render_sticker_widget(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
-    sticker_textures: &HashMap<String, TextureHandle>,
-    loading_stickers: &mut HashSet<String>,
+    sticker_textures: &media_cache::TextureCache,
+    loading_stickers: &mut media_cache::PendingImages,
 ) -> bool {
     let Some((sid, cid)) = is_sticker_message(msg) else {
         return false;
@@ -54,6 +54,7 @@ pub(super) fn render_sticker_widget(
     if !sticker_textures.contains_key(&key) && loading_stickers.insert(key.clone()) {
         if let Some(tx) = WORKER_TX.get() {
             let _ = tx.send(WorkerCmd::FetchStickerImage {
+                ticket: loading_stickers.ticket(&key),
                 key: key.clone(),
                 url,
             });
@@ -1351,8 +1352,8 @@ fn is_inline_emoji_cluster(cluster: &str) -> bool {
 /// on first use. Returns `None` until it arrives (or forever if rasterisation failed).
 fn system_emoji_texture<'a>(
     cluster: &str,
-    textures: &'a HashMap<String, TextureHandle>,
-    loading: &mut HashSet<String>,
+    textures: &'a media_cache::TextureCache,
+    loading: &mut media_cache::PendingImages,
 ) -> Option<&'a TextureHandle> {
     let key = crate::emoji_raster::texture_key(cluster);
     if let Some(tex) = textures.get(&key) {
@@ -1361,6 +1362,7 @@ fn system_emoji_texture<'a>(
     if loading.insert(key.clone()) {
         if let Some(tx) = WORKER_TX.get() {
             let _ = tx.send(WorkerCmd::RasterizeEmoji {
+                ticket: loading.ticket(&key),
                 key,
                 cluster: cluster.to_string(),
             });
@@ -1374,8 +1376,8 @@ fn system_emoji_texture<'a>(
 /// section indices to overdraw with their textures.
 fn split_emoji_sections(
     job: egui::text::LayoutJob,
-    textures: &HashMap<String, TextureHandle>,
-    loading: &mut HashSet<String>,
+    textures: &media_cache::TextureCache,
+    loading: &mut media_cache::PendingImages,
 ) -> (egui::text::LayoutJob, Vec<(u32, TextureHandle)>) {
     let mut out = job.clone();
     out.text.clear();
@@ -1458,8 +1460,8 @@ fn render_emoji_only(
     ui: &mut egui::Ui,
     clusters: &[String],
     text_col: Color32,
-    sticker_textures: &HashMap<String, TextureHandle>,
-    loading_stickers: &mut HashSet<String>,
+    sticker_textures: &media_cache::TextureCache,
+    loading_stickers: &mut media_cache::PendingImages,
     emoji_textures: &HashMap<String, TextureHandle>,
 ) {
     ui.horizontal(|ui| {
@@ -1483,7 +1485,7 @@ fn render_emoji_only(
 fn emoji_only_cell_width(
     ui: &egui::Ui,
     cluster: &str,
-    sticker_textures: &HashMap<String, TextureHandle>,
+    sticker_textures: &media_cache::TextureCache,
     emoji_textures: &HashMap<String, TextureHandle>,
 ) -> f32 {
     let has_tex = sticker_textures.contains_key(&crate::emoji_raster::texture_key(cluster))
@@ -1704,8 +1706,8 @@ fn render_markdown_inline_rich(
     base_size: f32,
     base_color: Color32,
     pal: &ThemePalette,
-    textures: &HashMap<String, TextureHandle>,
-    loading: &mut HashSet<String>,
+    textures: &media_cache::TextureCache,
+    loading: &mut media_cache::PendingImages,
     mentions: Option<&[String]>,
 ) {
     let mut job = egui::text::LayoutJob::default();
@@ -2105,8 +2107,8 @@ pub(super) fn render_chat_markdown_block(
     raw: &str,
     text_col: Color32,
     pal: &ThemePalette,
-    textures: &HashMap<String, TextureHandle>,
-    loading: &mut HashSet<String>,
+    textures: &media_cache::TextureCache,
+    loading: &mut media_cache::PendingImages,
     mentions: Option<&[String]>,
 ) {
     let enabled = ui
@@ -2200,8 +2202,8 @@ fn render_markdown_lines(
     raw: &str,
     text_col: Color32,
     pal: &ThemePalette,
-    textures: &HashMap<String, TextureHandle>,
-    loading: &mut HashSet<String>,
+    textures: &media_cache::TextureCache,
+    loading: &mut media_cache::PendingImages,
     mentions: Option<&[String]>,
 ) {
     let mut in_code_block = false;
@@ -2416,8 +2418,8 @@ pub(super) fn render_message_body(
     pal: &ThemePalette,
     outgoing: bool,
     max_text_width: f32,
-    sticker_textures: &HashMap<String, TextureHandle>,
-    loading_stickers: &mut HashSet<String>,
+    sticker_textures: &media_cache::TextureCache,
+    loading_stickers: &mut media_cache::PendingImages,
     emoji_textures: &HashMap<String, TextureHandle>,
 ) -> Option<BubbleAction> {
     let mut body_action = None;
@@ -2468,6 +2470,7 @@ pub(super) fn render_message_body(
             if !sticker_textures.contains_key(&key) && loading_stickers.insert(key.clone()) {
                 if let Some(tx) = WORKER_TX.get() {
                     let _ = tx.send(WorkerCmd::FetchStickerImage {
+                        ticket: loading_stickers.ticket(&key),
                         key: key.clone(),
                         url: thumb_url.to_string(),
                     });
@@ -2827,6 +2830,7 @@ pub(super) fn render_message_body(
                 if !sticker_textures.contains_key(key) && loading_stickers.insert(key.clone()) {
                     if let Some(tx) = WORKER_TX.get() {
                         let _ = tx.send(WorkerCmd::FetchStickerImage {
+                            ticket: loading_stickers.ticket(key),
                             key: key.clone(),
                             url: url.to_string(),
                         });
@@ -3023,6 +3027,7 @@ pub(super) fn render_message_body(
         {
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                    ticket: loading_stickers.ticket(&key),
                     key: key.clone(),
                     url: thumb_url.to_string(),
                 });
@@ -3327,8 +3332,8 @@ pub(super) fn render_chat_bubble(
     thread_name: &str,
     sender_avatar: Option<&str>,
     pal: &ThemePalette,
-    sticker_textures: &HashMap<String, TextureHandle>,
-    loading_stickers: &mut HashSet<String>,
+    sticker_textures: &media_cache::TextureCache,
+    loading_stickers: &mut media_cache::PendingImages,
     emoji_textures: &HashMap<String, TextureHandle>,
     idx: usize,
     reactor_name: &dyn Fn(&str) -> String,
@@ -4912,8 +4917,8 @@ mod quote_navigation_tests {
                                 "Thread",
                                 None,
                                 &ThemePalette::light(),
-                                &HashMap::new(),
-                                &mut HashSet::new(),
+                                &media_cache::TextureCache::default(),
+                                &mut media_cache::PendingImages::default(),
                                 &HashMap::new(),
                                 0,
                                 &|id: &str| id.to_string(),
@@ -5258,10 +5263,10 @@ mod quote_navigation_tests {
         let ctx = egui::Context::default();
         let tex = ctx.load_texture("t", egui::ColorImage::example(), Default::default());
         let family = "👨\u{200D}👩\u{200D}👧";
-        let mut textures = HashMap::new();
+        let mut textures = media_cache::TextureCache::default();
         textures.insert(crate::emoji_raster::texture_key("🐧"), tex.clone());
         textures.insert(crate::emoji_raster::texture_key(family), tex);
-        let mut loading = HashSet::new();
+        let mut loading = media_cache::PendingImages::default();
 
         let mut job = egui::text::LayoutJob::default();
         job.append(

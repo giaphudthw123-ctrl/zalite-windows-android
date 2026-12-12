@@ -1470,6 +1470,7 @@ impl ZaloGuiApp {
                                         {
                                             if let Some(tx) = WORKER_TX.get() {
                                                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                                    ticket: self.loading_stickers.ticket(&icon_key),
                                                     key: icon_key.clone(),
                                                     url: pack.icon_url.clone(),
                                                 });
@@ -1738,6 +1739,7 @@ impl ZaloGuiApp {
                         {
                             if let Some(tx) = WORKER_TX.get() {
                                 let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                    ticket: self.loading_stickers.ticket(&key),
                                     key: key.clone(),
                                     url,
                                 });
@@ -2030,6 +2032,7 @@ impl ZaloGuiApp {
                                             {
                                                 if let Some(tx) = WORKER_TX.get() {
                                                     let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                                        ticket: self.loading_stickers.ticket(&key),
                                                         key: key.clone(),
                                                         url,
                                                     });

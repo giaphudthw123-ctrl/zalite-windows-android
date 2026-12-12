@@ -235,3 +235,16 @@ async fn existing_partial_is_not_deleted() {
     assert_eq!(std::fs::read(partial).unwrap(), b"other-job");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn lru_shrink_preserves_recent_entries_and_clear_resets_accounting() {
+    let mut lru = ResourceLru::new(20);
+    lru.insert("a".into(), 8);
+    lru.insert("b".into(), 8);
+    lru.touch("a");
+    assert_eq!(lru.set_budget(8), vec!["b"]);
+    assert_eq!(lru.used(), 8);
+    lru.clear();
+    assert_eq!(lru.used(), 0);
+    assert!(lru.set_budget(0).is_empty());
+}
