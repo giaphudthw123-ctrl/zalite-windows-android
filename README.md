@@ -12,6 +12,8 @@ trong Rust/egui, chưa tích hợp mã GPL của Zalux.
 
 **Windows 10/11 x64 — bản thử nghiệm:**
 
+Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
+
 **[Tải ứng dụng Zalite cho Windows (.exe)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.exe)**
 
 [Tải gói ZIP đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip) · [Trang Releases](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.2-windows-preview.1)

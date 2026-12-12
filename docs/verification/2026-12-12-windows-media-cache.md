@@ -84,3 +84,22 @@ Bản thử chưa ký số; không có đo RAM/CPU Windows cùng workload hoặc
 Ngân sách 64 MiB áp dụng cho cache texture dùng chung của avatar/ảnh/sticker;
 preview tệp đang soạn, QR, logo, emoji atlas cố định và khung hình gọi nằm ngoài
 ngân sách này. Không suy ra tổng RAM ứng dụng từ dung lượng cache.
+
+## GitHub Release — 13/12/2026
+
+Theo yêu cầu bổ sung của chủ dự án, đã công bố prerelease
+[v0.3.2-windows-preview.1](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.2-windows-preview.1)
+tại commit build d16a330, không đổi byte EXE/ZIP và không đánh dấu stable/latest.
+Có EXE chạy trực tiếp, ZIP đầy đủ, giấy phép, BUILD_INFO và SHA256SUMS.
+
+Upload trực tiếp từ Cloud trả401; workflow thủ công
+[49014095220](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/49014095220)
+đã tải artifact cũ, kiểm tra digest/commit/EXE và upload thành công bằng token
+GitHub-native. API xác nhận release draft=false, prerelease=true, tag trỏ đúng
+d16a330; cả6 asset uploaded, EXE45554688bytes và ZIP19866768bytes có digest khớp
+bản đã kiểm tra. Không chạy lại build hoặc thay trạng thái native/performance.
+
+Repo được API xác nhận PRIVATE. Link asset không đăng nhập trả404 theo quyền
+truy cập; cần đăng nhập GitHub bằng tài khoản được phép. Không đổi visibility.
+EXE tải trong chat được lưu tại /workspace/Zalite-Windows-x64.exe, cùng hash đã
+kiểm tra. README và Release notes ghi Zalux là dự án tham khảo; chưa lấy mã GPL.

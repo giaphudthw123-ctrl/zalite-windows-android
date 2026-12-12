@@ -1242,3 +1242,10 @@ Entry template:
 - Changes: authorized preview Release targets tested d16a330, with direct EXE/ZIP, licenses, BUILD_INFO and checksums. README/CAI_DAT now give direct download instructions; attribution accurately identifies Zalux as design/API reference, without claiming GPL integration.
 - Upload finding: repository API confirms admin/push and draft creation succeeds, but uploads.github.com returns401. Added manual-only GitHub-native upload workflow with actions:read/contents:write; it verifies immutable artifact/source/EXE hashes and pending acceptance before uploading to the draft. No rebuild, auto-publication or clobber.
 - Status: preparing upload and public link verification. Stable/latest status and actual GUI/performance acceptance remain unchanged.
+
+
+## 2026-12-13 — Publish Windows prerelease with direct EXE and Zalux credit (agent: Codex)
+- Request: provide a Releases download instead of Actions and add Zalux to the description.
+- Delivery: v0.3.2-windows-preview.1 published as prerelease, not latest/stable, targeting tested d16a330. Six assets uploaded; API digests/sizes for EXE and ZIP match verified originals. Tag target and draft=false confirmed. GitHub-native upload workflow49014095220 succeeded after Cloud upload endpoint401; workflow actionlint passed.
+- Documentation: README/CAI_DAT use direct EXE/ZIP links and explain private-repo login. README and Release notes accurately credit Zalux as resource/API design reference, without claiming copied GPL code. Main was fast-forwarded normally to include verified implementation/docs/manual release workflow; no forced push or new build.
+- Limits: repo remains PRIVATE; anonymous asset URL returns404, so chat EXE download is also provided at /workspace/Zalite-Windows-x64.exe (hash verified). Editing GitHub About metadata returned403; that field remains unchanged. Native OpenGL probe and measured performance gates remain open.

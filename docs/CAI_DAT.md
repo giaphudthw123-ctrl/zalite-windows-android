@@ -5,6 +5,8 @@ không dùng cho Windows.
 
 ## Tải ứng dụng từ GitHub Releases
 
+Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
+
 **[Bấm để tải Zalite cho Windows (.exe)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.exe)**
 
 1. Bấm link trên, chờ trình duyệt tải file xong.
