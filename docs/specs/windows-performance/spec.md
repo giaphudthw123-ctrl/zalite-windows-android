@@ -89,3 +89,10 @@ Workflow chỉ dùng Actions read + Contents write, kiểm tra digest/commit/EXE
 release còn draft trước khi upload. Đưa workflow và mô tả lên main bằng fast-
 forward nếu main chưa đổi, không force-push. Chủ dự án đã yêu cầu publish
 Release và cập nhật mô tả; native/performance gates vẫn giữ pending.
+
+13/12 — Theo yêu cầu chủ dự án, tên file ứng dụng người dùng tải/chạy phải là
+zalite.exe, gồm gói ZIP đầy đủ và asset EXE trực tiếp. Repackage đúng binary
+đã kiểm tra (không rebuild), cập nhật README/checksum/BUILD_INFO trong ZIP và
+Release. Bổ sung scripts/repackage-windows-preview.py và sửa hai workflow
+packaging/release; giữ target Cargo/đường build nội bộ ctdozlite để tránh đổi
+crate/API. Hướng dẫn người dùng ưu tiên tải ZIP, giải nén, mở zalite.exe.

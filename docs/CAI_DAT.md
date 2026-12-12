@@ -7,17 +7,16 @@ không dùng cho Windows.
 
 Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
 
-**[Bấm để tải Zalite cho Windows (.exe)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.exe)**
+**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip)**
 
-1. Bấm link trên, chờ trình duyệt tải file xong.
-2. Mở file `Zalite-Windows-x64.exe` để chạy. Chưa có bước cài đặt Setup/MSI.
-3. Máy cần Windows 10/11 x64 và driver hỗ trợ OpenGL 2.0+.
+1. Bấm link trên và chờ tải xong file `Zalite-Windows-x64.zip`.
+2. Nhấp phải file ZIP → **Extract All / Giải nén tất cả**.
+3. Mở **zalite.exe** trong thư mục vừa giải nén. Chưa có bước cài đặt Setup/MSI.
 
-Nếu muốn gói đủ giấy phép, hướng dẫn và thông tin build, tải
-[ZIP](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip),
-nhấp phải → **Extract All / Giải nén tất cả**, rồi mở `ctdozlite.exe` trong thư mục đã giải nén.
+Máy cần Windows 10/11 x64 và driver hỗ trợ OpenGL 2.0+.
+Gói ZIP kèm giấy phép, hướng dẫn, `BUILD_INFO.json` và `SHA256SUMS.txt`.
 [Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.2-windows-preview.1)
-có thêm `BUILD_INFO.json`, `SHA256SUMS.txt` và giấy phép.
+cũng có file chạy trực tiếp tên `zalite.exe`.
 
 Bản thử nghiệm chưa ký số. Windows library tests, build và `--version` đạt;
 probe cửa sổ trên runner chưa đạt vì thiếu OpenGL. Chưa nghiệm thu hiệu năng
@@ -42,7 +41,8 @@ $env:CARGO_BUILD_JOBS = '2'
 cargo +1.100.1 test --locked --lib
 # Chỉ tiếp tục khi test đạt.
 cargo +1.100.1 build --locked --release --bin ctdozlite
-.\target\release\ctdozlite.exe --gui
+Copy-Item .\target\release\ctdozlite.exe .\target\release\zalite.exe
+.\target\release\zalite.exe --gui
 ```
 
 Mã dùng cả thư viện Rust và C/C++; việc có Rust riêng chưa đủ để build trên Windows.

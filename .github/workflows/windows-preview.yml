@@ -67,12 +67,13 @@ jobs:
           LIFECYCLE_OUTCOME: ${{ steps.lifecycle.outcome }}
         run: |
           New-Item -ItemType Directory -Force dist/preview | Out-Null
-          Copy-Item target/release/ctdozlite.exe dist/preview/ctdozlite.exe
+          Copy-Item target/release/ctdozlite.exe dist/preview/zalite.exe
           Copy-Item LICENSE-MIT, LICENSE-APACHE dist/preview/
-          $hash = (Get-FileHash dist/preview/ctdozlite.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  ctdozlite.exe" | Set-Content dist/preview/SHA256SUMS.txt -Encoding utf8NoBOM
+          $hash = (Get-FileHash dist/preview/zalite.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  zalite.exe" | Set-Content dist/preview/SHA256SUMS.txt -Encoding utf8NoBOM
           @{
             product = 'Zalite Windows preview'
+            executable_name = 'zalite.exe'
             target = 'x86_64-pc-windows-msvc'
             source_commit = $env:SOURCE_COMMIT
             run_url = $env:BUILD_RUN_URL
@@ -87,11 +88,11 @@ jobs:
           @'
           Zalite - ban thu nghiem Windows 10/11 x64
 
-          Giai nen toan bo ZIP vao mot thu muc, mo ctdozlite.exe.
+          Giai nen toan bo ZIP vao mot thu muc, mo zalite.exe.
           Day la ban chua ky so, chua nghiem thu hieu nang va tai khoan Zalo that.
           Xem BUILD_INFO.json de biet commit va ket qua probe dong/mo.
           Kiem tra SHA-256 bang PowerShell:
-            Get-FileHash .\ctdozlite.exe -Algorithm SHA256
+            Get-FileHash .\zalite.exe -Algorithm SHA256
           Doi chieu voi SHA256SUMS.txt. Khong chia se session.json/cookie.
           X mac dinh chay nen; tuy chon tat nam trong Cai dat chung.
           Tai lieu: https://github.com/giaphudthw123-ctrl/zalite-windows-android

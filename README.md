@@ -14,24 +14,23 @@ trong Rust/egui, chưa tích hợp mã GPL của Zalux.
 
 Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
 
-**[Tải ứng dụng Zalite cho Windows (.exe)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.exe)**
+**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip)**
 
-[Tải gói ZIP đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip) · [Trang Releases](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.2-windows-preview.1)
-
-Tải file `.exe` rồi mở để chạy; đây là ứng dụng chạy trực tiếp, chưa phải bộ cài Setup/MSI.
+Tải ZIP → nhấp phải **Extract All / Giải nén tất cả** → mở **zalite.exe**.
+Đây là ứng dụng chạy trực tiếp, chưa phải bộ cài Setup/MSI.
 
 Build này đạt 412 test Windows (2 bỏ qua) và kiểm tra khởi động `--version`.
 Phép thử cửa sổ trên runner bị chặn bởi OpenGL; chưa nghiệm thu đóng/mở và
 hiệu năng. Máy chạy GUI cần driver hỗ trợ **OpenGL 2.0+**.
 [Bằng chứng và hash](docs/verification/2026-12-12-windows-media-cache.md).
 
-1. Bấm **Tải ứng dụng Zalite cho Windows (.exe)** ở trên, chờ tải xong.
-2. Mở `Zalite-Windows-x64.exe` để chạy. Nếu chọn ZIP, giải nén toàn bộ rồi mở `ctdozlite.exe`.
+1. Bấm **Tải Zalite-Windows-x64.zip** ở trên, chờ tải xong.
+2. Nhấp phải file ZIP → **Extract All / Giải nén tất cả**, rồi mở `zalite.exe` trong thư mục vừa giải nén.
 3. Release có `SHA256SUMS.txt` và `BUILD_INFO.json` để đối chiếu tệp và commit nguồn.
-   Có thể kiểm tra EXE tải trực tiếp bằng PowerShell:
+   Có thể kiểm tra EXE sau khi giải nén bằng PowerShell:
 
 ```powershell
-Get-FileHash .\Zalite-Windows-x64.exe -Algorithm SHA256
+Get-FileHash .\zalite.exe -Algorithm SHA256
 ```
 
 Bản thử nghiệm chưa ký số, không tự cài đặt hoặc tự chạy trên máy bạn. Nó là bản
@@ -66,7 +65,7 @@ Windows mặc định lưu dữ liệu ở `%APPDATA%\ctdozlite-next`.
 Dùng hồ sơ riêng khi thử nghiệm:
 
 ```powershell
-.\ctdozlite.exe --gui --data-dir "D:\Zalite-Test"
+.\zalite.exe --gui --data-dir "D:\Zalite-Test"
 ```
 
 Không chia sẻ `session.json`, cookie hoặc cơ sở dữ liệu tin nhắn.

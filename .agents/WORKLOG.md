@@ -1249,3 +1249,10 @@ Entry template:
 - Delivery: v0.3.2-windows-preview.1 published as prerelease, not latest/stable, targeting tested d16a330. Six assets uploaded; API digests/sizes for EXE and ZIP match verified originals. Tag target and draft=false confirmed. GitHub-native upload workflow49014095220 succeeded after Cloud upload endpoint401; workflow actionlint passed.
 - Documentation: README/CAI_DAT use direct EXE/ZIP links and explain private-repo login. README and Release notes accurately credit Zalux as resource/API design reference, without claiming copied GPL code. Main was fast-forwarded normally to include verified implementation/docs/manual release workflow; no forced push or new build.
 - Limits: repo remains PRIVATE; anonymous asset URL returns404, so chat EXE download is also provided at /workspace/Zalite-Windows-x64.exe (hash verified). Editing GitHub About metadata returned403; that field remains unchanged. Native OpenGL probe and measured performance gates remain open.
+
+
+## 2026-12-13 — Rename delivered executable to zalite.exe (agent: Codex)
+- Request: clarify which download to select and rename ctdozlite.exe inside the complete ZIP to zalite.exe.
+- Changes: spec updated first. Added checked repackage script preserving the tested EXE hash; ZIP README/checksum/BUILD_INFO now use zalite.exe. Release rename workflow replaces only requested packaging and removes old standalone name after successful upload; future Windows packaging also emits zalite.exe. Cargo target/probes keep the internal build name. README/CAI_DAT recommend one ZIP download, extract, then open zalite.exe.
+- Verification: local repack contains zalite.exe with original a98e4ce9 EXE hash and no ctdozlite.exe entry; new ZIP digest261146b615b58aa43ef2ecb6a57a1bcb6fd9e43daf05d5fb6f88201bdb62f052. Both workflows pass actionlint; diff whitespace passes. No code/binary rebuild or new runtime claim.
+- Status: preparing the updated Release assets; Task Manager screenshot is Zalo at about12.6% RAM, not a completed Zalite measurement.
