@@ -34,6 +34,7 @@ mod macos_drag;
 mod messages;
 mod modals;
 mod media_cache;
+mod incoming;
 mod productivity;
 mod reactions_dialog;
 mod stickers;
@@ -597,6 +598,8 @@ struct AppSettings {
     friend_src_card: bool,
     // 3. Giao diện
     theme_mode: String, // "light" | "dark" | "system"
+    #[serde(default)]
+    appearance_version: u8,
     use_avatar_as_wallpaper: bool,
     // 4. Thông báo
     enable_notifications: bool,
@@ -668,7 +671,8 @@ impl Default for AppSettings {
             friend_src_qr: true,
             friend_src_group: true,
             friend_src_card: true,
-            theme_mode: "light".into(),
+            theme_mode: "dark".into(),
+            appearance_version: 1,
             use_avatar_as_wallpaper: false,
             enable_notifications: true,
             play_notification_sound: true,
@@ -701,6 +705,14 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    fn migrate_appearance(&mut self) -> bool {
+        if self.appearance_version >= 1 {
+            return false;
+        }
+        self.theme_mode = "dark".into();
+        self.appearance_version = 1;
+        true
+    }
     fn load() -> Self {
         Self::load_from(std::path::Path::new("app_settings.json"))
     }
@@ -780,6 +792,7 @@ pub struct ZaloGuiApp {
     video_tools_busy: bool,
     // Theme state
     dark_mode: bool,
+    cached_palette: ThemePalette,
     theme_dirty: bool,
 
     // Session state
@@ -996,6 +1009,8 @@ pub struct ZaloGuiApp {
 
     // Background channels
     event_rx: Receiver<GuiEvent>,
+    pending_gui_event: Option<GuiEvent>,
+    appearance_save_pending: bool,
     #[allow(dead_code)]
     event_tx: Sender<GuiEvent>,
     /// (thread id, number of newest bubbles rendered) — see `CHAT_RENDER_STEP`.
@@ -1085,14 +1100,26 @@ impl ZaloGuiApp {
 
     pub fn new(
         cc: &eframe::CreationContext<'_>,
+        session: Session,
+        dev_mode: bool,
+        initial_threads: Vec<Thread>,
+    ) -> Self {
+        Self::new_with_worker(cc, session, dev_mode, initial_threads, true)
+    }
+
+    fn new_with_worker(
+        cc: &eframe::CreationContext<'_>,
         mut session: Session,
         dev_mode: bool,
         initial_threads: Vec<Thread>,
+        start_worker: bool,
     ) -> Self {
         #[cfg(target_os = "windows")]
         tray::register_restore_context(cc);
         setup_custom_fonts(&cc.egui_ctx);
         let mut loaded_settings = AppSettings::load();
+        let appearance_save_pending = loaded_settings.migrate_appearance();
+        cc.egui_ctx.set_zoom_factor(0.9);
         if session.proxy_url.is_none() && !loaded_settings.proxy_url.trim().is_empty() {
             let _ = session.set_proxy(Some(&loaded_settings.proxy_url));
         } else if let Some(ref p) = session.proxy_url {
@@ -1110,7 +1137,8 @@ impl ZaloGuiApp {
         );
         let dark_mode = loaded_settings.theme_mode != "light";
         let (drop_thumb_tx, drop_thumb_rx) = std::sync::mpsc::channel();
-        ThemePalette::load_with_custom_override(dark_mode).apply_to_ctx(&cc.egui_ctx);
+        let cached_palette = ThemePalette::load_with_custom_override(dark_mode);
+        cached_palette.apply_to_ctx(&cc.egui_ctx);
 
         let (tx, rx) = channel();
 
@@ -1179,6 +1207,7 @@ impl ZaloGuiApp {
             video_tools_progress: 0.0,
             video_tools_busy: false,
             dark_mode,
+            cached_palette,
             theme_dirty: false,
             is_logged_in,
             user_name,
@@ -1345,7 +1374,7 @@ impl ZaloGuiApp {
             dev_tab: DevTab::Logs,
             selected_log: None,
             scanner_findings: Vec::new(),
-            conversation_sidebar_width: 344.0,
+            conversation_sidebar_width: 280.0,
             contacts_view_open: false,
             contacts_sub_tab: ContactsSubTab::Friends,
             contacts_search_query: String::new(),
@@ -1359,6 +1388,8 @@ impl ZaloGuiApp {
             last_typing_sent_at: None,
             last_synced_icon_unread: None,
             event_rx: rx,
+            pending_gui_event: None,
+            appearance_save_pending,
             event_tx: tx.clone(),
             chat_render_window: (String::new(), CHAT_RENDER_STEP),
             quote_jump: None,
@@ -1379,17 +1410,19 @@ impl ZaloGuiApp {
         }
 
         app.publish_known_threads();
-        spawn_session_worker(
-            session,
-            GuiTx {
-                tx,
-                ctx: cc.egui_ctx.clone(),
-            },
-            cc.egui_ctx.clone(),
-        );
+        if start_worker {
+            spawn_session_worker(
+                session,
+                GuiTx {
+                    tx,
+                    ctx: cc.egui_ctx.clone(),
+                },
+                cc.egui_ctx.clone(),
+            );
+        }
         ensure_cjk_font(&cc.egui_ctx, thread_texts(&app.threads));
 
-        if let Some(wtx) = WORKER_TX.get() {
+        if let Some(wtx) = WORKER_TX.get().filter(|_| start_worker) {
             if is_logged_in {
                 let _ = wtx.send(WorkerCmd::RefreshThreads);
             } else {
@@ -1406,7 +1439,7 @@ impl ZaloGuiApp {
     }
 
     fn palette(&self) -> ThemePalette {
-        ThemePalette::load_with_custom_override(self.dark_mode)
+        self.cached_palette
     }
 
     pub(super) fn reload_custom_sticker_packs(&mut self) -> usize {
@@ -1460,7 +1493,9 @@ impl ZaloGuiApp {
 
     fn check_events(&mut self, ctx: &egui::Context) {
         let mut image_uploads = 0;
-        while let Ok(event) = self.event_rx.try_recv() {
+        let event_frame_start = std::time::Instant::now();
+        let mut deferred = self.pending_gui_event.take();
+        while let Some(event) = deferred.take().or_else(|| self.event_rx.try_recv().ok()) {
             match event {
                 GuiEvent::AppQuitPrepared(saved) => {
                     self.quit_pending = false;
@@ -1624,7 +1659,7 @@ impl ZaloGuiApp {
                 GuiEvent::DownloadDirectoryPicked(None) => {}
                 event @ (GuiEvent::ThreadsUpdated(_) | GuiEvent::MessageQueuesRefreshed { .. }) => {
                     let updates = match event {
-                        GuiEvent::ThreadsUpdated(threads) => threads,
+                        GuiEvent::ThreadsUpdated(threads) => incoming::coalesce(threads, &self.event_rx, &mut deferred),
                         GuiEvent::MessageQueuesRefreshed {
                             account_uin,
                             threads,
@@ -1638,7 +1673,7 @@ impl ZaloGuiApp {
                     };
                     ensure_cjk_font(ctx, thread_texts(&updates));
                     if self.is_logged_in && !updates.is_empty() {
-                        let prev_selected = self.threads.get(self.selected_thread_index).cloned();
+                        let prev_selected = self.threads.get(self.selected_thread_index).map(incoming::selection_identity);
                         let live_ids: HashSet<String> = self
                             .threads
                             .iter()
@@ -3067,7 +3102,12 @@ impl ZaloGuiApp {
                     }
                 },
             }
+            if incoming::frame_budget_exhausted(event_frame_start) {
+                ctx.request_repaint();
+                break;
+            }
         }
+        self.pending_gui_event = deferred;
     }
 }
 
@@ -3101,6 +3141,9 @@ impl eframe::App for ZaloGuiApp {
                     self.show_toast("Windows không bật được hạn chế chụp cửa sổ này");
                 }
             }
+        }
+        if self.appearance_save_pending && self.settings.save() {
+            self.appearance_save_pending = false;
         }
         self.update_media_cache(ctx);
         let close_requested = ctx.input(|i| i.viewport().close_requested());
@@ -3146,12 +3189,15 @@ impl eframe::App for ZaloGuiApp {
             self.settings_tab = SettingsTab::Privacy;
         }
         if self.theme_dirty {
-            self.palette().apply_to_ctx(ctx);
+            self.cached_palette = ThemePalette::load_with_custom_override(self.dark_mode);
+            self.cached_palette.apply_to_ctx(ctx);
             self.theme_dirty = false;
         }
 
-        // Keep draining worker events (messages, calls, notifications) while hidden.
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        // GuiTx wakes on every event; do not repaint idle message history on a polling timer.
+        if self.appearance_save_pending {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         #[cfg(target_os = "windows")]
         self.app_lock.tick(ctx);
         self.check_events(ctx);
@@ -4148,9 +4194,20 @@ mod tests {
     }
 
     #[test]
-    fn theme_defaults_to_light_and_preserves_saved_choice() {
+    fn legacy_appearance_migrates_once_then_preserves_explicit_light() {
+        let mut settings: super::AppSettings = serde_json::from_str(r#"{"theme_mode":"light"}"#).unwrap();
+        assert!(settings.migrate_appearance());
+        assert_eq!(settings.theme_mode,"dark");
+        settings.theme_mode = "light".into();
+        let mut reopened: super::AppSettings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!reopened.migrate_appearance());
+        assert_eq!(reopened.theme_mode,"light");
+    }
+
+    #[test]
+    fn theme_defaults_to_catppuccin_dark_and_preserves_saved_choice() {
         let settings: super::AppSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(settings.theme_mode, "light");
+        assert_eq!(settings.theme_mode, "dark");
         for mode in ["light", "dark"] {
             let settings: super::AppSettings =
                 serde_json::from_value(serde_json::json!({"theme_mode": mode})).unwrap();
@@ -4313,5 +4370,114 @@ mod tests {
         assert_eq!(video_position_seconds(4.0, 3.5, Some(16.0)), 7.5);
         assert_eq!(video_position_seconds(14.0, 4.0, Some(16.0)), 16.0);
         assert_eq!(video_position_seconds(4.0, 0.0, None), 4.0);
+    }
+}
+
+
+/// Construct a synthetic workspace with no session worker or outbound requests.
+///
+/// # Errors
+/// Returns an error if the local HTTP client cannot be initialized.
+#[cfg(feature = "ui-preview")]
+pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Result<ZaloGuiApp> {
+    let mut app = ZaloGuiApp::new_with_worker(
+        cc,
+        Session::new(false, false, false)?,
+        false,
+        Vec::new(),
+        false,
+    );
+    app.settings.enable_notifications = false;
+    app.is_logged_in = true;
+    app.user_name = "Minh".into();
+    app.user_uin = "preview-user".into();
+    app.status_msg = "Dữ liệu giả · Không kết nối mạng".into();
+    app.friend_status_map.insert(
+        "preview-thread".into(),
+        crate::chat::FriendshipStatus::Friend,
+    );
+    app.dark_mode = true;
+    app.cached_palette = ThemePalette::dark();
+    app.threads = vec![Thread {
+        id: "preview-thread".into(),
+        name: "Thiết kế sản phẩm".into(),
+        avatar: None,
+        is_group: true,
+        presentation: crate::chat::SidebarPresentation { member_count: Some(8), ..Default::default() },
+        unread: Default::default(),
+        preview: "Mình xem lại giao diện nhé.".into(),
+        time: "09:42".into(),
+        messages: [
+            (
+                false,
+                "Linh",
+                "Mình vừa cập nhật bản thiết kế. Bạn xem giúp phần hội thoại nhé.",
+            ),
+            (
+                true,
+                "Minh",
+                "Mình xem rồi. Ô nhập gọn hơn sẽ dễ theo dõi tin nhắn.",
+            ),
+            (
+                false,
+                "Linh",
+                "Màu tím nhạt và nền tối này đọc khá dễ chịu.",
+            ),
+            (
+                true,
+                "Minh",
+                "Mình kiểm tra thêm lúc có nhiều tin nhắn đến cùng lúc.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (out, name, text))| ChatMessage {
+            id: format!("preview-{n}"),
+            sender: name.into(),
+            text: text.into(),
+            is_outgoing: out,
+            ts: 1760000000000 + n as i64 * 60000,
+            ..Default::default()
+        })
+        .collect(),
+    }];
+    ThemePalette::dark().apply_to_ctx(&cc.egui_ctx);
+    Ok(app)
+}
+
+#[cfg(feature = "ui-preview")]
+impl ZaloGuiApp {
+    /// Enqueue synthetic realtime events through the actual UI receiver, without networking.
+    pub fn preview_burst(&self, ctx: &egui::Context, count: usize) {
+        for n in 0..count.min(10000) {
+            let thread = Thread {
+                id: "preview-thread".into(),
+                name: "Thiết kế sản phẩm".into(),
+                is_group: true,
+                messages: vec![ChatMessage {
+                    id: format!("burst-{n}"),
+                    sender: "Linh".into(),
+                    text: format!("Tin đến thử nghiệm số {n}"),
+                    ts: 1760000300000 + n as i64 * 1000,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            if self
+                .event_tx
+                .send(GuiEvent::ThreadsUpdated(vec![thread]))
+                .is_err()
+            {
+                break;
+            }
+        }
+        ctx.request_repaint();
+    }
+    /// Fixture-only retained message count and measured composer stack height.
+    pub fn preview_metrics(&self) -> (usize, f32) {
+        (
+            self.threads.iter().map(|t| t.messages.len()).sum(),
+            self.chat_bottom_stack_h,
+        )
     }
 }

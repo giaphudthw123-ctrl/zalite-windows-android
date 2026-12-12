@@ -2108,7 +2108,7 @@ impl ZaloGuiApp {
                                                     ui.horizontal(|ui| {
                                                         ui.vertical(|ui| {
                                                             ui.label(RichText::new("Ẩn trạng thái \"Đang soạn tin\" (Block Typing)").color(pal.text_primary).size(13.2).strong());
-                                                            ui.label(RichText::new("Chặn gửi gói tin /api/message/typing & /api/group/typing khi bạn gõ phím (bạn vẫn thấy khi người khác đang gõ).").color(pal.text_secondary).size(11.5));
+                                                            ui.label(RichText::new("Không cho người khác thấy bạn đang soạn tin nhắn. Bạn vẫn thấy khi họ đang soạn.").color(pal.text_secondary).size(11.5));
                                                         });
                                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                             if render_toggle_switch(ui, &mut self.settings.block_typing, pal).changed() {
@@ -2122,7 +2122,7 @@ impl ZaloGuiApp {
                                                     ui.horizontal(|ui| {
                                                         ui.vertical(|ui| {
                                                             ui.label(RichText::new("Ẩn trạng thái \"Đã nhận\" (Block Delivered)").color(pal.text_primary).size(13.2).strong());
-                                                            ui.label(RichText::new("Chặn gửi xác nhận /api/message/deliveredv2 & /api/group/deliveredv2 về máy chủ.").color(pal.text_secondary).size(11.5));
+                                                            ui.label(RichText::new("Ẩn xác nhận đã nhận tin nhắn với người gửi.").color(pal.text_secondary).size(11.5));
                                                         });
                                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                             if render_toggle_switch(ui, &mut self.settings.block_delivered, pal).changed() {
@@ -2136,7 +2136,7 @@ impl ZaloGuiApp {
                                                     ui.horizontal(|ui| {
                                                         ui.vertical(|ui| {
                                                             ui.label(RichText::new("Ẩn trạng thái \"Đã xem\" (Block Seen)").color(pal.text_primary).size(13.2).strong());
-                                                            ui.label(RichText::new("Đọc tin nhắn thoải mái mà không gửi xác nhận /api/message/seenv2 & /api/group/seenv2.").color(pal.text_secondary).size(11.5));
+                                                            ui.label(RichText::new("Không cho người gửi biết bạn đã đọc tin nhắn.").color(pal.text_secondary).size(11.5));
                                                         });
                                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                             if render_toggle_switch(ui, &mut self.settings.block_seen, pal).changed() {

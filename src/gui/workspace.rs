@@ -36,7 +36,7 @@ impl ZaloGuiApp {
         let screen_w = screen_rect.width();
         let is_compact_w = screen_w < 880.0;
         let is_narrow_w = screen_w < 620.0;
-        let left_rail_w = if is_narrow_w { 52.0 } else { 64.0 };
+        let left_rail_w = if is_narrow_w { 48.0 } else { 56.0 };
 
         // -------------------------------------------------------------------
         // 1. LEFT NAVIGATION RAIL (Replaces top bar & bottom bar)
@@ -53,7 +53,7 @@ impl ZaloGuiApp {
                 ui.vertical_centered(|ui| {
                     // User Avatar Button with Cutout Online Status Dot
                     let (av_rect, av_resp) =
-                        ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
                     let user_disp = if self.user_name.is_empty() {
                         "Người dùng Zalo"
                     } else {
@@ -62,7 +62,7 @@ impl ZaloGuiApp {
                     paint_user_avatar(
                         ui.painter(),
                         av_rect.center(),
-                        24.0,
+                        20.0,
                         user_disp,
                         false,
                         self.user_avatar.as_deref(),
@@ -72,7 +72,7 @@ impl ZaloGuiApp {
                     if av_resp.hovered() || self.profile_menu_open {
                         ui.painter().circle_stroke(
                             av_rect.center(),
-                            25.0,
+                            21.0,
                             Stroke::new(2.0_f32, pal.nav_icon),
                         );
                     }
@@ -106,7 +106,7 @@ impl ZaloGuiApp {
                     let is_msg_nav =
                         !self.contacts_view_open && self.thread_filter == ThreadFilter::All;
                     let (nav1_rect, nav1_resp) =
-                        ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
                     if is_msg_nav {
                         ui.painter().rect_filled(
                             nav1_rect,
@@ -180,7 +180,7 @@ impl ZaloGuiApp {
                     let group_cnt = self.threads.iter().filter(|t| t.is_group).count();
                     let is_contacts_nav = self.contacts_view_open;
                     let (nav2_rect, nav2_resp) =
-                        ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
                     if is_contacts_nav {
                         ui.painter().rect_filled(
                             nav2_rect,
@@ -219,7 +219,7 @@ impl ZaloGuiApp {
                             .map(|t| t.name.contains("Cloud của tôi"))
                             .unwrap_or(false);
                     let (nav3_rect, nav3_resp) =
-                        ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
                     if is_cloud_selected {
                         ui.painter().rect_filled(
                             nav3_rect,
@@ -298,7 +298,7 @@ impl ZaloGuiApp {
 
                     // Bottom Action 1: Background Sync Indicator Icon
                     let (sync_rect, sync_resp) =
-                        ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
                     if sync_resp.hovered() {
                         ui.painter()
                             .rect_filled(sync_rect, Rounding::same(6.0), pal.nav_hover_bg);
@@ -341,7 +341,7 @@ impl ZaloGuiApp {
                         .map(|u| u.has_update)
                         .unwrap_or(false);
                     let (set_rect, set_resp) =
-                        ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
                     if self.settings_modal_open {
                         ui.painter().rect_filled(
                             set_rect,
@@ -931,7 +931,7 @@ impl ZaloGuiApp {
                                 .map(|l| l.id)
                                 .collect();
                             // Zalo PC: 70px row card inside a 4px/8px margin (78px slot).
-                            let row_height = if is_narrow_w { 56.0 } else { 78.0 };
+                            let row_height = if is_narrow_w { 56.0 } else { 64.0 };
                             let (alloc_rect, row_resp) = ui.allocate_exact_size(
                                 Vec2::new(row_target_w, row_height),
                                 Sense::click(),
@@ -3626,6 +3626,7 @@ impl ZaloGuiApp {
                     // "Tải thêm tin nhắn cũ" widens the window before asking the server.
                     if self.chat_render_window.0 != thread_id {
                         self.chat_render_window = (thread_id.clone(), CHAT_RENDER_STEP);
+                        self.chat_bottom_stack_h = 0.0;
                     }
                     let jump_index = self.quote_jump.as_ref().and_then(|jump| {
                         self.threads
@@ -3698,9 +3699,9 @@ impl ZaloGuiApp {
                     // A fixed estimate under-counted the reply banner and pushed the composer
                     // off-screen. The estimate is only used until the first measurement.
                     let bottom_stack_h = if self.chat_bottom_stack_h > 0.0 && !posting_restricted {
-                        self.chat_bottom_stack_h
+                        self.chat_bottom_stack_h.min((ui.max_rect().height() * 0.55).max(104.0 + composer_extra_h + picker_reserve + 48.0))
                     } else {
-                        68.0 + composer_extra_h + picker_reserve
+                        104.0 + composer_extra_h + picker_reserve
                     };
                     let msg_area_height = (ui.available_height() - bottom_stack_h).max(100.0);
                     // Multi-select state for the bubbles (see `messages::multi_select_overlay`).
@@ -4579,7 +4580,7 @@ impl ZaloGuiApp {
                     // Keep tools above the draft so the typing area spans the chat width.
                     let composer_frame = egui::Frame::none()
                         .fill(pal.bg_sidebar)
-                        .inner_margin(Margin::symmetric(12.0, 10.0))
+                        .inner_margin(Margin::symmetric(10.0, 8.0))
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .show(ui, |ui| {
                             let is_ime_busy = self.ime_active || self.ime_just_committed;
@@ -4842,7 +4843,7 @@ impl ZaloGuiApp {
 
                                             // 1) Compact Sticker Icon Button
                                             let (stk_rect, stk_resp) = ui.allocate_exact_size(
-                                                Vec2::new(34.0, 34.0),
+                                                Vec2::new(28.0, 28.0),
                                                 Sense::click(),
                                             );
                                             if self.sticker_picker_open || stk_resp.hovered() {
@@ -4873,7 +4874,7 @@ impl ZaloGuiApp {
 
                                             // 2) Compact Photo Upload Icon Button
                                             let (img_rect, img_resp) = ui.allocate_exact_size(
-                                                Vec2::new(34.0, 34.0),
+                                                Vec2::new(28.0, 28.0),
                                                 Sense::click(),
                                             );
                                             if img_resp.hovered() {
@@ -4975,7 +4976,7 @@ impl ZaloGuiApp {
 
                                             // 3) Compact File Upload Icon Button
                                             let (att_rect, att_resp) = ui.allocate_exact_size(
-                                                Vec2::new(34.0, 34.0),
+                                                Vec2::new(28.0, 28.0),
                                                 Sense::click(),
                                             );
                                             if att_resp.hovered() {
@@ -5017,7 +5018,7 @@ impl ZaloGuiApp {
 
                                             // 4) Screenshot Icon Button (Chụp ảnh màn hình)
                                             let (cam_rect, cam_resp) = ui.allocate_exact_size(
-                                                Vec2::new(34.0, 34.0),
+                                                Vec2::new(28.0, 28.0),
                                                 Sense::click(),
                                             );
                                             if cam_resp.hovered() {
@@ -5075,11 +5076,11 @@ impl ZaloGuiApp {
                                                 .add(
                                                     egui::Button::new(
                                                         RichText::new(lucide::MESSAGE_SQUARE)
-                                                            .size(19.0)
+                                                            .size(16.0)
                                                             .color(pal.text_secondary),
                                                     )
                                                     .frame(false)
-                                                    .min_size(Vec2::splat(32.0)),
+                                                    .min_size(Vec2::splat(28.0)),
                                                 )
                                                 .on_hover_text("Tin nhắn nhanh · Gõ / để chọn mẫu")
                                                 .clicked()
@@ -5097,11 +5098,11 @@ impl ZaloGuiApp {
                                                 .add(
                                                     egui::Button::new(
                                                         RichText::new(lucide::BELL)
-                                                            .size(19.0)
+                                                            .size(16.0)
                                                             .color(pal.text_secondary),
                                                     )
                                                     .frame(false)
-                                                    .min_size(Vec2::splat(32.0)),
+                                                    .min_size(Vec2::splat(28.0)),
                                                 )
                                                 .on_hover_text("Hẹn giờ gửi hoặc nhắc việc")
                                                 .clicked()
@@ -5113,17 +5114,17 @@ impl ZaloGuiApp {
                                             ui.add_space(4.0);
                                             ui.separator();
                                             ui.add_space(4.0);
-                                            ui.vertical(|ui| {
+                                            ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
                                             let vis_lines = self.input_message
                                                 .split('\n')
                                                 .count()
-                                                .clamp(3, 8);
-                                            let box_h = 14.0 + (vis_lines as f32 * 20.0);
+                                                .clamp(1, 5);
+                                            let box_h = 12.0 + (vis_lines as f32 * 18.0);
 
                                             let send_btn_w =
-                                                if is_narrow_w { 52.0 } else { 76.0 };
-                                            let input_w = ui.available_width().max(80.0);
+                                                if is_narrow_w { 40.0 } else { 64.0 };
+                                            let input_w = (ui.available_width() - send_btn_w - 8.0).max(80.0);
                                             let hint_str = format!(
                                                 "Nhập tin nhắn tới {}...",
                                                 truncate_chars(&thread_name, 18)
@@ -5168,6 +5169,7 @@ impl ZaloGuiApp {
                                                             ))
                                                             .max_width(input_w)
                                                             .max_height(box_h)
+                                                            .min_scrolled_height(box_h)
                                                             .auto_shrink([false, false])
                                                             .stick_to_bottom(true)
                                                             .show(ui, |ui| {
@@ -5185,7 +5187,7 @@ impl ZaloGuiApp {
                                                                     .desired_rows(vis_lines)
                                                                     .frame(false)
                                                                     .hint_text(hint_str)
-                                                                    .font(FontId::proportional(15.0))
+                                                                    .font(FontId::proportional(COMPOSER_FONT_SIZE))
                                                                     .layouter(&mut composer_layouter)
                                                                     .margin(Margin::symmetric(
                                                                         6.0, 6.0,
@@ -5228,18 +5230,19 @@ impl ZaloGuiApp {
                                             }
 
                                             ui.add_space(4.0);
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            compact_send_row(ui, |ui| {
                                             // Send Button
                                             let can_send = !self.input_message.trim().is_empty()
                                                 || self.pending_clipboard_image.is_some()
                                                 || !self.pending_drop_files.is_empty();
                                             let (send_rect, send_resp) = ui.allocate_exact_size(
-                                                Vec2::new(send_btn_w, 34.0),
+                                                Vec2::new(send_btn_w, 30.0),
                                                 Sense::click(),
                                             );
                                             if send_resp.secondary_clicked() {
                                                 self.schedule_modal_open = true;
                                             }
+                                            let send_fg = if pal.is_dark { pal.bg_app } else { Color32::WHITE };
                                             let send_bg = if !can_send {
                                                 pal.primary.linear_multiply(0.42)
                                             } else if send_resp.hovered() {
@@ -5261,7 +5264,7 @@ impl ZaloGuiApp {
                                                     egui::Align2::LEFT_CENTER,
                                                     "Gửi",
                                                     FontId::proportional(13.0),
-                                                    Color32::WHITE,
+                                                    send_fg,
                                                 );
                                                 draw_icon_send(
                                                     ui.painter(),
@@ -5270,14 +5273,14 @@ impl ZaloGuiApp {
                                                         send_rect.center().y,
                                                     ),
                                                     14.0,
-                                                    Color32::WHITE,
+                                                    send_fg,
                                                 );
                                             } else {
                                                 draw_icon_send(
                                                     ui.painter(),
                                                     send_rect.center(),
                                                     16.0,
-                                                    Color32::WHITE,
+                                                    send_fg,
                                                 );
                                             }
                                             send_clicked = send_resp
@@ -5925,8 +5928,8 @@ pub(crate) fn extract_active_mention_query(text: &str) -> Option<(usize, &str)> 
     Some((at_idx, after))
 }
 
-/// Font size of the chat composer (Zalo PC uses 15px).
-const COMPOSER_FONT_SIZE: f32 = 15.0;
+/// Compact composer typography shared by TextEdit and mention layout.
+const COMPOSER_FONT_SIZE: f32 = 13.0;
 
 /// Byte ranges of `@Name` tags in the composer text for the picked mention names.
 /// Longest names win, a tag must start at the beginning or after whitespace/opening

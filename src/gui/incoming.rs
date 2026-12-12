@@ -1,0 +1,228 @@
+//! Bounded, order-preserving coalescing before merging realtime data into loaded history.
+use super::*;
+use std::time::Instant;
+
+const MAX_EVENTS: usize = 64;
+const MAX_MESSAGES: usize = 512;
+
+/// Preserve contact-selection semantics without copying its loaded message history.
+pub(super) fn selection_identity(thread: &Thread) -> Thread {
+    Thread {
+        id: thread.id.clone(),
+        name: thread.name.clone(),
+        avatar: thread.avatar.clone(),
+        is_group: thread.is_group,
+        presentation: Default::default(),
+        unread: Default::default(),
+        preview: String::new(),
+        time: String::new(),
+        messages: Vec::new(),
+    }
+}
+
+/// Drain only consecutive chat updates; hold the first barrier for the next iteration.
+pub(super) fn coalesce(
+    first: Vec<Thread>,
+    rx: &Receiver<GuiEvent>,
+    deferred: &mut Option<GuiEvent>,
+) -> Vec<Thread> {
+    let mut threads = Vec::new();
+    let mut indices = HashMap::new();
+    let mut messages: usize = first.iter().map(|t| t.messages.len()).sum();
+    append(&mut threads, &mut indices, first);
+    for _ in 1..MAX_EVENTS {
+        if messages >= MAX_MESSAGES {
+            break;
+        }
+        match rx.try_recv() {
+            Ok(GuiEvent::ThreadsUpdated(next)) => {
+                let count: usize = next.iter().map(|t| t.messages.len()).sum();
+                if messages.saturating_add(count) > MAX_MESSAGES {
+                    *deferred = Some(GuiEvent::ThreadsUpdated(next));
+                    break;
+                }
+                messages += count;
+                append(&mut threads, &mut indices, next);
+            }
+            Ok(barrier) => {
+                *deferred = Some(barrier);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    threads
+}
+
+fn append(target: &mut Vec<Thread>, indices: &mut HashMap<String, usize>, updates: Vec<Thread>) {
+    for mut thread in updates {
+        if let Some(&index) = indices.get(&thread.id) {
+            let staged = &mut target[index];
+            let mut messages = std::mem::take(&mut staged.messages);
+            let next_messages = std::mem::take(&mut thread.messages);
+            // Reconcile raw message updates only once, against the real loaded history.
+            // This preserves reaction/recall snapshot order and avoids rebuilding its index.
+            crate::chat::merge_thread_into(staged, thread, true);
+            messages.extend(next_messages);
+            staged.messages = messages;
+        } else {
+            // Empty/placeholder identities must not collapse unrelated contacts.
+            if !thread.id.is_empty() && thread.id != "0" {
+                indices.insert(thread.id.clone(), target.len());
+            }
+            target.push(thread);
+        }
+    }
+}
+
+/// Keep a continuously fed realtime queue from monopolizing the UI thread.
+pub(super) fn frame_budget_exhausted(start: Instant) -> bool {
+    start.elapsed() >= Duration::from_millis(8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn delta(n: usize) -> Thread {
+        Thread {
+            id: "thread-fixture".into(),
+            name: "Nhóm thử nghiệm".into(),
+            preview: String::new(),
+            time: String::new(),
+            avatar: None,
+            is_group: true,
+            presentation: Default::default(),
+            unread: Default::default(),
+            messages: vec![ChatMessage {
+                id: format!("{}", 100000 + n),
+                ts: n as i64,
+                text: format!("Tin thử {n}"),
+                ..Default::default()
+            }],
+        }
+    }
+    #[test]
+    fn burst_preserves_all_messages_and_control_event_order() {
+        let (tx, rx) = channel();
+        for n in 1..1000 {
+            tx.send(GuiEvent::ThreadsUpdated(vec![delta(n)]))
+                .ok()
+                .unwrap();
+        }
+        tx.send(GuiEvent::StatusUpdate("barrier".into()))
+            .ok()
+            .unwrap();
+        tx.send(GuiEvent::ThreadsUpdated(vec![delta(1000)]))
+            .ok()
+            .unwrap();
+        let mut next = None;
+        let mut target = selection_identity(&delta(0));
+        let mut event = Some(GuiEvent::ThreadsUpdated(vec![delta(0)]));
+        let mut batches = 0;
+        while let Some(GuiEvent::ThreadsUpdated(first)) = event {
+            for thread in coalesce(first, &rx, &mut next) {
+                crate::chat::merge_thread_into(&mut target, thread, true);
+            }
+            batches += 1;
+            event = next.take().or_else(|| rx.try_recv().ok());
+        }
+        assert_eq!(target.messages.len(), 1000);
+        assert!(batches <= 16);
+        assert!(matches!(event, Some(GuiEvent::StatusUpdate(ref s)) if s=="barrier"));
+        assert!(matches!(rx.try_recv(), Ok(GuiEvent::ThreadsUpdated(_))));
+        for (n, message) in target.messages.iter().enumerate() {
+            assert_eq!(message.id, format!("{}", 100000 + n));
+        }
+    }
+    #[test]
+    fn metadata_snapshot_and_redelivery_keep_identity_without_history_copy() {
+        let mut full = delta(1);
+        full.messages.extend(delta(2).messages);
+        let identity = selection_identity(&full);
+        assert!(identity.messages.is_empty());
+        assert!(crate::chat::threads_represent_same_contact(
+            &full, &identity
+        ));
+        let (tx, rx) = channel();
+        tx.send(GuiEvent::ThreadsUpdated(vec![delta(1)]))
+            .ok()
+            .unwrap();
+        let batch = coalesce(vec![delta(1)], &rx, &mut None);
+        assert_eq!(batch[0].messages.len(), 2);
+        let mut loaded = selection_identity(&batch[0]);
+        for update in batch {
+            crate::chat::merge_thread_into(&mut loaded, update, true);
+        }
+        assert_eq!(loaded.messages.len(), 1);
+    }
+    #[test]
+    fn batched_delivery_and_recall_match_sequential_merges() {
+        let original = delta(7);
+        let mut delivered = delta(7);
+        delivered.messages[0].delivery = crate::message_model::DeliveryState::Delivered;
+        let mut read = delta(7);
+        read.messages[0].delivery = crate::message_model::DeliveryState::Read;
+        let mut recalled = delta(7);
+        recalled.messages[0].text = "[Tin nhắn đã thu hồi]".into();
+        let updates = vec![delivered, read, recalled];
+        let mut sequential = original.clone();
+        for thread in updates.clone() {
+            crate::chat::merge_thread_into(&mut sequential, thread, true);
+        }
+        assert_eq!(sequential.messages[0].text, "[Đã thu hồi] Tin thử 7");
+        let (tx, rx) = channel();
+        for thread in updates.iter().skip(1) {
+            tx.send(GuiEvent::ThreadsUpdated(vec![thread.clone()]))
+                .ok()
+                .unwrap();
+        }
+        let mut candidate = original;
+        for thread in coalesce(vec![updates[0].clone()], &rx, &mut None) {
+            crate::chat::merge_thread_into(&mut candidate, thread, true);
+        }
+        assert_eq!(
+            serde_json::to_value(sequential).unwrap(),
+            serde_json::to_value(candidate).unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "explicit burst benchmark workload"]
+    fn realtime_burst_merge_measurement() {
+        let history: Vec<_> = (0..10000).map(|n| delta(n).messages.remove(0)).collect();
+        let mut base = delta(0);
+        base.messages = history;
+        let mut candidate = base.clone();
+        let start = Instant::now();
+        for n in 10000..11000 {
+            let _selection = base.clone();
+            crate::chat::merge_thread_into(&mut base, delta(n), true);
+        }
+        let baseline_us = start.elapsed().as_micros();
+        let (tx, rx) = channel();
+        for n in 10000..11000 {
+            tx.send(GuiEvent::ThreadsUpdated(vec![delta(n)]))
+                .ok()
+                .unwrap();
+        }
+        let start = Instant::now();
+        let mut deferred = None;
+        let mut batches = 0;
+        while let Some(GuiEvent::ThreadsUpdated(first)) =
+            deferred.take().or_else(|| rx.try_recv().ok())
+        {
+            let _selection = selection_identity(&candidate);
+            for thread in coalesce(first, &rx, &mut deferred) {
+                crate::chat::merge_thread_into(&mut candidate, thread, true);
+            }
+            batches += 1;
+        }
+        let candidate_us = start.elapsed().as_micros();
+        assert_eq!(
+            base.messages.iter().map(|m| &m.id).collect::<Vec<_>>(),
+            candidate.messages.iter().map(|m| &m.id).collect::<Vec<_>>()
+        );
+        assert_eq!(candidate.messages.len(), 11000);
+        println!("{{\"task\":\"realtime_burst_merge\",\"history\":10000,\"incoming\":1000,\"baseline_us\":{baseline_us},\"candidate_us\":{candidate_us},\"batches\":{batches}}}");
+    }
+}

@@ -199,6 +199,13 @@ impl State {
             self.private_title_applied = false;
         }
         crate::app_lock::block_notifications(self.view.blocked());
+        if self.view.phase == Phase::Unlocked {
+            // Idle expiry must wake the app even with no input or network events.
+            // The policy and the expiry-before-input check above remain authoritative.
+            let delay = Duration::from_secs(self.view.policy.idle_seconds)
+                .saturating_sub(self.last_activity.elapsed());
+            ctx.request_repaint_after(delay);
+        }
     }
     pub(super) fn hide_title(&mut self, ctx: &egui::Context) {
         // A viewport command itself schedules a repaint, so emit only on entry.

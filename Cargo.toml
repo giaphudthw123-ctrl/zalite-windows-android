@@ -1,12 +1,20 @@
 [package]
 name = "ctdozlite"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 authors = ["TIPC1110 <tienichpc1110@gmail.com>"]
 description = "Lightweight, high-performance native Zalo PC client written in Rust (zero Node.js, zero Electron)"
 repository = "https://github.com/giaphudthw123-ctrl/zalite-windows-android"
 license = "MIT OR Apache-2.0"
 default-run = "ctdozlite"
+
+[features]
+ui-preview = []
+
+[[example]]
+name = "compact-chat-preview"
+path = "examples/compact-chat-preview.rs"
+required-features = ["ui-preview"]
 
 [dependencies]
 ctdozlite-core = { path = "crates/ctdozlite-core" }

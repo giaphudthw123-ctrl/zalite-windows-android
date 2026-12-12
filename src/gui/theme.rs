@@ -65,42 +65,41 @@ pub(super) struct ThemePalette {
 
 impl ThemePalette {
     pub(super) fn dark() -> Self {
-        // Based on Zalo PC dark tokens (chat.zalo.me, 2026-11-11), with a darker canvas and
-        // lighter gray bubbles (2026-11-12, owner request) so messages stand out from the background.
+        // Catppuccin Mocha semantic colors, shared by chat, chrome and popovers.
         Self {
             is_dark: true,
-            bg_app: Color32::from_rgb(0x12, 0x14, 0x16), // #121416 nav rail / title bar
-            bg_sidebar: Color32::from_rgb(0x1B, 0x1E, 0x22), // #1B1E22 conversation list, header
-            bg_chat_canvas: Color32::from_rgb(0x12, 0x14, 0x17), // #121417 message area (darker)
-            bg_elevated: Color32::from_rgb(0x28, 0x2D, 0x33), // #282D33 cards, popovers
-            bg_hover: Color32::from_rgb(0x26, 0x2A, 0x2F), // hover over #1B1E22
-            bg_selected: Color32::from_rgb(0x1F, 0x34, 0x4D), // #1F344D selected row
-            bg_input: Color32::from_rgb(0x10, 0x12, 0x15), // #101215 search / input well
-            border: Color32::from_rgb(0x2E, 0x32, 0x37), // #2E3237 divider
-            text_primary: Color32::from_rgb(0xDF, 0xE2, 0xE7), // #DFE2E7
-            text_secondary: Color32::from_rgb(0x9F, 0xAC, 0xBC), // #9FACBC
-            text_muted: Color32::from_rgb(0x73, 0x82, 0x96), // #738296 placeholder
-            primary: Color32::from_rgb(0x00, 0x68, 0xFF), // #0068FF accent blue
-            primary_hover: Color32::from_rgb(0x66, 0xA6, 0xFF), // #66A6FF selected tab / links
-            accent_online: Color32::from_rgb(0x4B, 0xC3, 0x77), // #4BC377
-            danger: Color32::from_rgb(0xE9, 0x49, 0x49), // #E94949 badge / errors
-            warning: Color32::from_rgb(0xFF, 0xCD, 0x29), // #FFCD29
-            bubble_out_bg: Color32::from_rgb(0x34, 0x3D, 0x4A), // #343D4A gray with a blue tint (own)
-            bubble_out_text: Color32::from_rgb(0xDF, 0xE2, 0xE7),
-            bubble_out_meta: Color32::from_rgb(0x9F, 0xAC, 0xBC),
-            bubble_in_bg: Color32::from_rgb(0x30, 0x34, 0x3A), // #30343A neutral gray
-            bubble_in_border: Color32::from_rgb(0x30, 0x34, 0x3A), // borderless, shadow only
-            bubble_in_text: Color32::from_rgb(0xDF, 0xE2, 0xE7),
-            bubble_in_meta: Color32::from_rgb(0x9F, 0xAC, 0xBC),
-            nav_icon: Color32::from_rgb(0xDF, 0xE2, 0xE7), // #DFE2E7
-            nav_icon_active: Color32::from_rgb(0xDF, 0xE2, 0xE7),
-            nav_selected_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 13), // white 5%
-            nav_hover_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 26),    // white 10%
-            chrome_fg: Color32::from_rgb(0xDF, 0xE2, 0xE7),
-            chrome_fg_muted: Color32::from_rgb(0x9F, 0xAC, 0xBC),
-            chrome_hover: Color32::from_rgb(0x26, 0x2A, 0x2F),
-            chrome_pill_bg: Color32::from_rgba_unmultiplied(0x00, 0x68, 0xFF, 36),
-            chrome_pill_fg: Color32::from_rgb(0x66, 0xA6, 0xFF),
+            bg_app: Color32::from_rgb(0x11, 0x11, 0x1b),
+            bg_sidebar: Color32::from_rgb(0x18, 0x18, 0x25),
+            bg_chat_canvas: Color32::from_rgb(0x1e, 0x1e, 0x2e),
+            bg_elevated: Color32::from_rgb(0x31, 0x32, 0x44),
+            bg_hover: Color32::from_rgb(0x45, 0x47, 0x5a),
+            bg_selected: Color32::from_rgb(0x35, 0x30, 0x47),
+            bg_input: Color32::from_rgb(0x1e, 0x1e, 0x2e),
+            border: Color32::from_rgb(0x45, 0x47, 0x5a),
+            text_primary: Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            text_secondary: Color32::from_rgb(0xba, 0xc2, 0xde),
+            text_muted: Color32::from_rgb(0xa6, 0xad, 0xc8),
+            primary: Color32::from_rgb(0xcb, 0xa6, 0xf7),
+            primary_hover: Color32::from_rgb(0xb4, 0xbe, 0xfe),
+            accent_online: Color32::from_rgb(0xa6, 0xe3, 0xa1),
+            danger: Color32::from_rgb(0xf3, 0x8b, 0xa8),
+            warning: Color32::from_rgb(0xf9, 0xe2, 0xaf),
+            bubble_out_bg: Color32::from_rgb(0x45, 0x40, 0x5c),
+            bubble_out_text: Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            bubble_out_meta: Color32::from_rgb(0xba, 0xc2, 0xde),
+            bubble_in_bg: Color32::from_rgb(0x31, 0x32, 0x44),
+            bubble_in_border: Color32::from_rgb(0x45, 0x47, 0x5a),
+            bubble_in_text: Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            bubble_in_meta: Color32::from_rgb(0xa6, 0xad, 0xc8),
+            nav_icon: Color32::from_rgb(0xa6, 0xad, 0xc8),
+            nav_icon_active: Color32::from_rgb(0xcb, 0xa6, 0xf7),
+            nav_selected_bg: Color32::from_rgb(0x31, 0x32, 0x44),
+            nav_hover_bg: Color32::from_rgb(0x45, 0x47, 0x5a),
+            chrome_fg: Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            chrome_fg_muted: Color32::from_rgb(0xa6, 0xad, 0xc8),
+            chrome_hover: Color32::from_rgb(0x31, 0x32, 0x44),
+            chrome_pill_bg: Color32::from_rgb(0x31, 0x32, 0x44),
+            chrome_pill_fg: Color32::from_rgb(0xcb, 0xa6, 0xf7),
         }
     }
 
@@ -184,11 +183,14 @@ impl ThemePalette {
         visuals.widgets.active.bg_fill = self.primary;
         visuals.widgets.active.weak_bg_fill = self.primary;
         visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, self.primary);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, if self.is_dark { self.bg_app } else { Color32::WHITE });
         visuals.widgets.active.rounding = r;
 
-        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 6.0);
+        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+        style.spacing.button_padding = Vec2::new(8.0, 4.0);
+        for (kind, size) in [(egui::TextStyle::Body,13.0),(egui::TextStyle::Button,12.0),(egui::TextStyle::Small,10.0),(egui::TextStyle::Heading,17.0)] {
+            style.text_styles.insert(kind, FontId::proportional(size));
+        }
         style.spacing.scroll = egui::style::ScrollStyle::solid();
         style.spacing.scroll.bar_width = 6.0;
         style.visuals = visuals;
@@ -1232,4 +1234,77 @@ fn build_fonts(ctx: &egui::Context, with_cjk: bool) {
     mono.push("lucide_font".to_owned());
 
     ctx.set_fonts(fonts);
+}
+
+/// A send row must not inherit the remaining height of the chat column.
+pub(super) fn compact_send_row<R>(
+    ui: &mut egui::Ui,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 30.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.set_min_height(30.0);
+            ui.set_max_height(30.0);
+            content(ui)
+        },
+    )
+}
+
+#[cfg(test)]
+mod compact_regressions {
+    use super::*;
+    #[test]
+    fn send_row_stays_compact_across_window_heights() {
+        for height in [480.0, 800.0, 1200.0] {
+            let ctx = egui::Context::default();
+            let mut before = 0.0;
+            let mut after = 0.0;
+            for _ in 0..3 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            Vec2::new(1000.0, height),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            before = ui
+                                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_sized([68.0, 30.0], egui::Button::new("Gửi"));
+                                })
+                                .response
+                                .rect
+                                .height();
+                        });
+                    },
+                );
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            Vec2::new(1000.0, height),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            after = compact_send_row(ui, |ui| {
+                                ui.add_sized([68.0, 30.0], egui::Button::new("Gửi"));
+                            })
+                            .response
+                            .rect
+                            .height();
+                        });
+                    },
+                );
+            }
+            assert!(after <= 31.0, "height={height}, row={after}");
+            // Full workspace preview covers feedback layout; this isolates bounded row size.
+            println!("composer-row viewport={height}, legacy={before}, compact={after}");
+        }
+    }
 }
