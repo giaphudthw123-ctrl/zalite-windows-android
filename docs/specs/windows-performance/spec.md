@@ -74,3 +74,18 @@ frame, ngoài bốn buffer đang decode/chờ UI. Không thay cadence worker m�
 13/12 — Phạm vi bàn giao DELIVERY-01 bổ sung cập nhật link artifact mới trong
 README.md và docs/CAI_DAT.md. Chỉ sửa hướng dẫn/bằng chứng, không đổi workflow
 hoặc gói build; EXE phải dẫn về đúng commit d16a330.
+
+13/12 — Chủ dự án yêu cầu đưa ứng dụng lên GitHub Releases để tải trực tiếp,
+và bổ sung mô tả tham khảo Zalux. Cho phép phát hành **prerelease** Windows từ
+EXE d16a330 đã kiểm chứng, kèm ZIP/giấy phép/SHA256SUMS/BUILD_INFO; không đánh
+dấu stable/latest và không thay byte binary hoặc trạng thái GUI/performance.
+Phạm vi tài liệu bổ sung README, CAI_DAT, báo cáo cache và WORKLOG; cập nhật
+GitHub About ghi rõ Zalux là dự án tham khảo, không khẳng định đã lấy mã GPL.
+
+13/12 — Upload asset trực tiếp từ Cloud trả401, trong khi repo API xác nhận
+quyền push/admin. Bổ sung workflow_dispatch release-windows-preview.yml để
+upload artifact đã build trên chính GitHub bằng GITHUB_TOKEN, không build lại.
+Workflow chỉ dùng Actions read + Contents write, kiểm tra digest/commit/EXE và
+release còn draft trước khi upload. Đưa workflow và mô tả lên main bằng fast-
+forward nếu main chưa đổi, không force-push. Chủ dự án đã yêu cầu publish
+Release và cập nhật mô tả; native/performance gates vẫn giữ pending.

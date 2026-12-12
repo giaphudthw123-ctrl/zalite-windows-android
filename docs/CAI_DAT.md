@@ -3,27 +3,27 @@
 Repo này ưu tiên Windows, sau đó Android. Hướng dẫn Homebrew/DMG của fork macOS
 không dùng cho Windows.
 
-## Tải EXE thử nghiệm từ GitHub Actions
+## Tải ứng dụng từ GitHub Releases
 
-[Tải bản Windows x64 ngày 12/12/2026](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48946112166/artifacts/16605419802).
-Giao diện cần driver hỗ trợ OpenGL 2.0+. Runner CI thiếu OpenGL nên phép thử
-cửa sổ chưa đạt, dù library tests/build/`--version` đã đạt.
-[Xem bằng chứng](verification/2026-12-12-windows-media-cache.md).
+**[Bấm để tải Zalite cho Windows (.exe)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.exe)**
 
-1. Đăng nhập GitHub, mở [Windows preview](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/workflows/windows-preview.yml).
-2. Chọn một lượt build đã hoàn thành. Ở phần **Artifacts**, chọn **Zalite-Windows-x64**.
-3. Giải nén ZIP, giữ các file trong cùng thư mục rồi mở `ctdozlite.exe`.
-4. Xem `BUILD_INFO.json` để biết commit và kết quả kiểm thử. Đối chiếu EXE với
-   `SHA256SUMS.txt` bằng `Get-FileHash .\ctdozlite.exe -Algorithm SHA256`.
+1. Bấm link trên, chờ trình duyệt tải file xong.
+2. Mở file `Zalite-Windows-x64.exe` để chạy. Chưa có bước cài đặt Setup/MSI.
+3. Máy cần Windows 10/11 x64 và driver hỗ trợ OpenGL 2.0+.
 
-Artifact được giữ 30 ngày, sau đó phải build lại. Không có artifact ứng dụng
-nếu bước test library, build hoặc kiểm tra khởi động EXE thất bại. Kết quả probe
-cửa sổ có thể là failure trên runner; điều đó được ghi trong metadata, không
-được đổi thành “đạt”. Bản thử nghiệm chưa ký số, chưa nghiệm thu toàn bộ tính năng.
-Không tắt bảo vệ của Windows chỉ để chạy một file không xác minh được nguồn.
+Nếu muốn gói đủ giấy phép, hướng dẫn và thông tin build, tải
+[ZIP](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip),
+nhấp phải → **Extract All / Giải nén tất cả**, rồi mở `ctdozlite.exe` trong thư mục đã giải nén.
+[Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.2-windows-preview.1)
+có thêm `BUILD_INFO.json`, `SHA256SUMS.txt` và giấy phép.
 
-Đây là gói EXE chạy trực tiếp, không phải bộ cài MSI/Setup. Workflow không tạo
-GitHub Release và không cài gì trên máy của bạn.
+Bản thử nghiệm chưa ký số. Windows library tests, build và `--version` đạt;
+probe cửa sổ trên runner chưa đạt vì thiếu OpenGL. Chưa nghiệm thu hiệu năng
+hoặc đăng nhập thật. [Bằng chứng](verification/2026-12-12-windows-media-cache.md).
+Không tắt bảo vệ Windows để chạy tệp không xác minh được nguồn.
+
+Các link Actions vẫn dùng để xem log build; tải ứng dụng từ Releases không
+cần tìm artifact trong Actions và không phụ thuộc thời hạn lưu artifact 30 ngày.
 
 ## Tự build Windows x64
 

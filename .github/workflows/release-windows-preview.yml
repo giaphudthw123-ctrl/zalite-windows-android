@@ -1,0 +1,66 @@
+name: Upload verified Windows preview to Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: release-windows-preview-v0.3.2-1
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: v0.3.2-windows-preview.1
+    steps:
+      - name: Check draft and download existing build
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > release.json
+          gh api "repos/$GH_REPO/actions/artifacts/16605419802" > artifact.json
+          gh api "repos/$GH_REPO/actions/artifacts/16605419802/zip" > original.zip
+      - name: Verify source and prepare release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, shutil, zipfile
+          from pathlib import Path
+          commit = 'd16a330bb674e35c4256f0002456a282ecd91e09'
+          digest = 'a44c1d1c6b920e3493e0a0f781c9cfd164e0a26d96b1aeba9bd558baa59d688c'
+          exe_hash = 'a98e4ce939993d8dad3dc0ed3e7b77195ba2c22e386528d8ce7f02db1f25f5fd'
+          release = json.loads(Path('release.json').read_text())
+          artifact = json.loads(Path('artifact.json').read_text())
+          assert release['isDraft'] and release['targetCommitish'] == commit
+          assert not artifact['expired'] and artifact['workflow_run']['head_sha'] == commit
+          assert artifact['digest'] == 'sha256:' + digest
+          archive = Path('original.zip')
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+          out = Path('release-files'); out.mkdir()
+          with zipfile.ZipFile(archive) as z:
+              info = json.loads(z.read('BUILD_INFO.json'))
+              exe = z.read('ctdozlite.exe')
+              assert info['source_commit'] == commit and info['sha256'] == exe_hash
+              assert info['library_tests'] == 'passed'
+              assert info['lifecycle_probe'] == 'failure'
+              assert info['performance_acceptance'] == 'pending'
+              assert hashlib.sha256(exe).hexdigest() == exe_hash
+              (out / 'Zalite-Windows-x64.exe').write_bytes(exe)
+              for source, name in [('BUILD_INFO.json', 'BUILD_INFO.json'), ('LICENSE-MIT', 'LICENSE-MIT.txt'), ('LICENSE-APACHE', 'LICENSE-APACHE.txt')]:
+                  (out / name).write_bytes(z.read(source))
+          shutil.copyfile(archive, out / 'Zalite-Windows-x64.zip')
+          (out / 'SHA256SUMS.txt').write_text(''.join(hashlib.sha256((out / name).read_bytes()).hexdigest() + '  ' + name + '\n' for name in ['Zalite-Windows-x64.exe', 'Zalite-Windows-x64.zip']))
+          PY
+      - name: Upload verified files to draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" release-files/*

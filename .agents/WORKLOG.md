@@ -1236,3 +1236,9 @@ Entry template:
 - Verification: downloaded app artifact16605419802 and logs16605589509 through GitHub connector; verified both archive digests, EXE SHA256 against BUILD_INFO/SHA256SUMS, source commit and AMD64 PE. ZIP19866768bytes, EXE45554688bytes, EXE SHA256 a98e4ce939993d8dad3dc0ed3e7b77195ba2c22e386528d8ce7f02db1f25f5fd. Local delivery /workspace/Zalite-Windows-x64-media-cache.zip.
 - Changes: updated README/CAI_DAT download links and milestone verification after documenting delivery scope. Code remains at tested d16a330; this follow-up is documentation only.
 - Status: source and experimental Windows download delivered. Real Windows GUI/resource acceptance and real-account testing remain open; no stable Release or merge into main.
+
+## 2026-12-13 — Prepare direct Release downloads and Zalux attribution (agent: Codex)
+- Request: publish to Releases because Actions downloads are confusing, and update the description to include Zalux.
+- Changes: authorized preview Release targets tested d16a330, with direct EXE/ZIP, licenses, BUILD_INFO and checksums. README/CAI_DAT now give direct download instructions; attribution accurately identifies Zalux as design/API reference, without claiming GPL integration.
+- Upload finding: repository API confirms admin/push and draft creation succeeds, but uploads.github.com returns401. Added manual-only GitHub-native upload workflow with actions:read/contents:write; it verifies immutable artifact/source/EXE hashes and pending acceptance before uploading to the draft. No rebuild, auto-publication or clobber.
+- Status: preparing upload and public link verification. Stable/latest status and actual GUI/performance acceptance remain unchanged.

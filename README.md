@@ -3,31 +3,36 @@
 Zalite là ứng dụng Zalo viết bằng Rust, ưu tiên **Windows**, sau đó Android dùng
 chung lõi ở nơi phù hợp. Phát triển từ [ctdozlite-next](https://github.com/minhkhang1008/ctdozlite-next)
 và [ctdozlite](https://github.com/ctdoteam1110/ctdozlite).
+Tham khảo thêm [Zalux](https://github.com/todo-laterx/zalux-r) về quản lý tài
+nguyên, vòng đời ảnh và kiến trúc API Zalo; phần tối ưu được triển khai riêng
+trong Rust/egui, chưa tích hợp mã GPL của Zalux.
 Đây là dự án cộng đồng, không phải ứng dụng chính thức của Zalo/VNG.
 
 ## Tải và chạy trên Windows
 
 **Windows 10/11 x64 — bản thử nghiệm:**
 
-**[Tải Zalite Windows x64 — build 12/12/2026 (ZIP, khoảng 19 MB)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48946112166/artifacts/16605419802)**
+**[Tải ứng dụng Zalite cho Windows (.exe)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.exe)**
+
+[Tải gói ZIP đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip) · [Trang Releases](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.2-windows-preview.1)
+
+Tải file `.exe` rồi mở để chạy; đây là ứng dụng chạy trực tiếp, chưa phải bộ cài Setup/MSI.
 
 Build này đạt 412 test Windows (2 bỏ qua) và kiểm tra khởi động `--version`.
 Phép thử cửa sổ trên runner bị chặn bởi OpenGL; chưa nghiệm thu đóng/mở và
 hiệu năng. Máy chạy GUI cần driver hỗ trợ **OpenGL 2.0+**.
 [Bằng chứng và hash](docs/verification/2026-12-12-windows-media-cache.md).
 
-1. Mở [Windows preview trong Actions](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/workflows/windows-preview.yml).
-2. Chọn lượt build đã hoàn thành, tìm phần **Artifacts**, tải **Zalite-Windows-x64**.
-   GitHub yêu cầu đăng nhập để tải artifact; file được giữ 30 ngày.
-3. Giải nén toàn bộ ZIP vào một thư mục, mở **ctdozlite.exe**.
-4. `BUILD_INFO.json` ghi commit nguồn, kết quả test và probe đóng/mở.
-   `SHA256SUMS.txt` ghi hash của EXE để đối chiếu:
+1. Bấm **Tải ứng dụng Zalite cho Windows (.exe)** ở trên, chờ tải xong.
+2. Mở `Zalite-Windows-x64.exe` để chạy. Nếu chọn ZIP, giải nén toàn bộ rồi mở `ctdozlite.exe`.
+3. Release có `SHA256SUMS.txt` và `BUILD_INFO.json` để đối chiếu tệp và commit nguồn.
+   Có thể kiểm tra EXE tải trực tiếp bằng PowerShell:
 
 ```powershell
-Get-FileHash .\ctdozlite.exe -Algorithm SHA256
+Get-FileHash .\Zalite-Windows-x64.exe -Algorithm SHA256
 ```
 
-Bản Actions chưa ký số, không tự cài đặt hoặc tự chạy trên máy bạn. Nó là bản
+Bản thử nghiệm chưa ký số, không tự cài đặt hoặc tự chạy trên máy bạn. Nó là bản
 thử nghiệm; build thành công không chứng minh đã đạt mục tiêu RAM/CPU hoặc gửi
 nhận với tài khoản Zalo thật. Trạng thái nghiệm thu nằm trong
 [báo cáo của mốc tối ưu](docs/specs/windows-performance/verification.md).
