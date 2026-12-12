@@ -62,3 +62,25 @@ cửa sổ; xem nhiều ảnh/sticker, đóng/mở viewer nhanh, minimize 45 gi�
 LRU. Đo private/working-set RAM, CPU, I/O/network và restore ở cùng dữ liệu giả,
 ít nhất ba lượt đảo thứ tự trước/sau. Mục tiêu PERF-01/02 của spec giữ nguyên.
 Không đăng nhập/gửi tin thật trong kiểm chứng này; không phát hành stable Release.
+
+## Kết quả Windows đã kiểm chứng ngày 13/12/2026
+
+- [Actions 48946112166](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48946112166)
+  build source `d16a330bb674e35c4256f0002456a282ecd91e09`.
+- Windows library: **412 passed / 2 ignored**, release build và `--version` đạt.
+- **Native lifecycle chưa đạt**: cả Default/On/Off ghi lỗi `egui_glow requires
+  opengl 2.0+`. Job/step summary xanh do continue-on-error, không phải GUI đạt.
+  BUILD_INFO.json ghi đúng `lifecycle_probe=failure`, `performance_acceptance=pending`.
+- [Tải ZIP Windows x64](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48946112166/artifacts/16605419802):
+  19,866,768 bytes, artifact chưa hết hạn lúc kiểm tra; hết hạn 11/01/2027.
+- Đã tải lại artifact ứng dụng và log qua GitHub connector, xác minh ZIP digest,
+  hash EXE khớp cả BUILD_INFO và SHA256SUMS, commit khớp và PE machine=AMD64.
+- EXE: 45,554,688 bytes; SHA-256:
+  `a98e4ce939993d8dad3dc0ed3e7b77195ba2c22e386528d8ce7f02db1f25f5fd`.
+- ZIP SHA-256:
+  `a44c1d1c6b920e3493e0a0f781c9cfd164e0a26d96b1aeba9bd558baa59d688c`.
+
+Bản thử chưa ký số; không có đo RAM/CPU Windows cùng workload hoặc đăng nhập thật.
+Ngân sách 64 MiB áp dụng cho cache texture dùng chung của avatar/ảnh/sticker;
+preview tệp đang soạn, QR, logo, emoji atlas cố định và khung hình gọi nằm ngoài
+ngân sách này. Không suy ra tổng RAM ứng dụng từ dung lượng cache.

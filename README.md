@@ -9,12 +9,12 @@ và [ctdozlite](https://github.com/ctdoteam1110/ctdozlite).
 
 **Windows 10/11 x64 — bản thử nghiệm:**
 
-**[Tải Zalite Windows x64 — build 09/12/2026 (ZIP, khoảng 19 MB)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48113945547/artifacts/16193502089)**
+**[Tải Zalite Windows x64 — build 12/12/2026 (ZIP, khoảng 19 MB)](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48946112166/artifacts/16605419802)**
 
-Build này đạt 403 test Windows (2 bỏ qua) và kiểm tra khởi động `--version`.
+Build này đạt 412 test Windows (2 bỏ qua) và kiểm tra khởi động `--version`.
 Phép thử cửa sổ trên runner bị chặn bởi OpenGL; chưa nghiệm thu đóng/mở và
 hiệu năng. Máy chạy GUI cần driver hỗ trợ **OpenGL 2.0+**.
-[Bằng chứng và hash](docs/verification/2026-12-09-windows-preview.md).
+[Bằng chứng và hash](docs/verification/2026-12-12-windows-media-cache.md).
 
 1. Mở [Windows preview trong Actions](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/workflows/windows-preview.yml).
 2. Chọn lượt build đã hoàn thành, tìm phần **Artifacts**, tải **Zalite-Windows-x64**.

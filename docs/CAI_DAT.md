@@ -5,10 +5,10 @@ không dùng cho Windows.
 
 ## Tải EXE thử nghiệm từ GitHub Actions
 
-[Tải bản Windows x64 ngày 09/12/2026](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48113945547/artifacts/16193502089).
+[Tải bản Windows x64 ngày 12/12/2026](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/48946112166/artifacts/16605419802).
 Giao diện cần driver hỗ trợ OpenGL 2.0+. Runner CI thiếu OpenGL nên phép thử
 cửa sổ chưa đạt, dù library tests/build/`--version` đã đạt.
-[Xem bằng chứng](verification/2026-12-09-windows-preview.md).
+[Xem bằng chứng](verification/2026-12-12-windows-media-cache.md).
 
 1. Đăng nhập GitHub, mở [Windows preview](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/workflows/windows-preview.yml).
 2. Chọn một lượt build đã hoàn thành. Ở phần **Artifacts**, chọn **Zalite-Windows-x64**.

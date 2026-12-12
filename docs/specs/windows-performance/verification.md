@@ -97,3 +97,8 @@ CACHE-01/02/04: có kiểm thử cache/ticket/buffer/decoder và integration med
 CACHE-03: đã nối tray/minimize, vẫn cần smoke Windows. CACHE-05: đã chuyển
 sticker thumbnail sang cùng đường tải theo nhu cầu; cần smoke sticker trên GUI.
 PERF-01/02, LIFE và REG nghiệm thu Windows vẫn mở, không suy ra từ test Linux.
+
+13/12: bản Windows từ d16a330 đã tải và xác minh hash: library412passed/2ignored,
+release/--version đạt. Native Default/On/Off chưa đạt vì OpenGL2.0+ không có trên
+runner; metadata giữ failure. Link/hash/log được ghi trong báo cáo cache. Mọi
+cổng PERF và smoke GUI còn mở. DELIVERY-01 có artifact mới đã kiểm chứng.

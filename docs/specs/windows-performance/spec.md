@@ -70,3 +70,7 @@ Không dùng kết quả test Linux để tuyên bố giảm RAM ứng dụng tr
 CACHE-04 bổ sung: mỗi frame nạp tối đa bốn texture ảnh; xin repaint tiếp để xử lý
 phần còn lại. Điều này giới hạn ảnh đã chuyển sang egui texture delta trong một
 frame, ngoài bốn buffer đang decode/chờ UI. Không thay cadence worker mạng.
+
+13/12 — Phạm vi bàn giao DELIVERY-01 bổ sung cập nhật link artifact mới trong
+README.md và docs/CAI_DAT.md. Chỉ sửa hướng dẫn/bằng chứng, không đổi workflow
+hoặc gói build; EXE phải dẫn về đúng commit d16a330.

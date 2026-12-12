@@ -1228,3 +1228,11 @@ Entry template:
 - Review finding: limiting decoded buffers alone does not limit egui upload deltas accumulated within one frame.
 - Change: living spec updated first; accept at most four successful managed image uploads per frame, request the next repaint to continue queued events. No frame-driven image retry or transport change.
 - Verification: library407passed/2ignored and media integration10passed again. Clippy base/candidate115 signatures, no additions. Prior Windows run48945806207 cancelled so the preview will build the final source instead of the earlier commit.
+
+
+## 2026-12-13 — Verify Windows media-cache preview and publish download (agent: Codex)
+- Request: continue implementation delivery after the Windows build wait.
+- Evidence: Actions48946112166 builds d16a330; Windows412passed/2ignored, release and version probe pass. Native lifecycle Default/On/Off fails for missing OpenGL2.0+, despite green step/job summary. BUILD_INFO correctly records failure/performance pending.
+- Verification: downloaded app artifact16605419802 and logs16605589509 through GitHub connector; verified both archive digests, EXE SHA256 against BUILD_INFO/SHA256SUMS, source commit and AMD64 PE. ZIP19866768bytes, EXE45554688bytes, EXE SHA256 a98e4ce939993d8dad3dc0ed3e7b77195ba2c22e386528d8ce7f02db1f25f5fd. Local delivery /workspace/Zalite-Windows-x64-media-cache.zip.
+- Changes: updated README/CAI_DAT download links and milestone verification after documenting delivery scope. Code remains at tested d16a330; this follow-up is documentation only.
+- Status: source and experimental Windows download delivered. Real Windows GUI/resource acceptance and real-account testing remain open; no stable Release or merge into main.
