@@ -12,7 +12,8 @@ body/file đầu vào tối đa 16 MiB.
 Vé duy nhất + token hủy đi xuyên UI/worker; phản hồi cũ không xóa yêu cầu mới cùng
 key. Đóng viewer hủy HD; account switch/logout/expiry reset toàn bộ ảnh tải theo
 yêu cầu. Bốn owned semaphore permits giữ đến khi UI tiêu thụ/bỏ buffer, tránh
-hàng đợi decoded image tăng không giới hạn. Tối đa 128 pending; lỗi không retry
+hàng đợi decoded image tăng không giới hạn. Mỗi frame nạp tối đa bốn texture,
+xin repaint tiếp để giới hạn dữ liệu upload egui; các event sau đó xử lý ở frame kế. Tối đa 128 pending; lỗi không retry
 mỗi frame, có nút tiếng Việt thử lại; timeout pending 35 giây.
 
 Tray thu gọn ngay 16 MiB trước khi ẩn (không phụ thuộc repaint hidden), minimized

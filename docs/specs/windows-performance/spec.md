@@ -66,3 +66,7 @@ vé thuộc scope, ID mới ngăn kết quả cũ xóa loading mới.
 
 Nghiệm thu Windows PERF/LIFE vẫn còn mở nếu chưa có máy Windows chạy GUI.
 Không dùng kết quả test Linux để tuyên bố giảm RAM ứng dụng trên Windows.
+
+CACHE-04 bổ sung: mỗi frame nạp tối đa bốn texture ảnh; xin repaint tiếp để xử lý
+phần còn lại. Điều này giới hạn ảnh đã chuyển sang egui texture delta trong một
+frame, ngoài bốn buffer đang decode/chờ UI. Không thay cadence worker mạng.

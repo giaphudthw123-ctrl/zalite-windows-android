@@ -1459,6 +1459,7 @@ impl ZaloGuiApp {
     }
 
     fn check_events(&mut self, ctx: &egui::Context) {
+        let mut image_uploads = 0;
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
                 GuiEvent::AppQuitPrepared(saved) => {
@@ -2231,6 +2232,12 @@ impl ZaloGuiApp {
                         if let Ok(image) = result {
                             let tex = ctx.load_texture(&key, image.image, TextureOptions::LINEAR);
                             self.sticker_textures.insert(key, tex);
+                            image_uploads += 1;
+                            // Flush egui's upload delta before accepting more image buffers.
+                            if image_uploads >= 4 {
+                                ctx.request_repaint();
+                                break;
+                            }
                         }
                     }
                 }
