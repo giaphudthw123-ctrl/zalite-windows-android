@@ -682,7 +682,11 @@ pub(super) fn read_clipboard_image_to_png(
         ClipboardImage::File(path) => {
             let rgba = decode_clipboard_image(image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?)?;
             let (width, height) = rgba.dimensions();
-            let thumb = image::imageops::thumbnail(&rgba, 240, 240);
+            let thumb = if width > 240 || height > 240 {
+                image::imageops::thumbnail(&rgba, 240, 240)
+            } else {
+                rgba
+            };
             let (tw, th) = thumb.dimensions();
             Some((path, width, height, egui::ColorImage::from_rgba_unmultiplied(
                 [tw as usize, th as usize], thumb.as_raw(),

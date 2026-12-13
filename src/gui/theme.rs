@@ -97,8 +97,10 @@ impl ThemePalette {
         }
         self.primary = accent;
         self.primary_hover = blend_rgb(accent, if self.is_dark { Color32::WHITE } else { Color32::BLACK },0.12);
-        self.nav_icon_active = accent;
-        self.nav_selected_bg = blend_rgb(self.bg_app,accent,0.16);
+        if self.is_dark {
+            self.nav_icon_active = accent;
+            self.nav_selected_bg = blend_rgb(self.bg_app, accent, 0.16);
+        }
         self.bg_selected = blend_rgb(self.bg_sidebar,accent,0.18);
         self
     }
@@ -1364,7 +1366,11 @@ mod input_appearance_regressions {
         for base in [ThemePalette::dark(),ThemePalette::light()] {
             for rgb in [[116,199,236],[203,166,247],[0,0,0],[255,255,255],[80,0,20]] {
                 let pal=base.with_neon(appearance::NeonSettings {color_rgb:rgb,..Default::default()});
-                assert_eq!(pal.primary,pal.nav_icon_active);
+                if pal.is_dark {
+                    assert_eq!(pal.primary, pal.nav_icon_active);
+                } else {
+                    assert!(color_contrast(pal.nav_icon_active, pal.bg_app) >= 3.0);
+                }
                 assert!(color_contrast(pal.primary,pal.bg_chat_canvas)>=3.0);
                 assert!(color_contrast(pal.primary,pal.bg_input)>=3.0);
                 assert!(color_contrast(pal.primary,if pal.is_dark {pal.bg_app}else{Color32::WHITE})>=4.5);

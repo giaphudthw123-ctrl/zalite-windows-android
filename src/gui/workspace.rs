@@ -43,6 +43,7 @@ impl ZaloGuiApp {
         // -------------------------------------------------------------------
         egui::SidePanel::left("left_nav_rail")
             .resizable(false)
+            .show_separator_line(false)
             .exact_width(left_rail_w)
             .frame(
                 egui::Frame::none()
@@ -435,11 +436,7 @@ impl ZaloGuiApp {
             .resizable(!is_narrow_w)
             .default_width(sidebar_default_w)
             .width_range(sidebar_min_w..=sidebar_max_w)
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border)),
-            )
+            .frame(egui::Frame::none().fill(pal.bg_sidebar))
             .show(ctx, |ui| {
                 ui.set_width(ui.available_width());
                 egui::Frame::none()
@@ -495,13 +492,6 @@ impl ZaloGuiApp {
                                     Rounding::same(5.0),
                                     pal.bg_input,
                                 );
-                                if has_q {
-                                    ui.painter().rect_stroke(
-                                        sbox_rect,
-                                        Rounding::same(5.0),
-                                        Stroke::new(1.0_f32, pal.primary_hover),
-                                    );
-                                }
                                 draw_icon_search(
                                     ui.painter(),
                                     Pos2::new(sbox_rect.left() + 15.0, sbox_rect.center().y),
@@ -6769,7 +6759,7 @@ impl ZaloGuiApp {
                         ui.set_width(width - 20.0);
                         ui.label(
                             RichText::new(
-                                "↑↓ để chọn · Tab lấy mẫu đầu tiên · Enter chèn mẫu đang chọn · Esc để ẩn",
+                                "Mũi tên để chọn · Tab lấy mẫu đầu tiên · Enter chèn mẫu đang chọn · Esc để ẩn",
                             )
                             .color(pal.text_muted)
                             .size(11.2),
