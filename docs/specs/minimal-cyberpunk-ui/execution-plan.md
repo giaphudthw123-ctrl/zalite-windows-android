@@ -1,6 +1,7 @@
 # Thực thi, ranh giới file và review
 
-Đây là kế hoạch sau spec; chưa code UI. Mỗi bước≤3file runtime/test. Các ghi
+Kế hoạch triển khai sau spec; runtime0.3.4 đã chốt tại6d264a1. Mỗi bước dự kiến
+≤3file runtime/test. Các ghi
 chép verification/WORKLOG đi kèm không được dùng để lén tăng phạm vi runtime.
 
 ## 1. File-level scope
@@ -98,3 +99,12 @@ thay dựa drag_stopped của picker; A10b bao gồm shell/chrome; adapter pub(s
 để serde parent gọi được. Reviewer xác nhận không còn blocker hành vi/spec
 sau các chỉnh sửa này. Đây là review tài liệu, chưa có điểm UI hay xác nhận
 implementation chạy được. V1/V2 cho ảnh và ứng dụng vẫn là nghiệm thu tương lai.
+
+## 6. Trạng thái thực thi13/12/2026
+
+A01–A12 đã có implementation và bằng chứng trong
+[verification](../../verification/2026-12-13-minimal-cyberpunk-ui.md).
+Root library423passed/3ignored, Clippy113diagnostic có sẵn (0thêm),
+review độc lập V1/V2/V3=8.0/8.8/9.1. Các gate WindowsDPI/keyboard đầy đủ và
+matched whole-app performance vẫn mở, không ghi passed. A13 dùng source6d264a1
+trên Windows run49079543433 để giao prerelease có metadata thực tế.

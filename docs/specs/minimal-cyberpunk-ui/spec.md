@@ -1,7 +1,8 @@
 # Zalite — Minimalist Cyberpunk trên Catppuccin Mocha
 
-Trạng thái: spec trước triển khai. Ngày13/12/2026. Nền triển khai:0.3.3,
-runtime6fd8067; tài liệu/release trên main333151a. Chưa có thay đổi runtime ở mốc này.
+Trạng thái: đã triển khai runtime0.3.4 tại6d264a1, trên nền0.3.3.
+Ngày13/12/2026. Library/native Cloud và review UI đã có bằng chứng; Windows
+DPI/tài khoản thật/performance acceptance vẫn mở, chỉ giao preview.
 
 ## 1. Mục tiêu và phạm vi
 
@@ -172,3 +173,7 @@ package0.3.3→0.3.4; README/docs/CAI_DAT, verification và WORKLOG ghi bản t�
 Không đổi workflow/packaging. Dùng Windows preview workflow và draft uploader
 đã xác minh, tag v0.3.4-windows-preview.1; giữ prerelease/non-latest và repo private.
 Thiếu máy Windows/DPI/perf không được ghi là passed; giao bản thử có giới hạn rõ.
+
+Regression bổ sung sau burst native: normal Markdown body và pre-measure dùng
+chung CHAT_BODY_FONT_SIZE=14pt. Không đo14pt rồi vẽ15pt gây xuống dòng sớm.
+Test phải quan sát galley của câu ngắn và xác nhận1row khi còn đủ chiều ngang.

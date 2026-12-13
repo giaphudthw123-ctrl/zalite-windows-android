@@ -1,6 +1,6 @@
 # Contracts — Minimalist Cyberpunk UI
 
-Các chữ ký dưới đây là hợp đồng dự kiến, chưa có implementation. Không đổi
+Hợp đồng được triển khai tại6d264a1; HeaderActions phản ánh layout thực tế. Không đổi
 public API mạng, message DTO, ChatMessage/Thread, DB schema hoặc WorkerCmd.
 
 ## 1. Cấu hình và validation

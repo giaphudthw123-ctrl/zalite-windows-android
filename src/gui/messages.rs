@@ -1696,6 +1696,9 @@ fn consume_zalo_bold(
     Some(1 + end + 1)
 }
 
+// Measurement and the normal Markdown body must shape with the same font size.
+const CHAT_BODY_FONT_SIZE: f32 = 14.0;
+
 fn render_markdown_inline_rich(
     ui: &mut egui::Ui,
     text: &str,
@@ -2179,7 +2182,7 @@ pub(super) fn render_chat_markdown_block(
                             ui.add_space((indent as f32 * 4.0).min(40.0));
                             ui.label(format!("{num}."));
                             render_markdown_inline_rich(
-                                ui, &body, 15.0, text_col, pal, textures, loading, mentions,
+                                ui, &body, CHAT_BODY_FONT_SIZE, text_col, pal, textures, loading, mentions,
                             );
                         });
                     } else {
@@ -2267,7 +2270,7 @@ fn render_markdown_lines(
             render_markdown_inline_rich(
                 ui,
                 &bullet_line,
-                15.0,
+                CHAT_BODY_FONT_SIZE,
                 text_col,
                 pal,
                 textures,
@@ -2276,7 +2279,7 @@ fn render_markdown_lines(
             );
         } else {
             render_markdown_inline_rich(
-                ui, trimmed, 15.0, text_col, pal, textures, loading, mentions,
+                ui, trimmed, CHAT_BODY_FONT_SIZE, text_col, pal, textures, loading, mentions,
             );
         }
     }
@@ -3410,7 +3413,7 @@ pub(super) fn render_chat_bubble(
             let cap_w = ui.fonts(|f| {
                 f.layout(
                     cap_str.to_string(),
-                    FontId::proportional(14.0),
+                    FontId::proportional(CHAT_BODY_FONT_SIZE),
                     Color32::WHITE,
                     max_text_width,
                 )
@@ -3503,7 +3506,7 @@ pub(super) fn render_chat_bubble(
             ui.fonts(|f| {
                 f.layout(
                     display_str,
-                    FontId::proportional(14.0),
+                    FontId::proportional(CHAT_BODY_FONT_SIZE),
                     Color32::WHITE,
                     max_text_width,
                 )
@@ -5513,6 +5516,23 @@ mod cyberpunk_regressions {
                     });
                 });
             }
+        }
+    }
+}
+
+#[cfg(test)] mod body_measurement_regression {
+    use super::*;
+    #[test] fn short_plain_message_does_not_wrap_due_to_mismatched_measurement() {
+        let ctx=egui::Context::default();setup_custom_fonts(&ctx);
+        let msg=ChatMessage { id:"short-fixture".into(),text:"Tin đến thử nghiệm số 999".into(),..Default::default() };
+        for _ in 0..2 {
+            let output=ctx.run(egui::RawInput {screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(1000.0,800.0))),..Default::default()},|ctx| {
+                egui::CentralPanel::default().show(ctx,|ui| {
+                    render_chat_bubble(ui,&msg,false,false,false,false,"Fixture",None,&ThemePalette::dark(),&media_cache::TextureCache::default(),&mut media_cache::PendingImages::default(),&HashMap::new(),0,&|id|id.to_string());
+                });
+            });
+            let body=output.shapes.iter().find_map(|shape|match &shape.shape {egui::Shape::Text(text) if text.galley.job.text==msg.text=>Some(text),_=>None}).expect("body text must render");
+            assert_eq!(body.galley.rows.len(),1);
         }
     }
 }
