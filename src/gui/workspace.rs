@@ -30,6 +30,13 @@ impl ZaloGuiApp {
     }
 
     pub(super) fn render_chat_workspace(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
+        // Panel clipping at fractional scales can leave a seam. Paint the themed
+        // base before the panels so the window clear color cannot show through.
+        ctx.layer_painter(egui::LayerId::background()).rect_filled(
+            ctx.available_rect(),
+            Rounding::ZERO,
+            pal.bg_sidebar,
+        );
         // Responsive breakpoints based on live viewport width
         // -------------------------------------------------------------------
         let screen_rect = ctx.screen_rect();
