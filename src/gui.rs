@@ -35,6 +35,9 @@ mod messages;
 mod modals;
 mod media_cache;
 mod incoming;
+mod appearance;
+mod icons;
+mod layout;
 mod productivity;
 mod reactions_dialog;
 mod stickers;
@@ -600,6 +603,8 @@ struct AppSettings {
     theme_mode: String, // "light" | "dark" | "system"
     #[serde(default)]
     appearance_version: u8,
+    #[serde(default, deserialize_with = "appearance::deserialize_neon_or_default")]
+    neon: appearance::NeonSettings,
     use_avatar_as_wallpaper: bool,
     // 4. Thông báo
     enable_notifications: bool,
@@ -673,6 +678,7 @@ impl Default for AppSettings {
             friend_src_card: true,
             theme_mode: "dark".into(),
             appearance_version: 1,
+            neon: appearance::NeonSettings::default(),
             use_avatar_as_wallpaper: false,
             enable_notifications: true,
             play_notification_sound: true,
@@ -793,6 +799,7 @@ pub struct ZaloGuiApp {
     // Theme state
     dark_mode: bool,
     cached_palette: ThemePalette,
+    neon_editor: Option<appearance::NeonEditorState>,
     theme_dirty: bool,
 
     // Session state
@@ -1208,6 +1215,7 @@ impl ZaloGuiApp {
             video_tools_busy: false,
             dark_mode,
             cached_palette,
+            neon_editor: None,
             theme_dirty: false,
             is_logged_in,
             user_name,
@@ -1439,7 +1447,9 @@ impl ZaloGuiApp {
     }
 
     fn palette(&self) -> ThemePalette {
-        self.cached_palette
+        let mut palette = self.cached_palette;
+        palette.neon = self.neon_editor.as_ref().filter(|_| self.settings_modal_open && matches!(self.settings_tab, SettingsTab::Appearance)).map(|e| e.draft).unwrap_or(self.settings.neon);
+        palette
     }
 
     pub(super) fn reload_custom_sticker_packs(&mut self) -> usize {
@@ -3145,6 +3155,7 @@ impl eframe::App for ZaloGuiApp {
         if self.appearance_save_pending && self.settings.save() {
             self.appearance_save_pending = false;
         }
+        if !self.settings_modal_open || !matches!(self.settings_tab, SettingsTab::Appearance) { self.neon_editor = None; }
         self.update_media_cache(ctx);
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         #[cfg(target_os = "windows")]
@@ -4387,6 +4398,8 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
         Vec::new(),
         false,
     );
+    app.startup_maximized = true;
+    if std::env::args().any(|a| a == "--appearance") { app.settings_modal_open = true; app.settings_tab = SettingsTab::Appearance; }
     app.settings.enable_notifications = false;
     app.is_logged_in = true;
     app.user_name = "Minh".into();
@@ -4436,11 +4449,24 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
             sender: name.into(),
             text: text.into(),
             is_outgoing: out,
+            time: format!("09:{:02}", 40+n),
+            delivery: if std::env::args().any(|a| a == "--failed") { crate::message_model::DeliveryState::Failed } else if std::env::args().any(|a| a == "--pending") { crate::message_model::DeliveryState::Pending } else { crate::message_model::DeliveryState::Read },
             ts: 1760000000000 + n as i64 * 60000,
             ..Default::default()
         })
         .collect(),
     }];
+    if std::env::args().any(|a| a == "--long") {
+        app.threads[0].name = "Thiết kế sản phẩm · Nhóm nghiên cứu trải nghiệm và phát triển ứng dụng tiếng Việt có dấu rất dài".repeat(2);
+        app.threads[0].preview = "Mẫu tin nhắn dài với tiếng Việt và emoji 👩‍💻 🌙 để kiểm tra giới hạn sidebar".repeat(3);
+        app.threads[0].messages[0].text = format!("Đây là tin nhắn dài kiểm tra khả năng xuống dòng với tiếng Việt. https://example.invalid/{}", "abcdefghij".repeat(50));
+        app.unread_counts.insert("preview-thread".into(),999);
+    }
+    if std::env::args().any(|a|a=="--media") {
+        for (n,text) in ["[Hình ảnh]", "[Tập tin] tai_lieu_thiet_ke_tieng_Viet_rat_dai.pdf", "Cuộc gọi đi (42s)"].into_iter().enumerate() {
+            app.threads[0].messages.push(ChatMessage { id:format!("media-{n}"),text:text.into(),is_outgoing:true,time:"09:45".into(),ts:1760000400000+n as i64*60000,delivery:crate::message_model::DeliveryState::Read,..Default::default() });
+        }
+    }
     ThemePalette::dark().apply_to_ctx(&cc.egui_ctx);
     Ok(app)
 }
@@ -4480,4 +4506,27 @@ impl ZaloGuiApp {
             self.chat_bottom_stack_h,
         )
     }
+}
+
+/// Render the bundled icon audit sheet using synthetic labels and the dedicated font.
+#[cfg(feature = "ui-preview")]
+pub fn render_preview_icon_atlas(ctx: &egui::Context) {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        ui.heading("Zalite · Kiểm tra biểu tượng");
+        ui.label("Font Lucide đóng gói · Tên chức năng và glyph thực tế");
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(include_str!("assets/fonts/lucide-map.json")) {
+                egui::Grid::new("preview-icon-atlas").spacing([12.0,10.0]).show(ui, |ui| {
+                    for (index,entry) in entries.iter().enumerate() {
+                        if let Some(glyph) = entry["codepoint"].as_str().and_then(|code| u32::from_str_radix(code,16).ok()).and_then(char::from_u32) {
+                            let (rect,_) = ui.allocate_exact_size(Vec2::splat(28.0),Sense::hover());
+                            icons::paint_glyph(ui.painter(),rect,&glyph.to_string(),20.0,Color32::from_rgb(203,166,247));
+                            ui.label(entry["constant"].as_str().unwrap_or("?"));
+                            if index%3==2 { ui.end_row(); }
+                        }
+                    }
+                });
+            }
+        });
+    });
 }

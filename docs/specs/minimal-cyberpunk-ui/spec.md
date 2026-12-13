@@ -158,3 +158,17 @@ kết CPU Windows; thử neonoff/default/max. GUI probe thiếu OpenGL phải gh
 Review độc lập theo rubric, sửa và review lại; không ép reviewer cho10/10.
 Chỉ phát hành preview khi kiểm chứng, luôn ZIP chứa zalite.exe; không phát hành
 ngay ở bước viết spec này.
+
+Implementation clarification: gear mở thẳng Cài đặt; menu tài khoản vẫn ở
+avatar. Menu cũ mở từ gear bị outside-click đóng ngay vì guard chỉ loại trừ
+avatar phía trên. Đây là sửa đường vào UI neon, không đổi action tài khoản.
+
+Sau review V2: breakpoint sidebar chỉ-avatar là760logical point (trước620),
+giữ width sidebar lớn khi mở rộng lại; không đổi hội thoại đang chọn. Viền
+composer chỉ một lớp, halo bubble bằng nửa brightness control để giữ nhẹ mắt.
+
+Delivery A13 (authorized preview): bổ sung Cargo.toml/Cargo.lock chỉ bump root
+package0.3.3→0.3.4; README/docs/CAI_DAT, verification và WORKLOG ghi bản tải mới.
+Không đổi workflow/packaging. Dùng Windows preview workflow và draft uploader
+đã xác minh, tag v0.3.4-windows-preview.1; giữ prerelease/non-latest và repo private.
+Thiếu máy Windows/DPI/perf không được ghi là passed; giao bản thử có giới hạn rõ.

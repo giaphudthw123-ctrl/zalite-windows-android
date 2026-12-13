@@ -1,0 +1,84 @@
+# Minimalist Cyberpunk/Mocha — bằng chứng13/12/2026
+
+Theo [spec](../specs/minimal-cyberpunk-ui/spec.md), [contracts](../specs/minimal-cyberpunk-ui/contracts.md)
+và [execution plan](../specs/minimal-cyberpunk-ui/execution-plan.md).
+
+## Phạm vi runtime
+
+- Dedicated `zalite-icons` family, glyph ink-centered painter và inline icon/text
+  tách font theo section. Audit56constant theo cmap của font đóng gói; sửa camera,
+  shield-check, newspaper và contact. Không đặt font icon trước font chữ vì đã
+  tái hiện việc font icon làm mất chữ thường; regression test giữ tiếng Việt ở
+  proportional font. Không sửa font binary hoặc thêm dependency.
+- Sidebar đo/elide riêng title/snippet, reserve time/badge; header đo Zavi/action
+  strip trước title, thu pill hoặc đưa strip vào menu dùng cùng callbacks.
+  Ctrl+F hoạt động cả khi strip ở menu. Gear mở trực tiếp Settings; menu tài
+  khoản ở avatar. Dưới760logical point sidebar chỉ-avatar để dành chỗ chat.
+- Composer floating16pt, một viền,1–5dòng; send32pt, icon riêng font. Bubble
+  outgoing mauve/ink tối, incoming Surface0, max70%/520pt; padding thích ứng.
+  Giữ cluster, action, message DTO và toàn bộ transport/DB/auth/realtime budget.
+- Fix chiều rộng ảnh/call/file/voice và URL500ký tự. Bỏ fixed lower clamp gây
+  panic khi max_width<160; wrap placeholder và full bare URL. Các nhãn trạng
+  thái Read/Pending/Failed có màu riêng đạt tương phản trên mauve; call card dùng
+  metadata sáng theo nền thực, file/link/ảnh thiếu preview không dùng ink sai nền.
+- Neon tĩnh: RGB/HEX/preset, brightness/on-off, preview-only draft, Apply một
+  lần, Cancel/reset; malformed neon chỉ fallback riêng field, không reset các
+  settings khác. Worker SaveAppSettings cũ lưu; enqueue fail giữ draft và phục
+  hồi cấu hình commit, lỗi hiện tại card. Không tuyên bố enqueue là durable ACK.
+- Halo≤3stroke, clip culling trước allocation, không timer/texture/blur pass mới;
+  outgoing dùng nửa brightness để tránh viền dày. Focus outline More độc lập
+  neon và theo light/dark visuals, WidgetInfo có tên/disabled state.
+
+## Kiểm thử cục bộ
+
+Linux library trước bump version:423passed/0failed/3ignored. Ba ignored gồm
+hai ca cũ và benchmark merge realtime chủ động của0.3.3; không bị xóa để làm xanh.
+Bản0.3.4 sau bump version cũng423passed/0failed/3ignored (8,75s runtime test).
+
+Các regression có ý nghĩa: cấu hình cũ/neon malformed/brightness999 và âm;
+HEX sai/preview commit một lần; halo chỉ thêm shape cho target visible+enabled;
+không gán font icon cho chữ Việt; row/trailing/header geometry; contrast status
+>=4.5:1; loaded/missing photo, call/file/voice và token/URL dài ở240pt không
+panic/không mở rộng row. Native fake preview không có worker mạng.
+
+Clippy baseline115 và candidate113 chữ ký file+message, không thêm diagnostic;
+hai cảnh báo clamp cũ biến mất. `-D warnings` **vẫn không qua** do nợ lint cũ,
+không ghi lint sạch. Whitespace diff được kiểm tra, chỉ format3module mới.
+
+## Review độc lập và native UI
+
+Reviewer `ui_independent_review`, read-only, không sửa implementation:
+
+| Vòng | Điểm | Kết quả |
+|---|---|---|
+| V1 |8,0/10 | Bố cục chính rõ hơn; phát hiện contrast status/card và narrow-media clamp; đã sửa và test |
+| V2 |8,8/10 | Không P0/P1 mới trong5trạng thái; sidebar600px rộng và halo dày làP2 |
+| V3 |9,1/10 | Avatar sidebar, composer1viền/halo nhẹ, ảnh/file/call gọn; không showstopper mới |
+
+V3 rubric: đọc/phân cấp1,85/2; overlap1,95/2; icon1,35/1,5;
+spacing1,40/1,5; màu/neon1,35/1,5; responsive/focus/error1,20/1,5.
+Không ép10/10. CònP2: nhiều icon toolbar cần tooltip; call card dùng xanh trạng
+thái khá nổi; sidebar avatar cần tooltip để phân biệt hội thoại.
+
+Ảnh ngoài repo, hoàn toàn dữ liệu giả:
+- `/workspace/zalite-cyber-v1.png`: wide4tin, trước fixes.
+- `/workspace/zalite-cyber-v2.png`: wide/Read/timestamp.
+- `/workspace/zalite-cyber-v2-narrow.png`: native600x632trước collapse mới.
+- `/workspace/zalite-cyber-narrow-menu.png`: Ctrl+F và menu4action.
+- `/workspace/zalite-neon-settings-v2.png`, `zalite-neon-invalid-hex.png`: controls
+  và lỗi tại chỗ/Applydisabled, chưa có live-preview pill ở các capture này.
+- `/workspace/zalite-cyber-v2-media.png`: tên dài/badge999, ảnh thiếu preview/file/call.
+- `/workspace/zalite-cyber-v3-narrow-media.png`: native600x632 sau collapse,
+  avatar sidebar, text/media trong cột, placeholder icon tối trên mauve.
+
+Kích thước là native pixel được Sky quan sát; zoom egui0.9. Cloud window manager
+ban đầu áp cùng geometry1188x848 dù fixture xin kích thước khác; đã resize
+cửa sổ native bằng WM và xác nhận600x632, không coi CLIflag là bằng chứng resize.
+
+## Giới hạn
+
+Không đăng nhập, gửi tin thật hoặc thay session. Native Cloud Linux không phải
+Windows/DPI100/125/150/200%. Chưa có matched whole-app frame p95/RAM/CPU trên máy
+8GB/i5-12400; không khẳng định đã đạt hồi quy<=10% hay sửa leak. Burst IDs/order
+vẫn được regression test nhưng không phải nghiệm thu tài khoản thật. Các gate
+này vẫn mở; chỉ giao prerelease với BUILD_INFO đúng kết quả thực tế.

@@ -25,6 +25,7 @@ mod layout_tests {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThemePalette {
     pub(super) is_dark: bool,
+    pub(super) neon: appearance::NeonSettings,
     pub(super) bg_app: Color32,
     pub(super) bg_sidebar: Color32,
     pub(super) bg_chat_canvas: Color32,
@@ -68,25 +69,26 @@ impl ThemePalette {
         // Catppuccin Mocha semantic colors, shared by chat, chrome and popovers.
         Self {
             is_dark: true,
+            neon: appearance::NeonSettings::default(),
             bg_app: Color32::from_rgb(0x11, 0x11, 0x1b),
             bg_sidebar: Color32::from_rgb(0x18, 0x18, 0x25),
             bg_chat_canvas: Color32::from_rgb(0x1e, 0x1e, 0x2e),
             bg_elevated: Color32::from_rgb(0x31, 0x32, 0x44),
             bg_hover: Color32::from_rgb(0x45, 0x47, 0x5a),
             bg_selected: Color32::from_rgb(0x35, 0x30, 0x47),
-            bg_input: Color32::from_rgb(0x1e, 0x1e, 0x2e),
+            bg_input: Color32::from_rgb(0x31, 0x32, 0x44),
             border: Color32::from_rgb(0x45, 0x47, 0x5a),
             text_primary: Color32::from_rgb(0xcd, 0xd6, 0xf4),
-            text_secondary: Color32::from_rgb(0xba, 0xc2, 0xde),
+            text_secondary: Color32::from_rgb(0xa6, 0xad, 0xc8),
             text_muted: Color32::from_rgb(0xa6, 0xad, 0xc8),
             primary: Color32::from_rgb(0xcb, 0xa6, 0xf7),
             primary_hover: Color32::from_rgb(0xb4, 0xbe, 0xfe),
             accent_online: Color32::from_rgb(0xa6, 0xe3, 0xa1),
             danger: Color32::from_rgb(0xf3, 0x8b, 0xa8),
             warning: Color32::from_rgb(0xf9, 0xe2, 0xaf),
-            bubble_out_bg: Color32::from_rgb(0x45, 0x40, 0x5c),
-            bubble_out_text: Color32::from_rgb(0xcd, 0xd6, 0xf4),
-            bubble_out_meta: Color32::from_rgb(0xba, 0xc2, 0xde),
+            bubble_out_bg: Color32::from_rgb(0xcb, 0xa6, 0xf7),
+            bubble_out_text: Color32::from_rgb(0x11, 0x11, 0x1b),
+            bubble_out_meta: Color32::from_rgb(0x36, 0x34, 0x45),
             bubble_in_bg: Color32::from_rgb(0x31, 0x32, 0x44),
             bubble_in_border: Color32::from_rgb(0x45, 0x47, 0x5a),
             bubble_in_text: Color32::from_rgb(0xcd, 0xd6, 0xf4),
@@ -107,6 +109,7 @@ impl ThemePalette {
         // Zalo PC light tokens (`:root .light`), same names as the dark set.
         Self {
             is_dark: false,
+            neon: appearance::NeonSettings::default(),
             bg_app: Color32::from_rgb(0x00, 0x5A, 0xE0), // #005AE0 blue nav rail
             bg_sidebar: Color32::WHITE,
             bg_chat_canvas: Color32::from_rgb(0xE5, 0xE7, 0xEB), // #E5E7EB surface
@@ -692,6 +695,7 @@ pub(super) fn paint_user_avatar(
 }
 
 pub mod lucide {
+    pub const CONTACT: &str = "\u{e09c}";
     pub const SEARCH: &str = "\u{e151}";
     pub const REFRESH: &str = "\u{e145}";
     pub const SMILE: &str = "\u{e164}";
@@ -703,7 +707,7 @@ pub mod lucide {
     pub const PHONE_OFF: &str = "\u{e138}";
     pub const VIDEO: &str = "\u{e1a5}";
     pub const VIDEO_OFF: &str = "\u{e1a6}";
-    pub const CAMERA: &str = "\u{e062}";
+    pub const CAMERA: &str = "\u{e064}";
     pub const IMAGE: &str = "\u{e0f6}";
     pub const PAPERCLIP: &str = "\u{e12d}";
     pub const CHECK: &str = "\u{e06c}";
@@ -732,7 +736,7 @@ pub mod lucide {
     pub const LOG_OUT: &str = "\u{e10e}";
     pub const FILE_TEXT: &str = "\u{e0cc}";
     pub const FILM: &str = "\u{e0d0}";
-    pub const SHIELD_CHECK: &str = "\u{e15c}";
+    pub const SHIELD_CHECK: &str = "\u{e1ff}";
     pub const LOCK: &str = "\u{e10b}";
     pub const BELL: &str = "\u{e059}";
     pub const PAINTBRUSH: &str = "\u{e2e7}";
@@ -741,7 +745,7 @@ pub mod lucide {
     pub const CHEVRON_RIGHT: &str = "\u{e06f}";
     pub const CHEVRON_DOWN: &str = "\u{e06d}";
     pub const USER: &str = "\u{e19f}";
-    pub const NEWSPAPER: &str = "\u{e124}";
+    pub const NEWSPAPER: &str = "\u{e348}";
     pub const QUOTE: &str = "\u{e239}";
     pub const FORWARD: &str = "\u{e229}";
     pub const SHARE_2: &str = "\u{e156}";
@@ -756,13 +760,7 @@ pub(super) fn draw_lucide_icon(
     size: f32,
     color: Color32,
 ) {
-    painter.text(
-        center,
-        egui::Align2::CENTER_CENTER,
-        icon,
-        FontId::proportional(size),
-        color,
-    );
+    icons::paint_glyph(painter, Rect::from_center_size(center, Vec2::splat(size+4.0)), icon, size, color);
 }
 
 pub(super) fn draw_icon_search(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
@@ -811,7 +809,7 @@ pub(super) fn draw_icon_chat_nav(painter: &egui::Painter, center: Pos2, size: f3
 }
 
 pub(super) fn draw_icon_contacts(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
-    draw_lucide_icon(painter, center, lucide::USERS, size, color);
+    icons::paint_icon(painter, Rect::from_center_size(center,Vec2::splat(size+4.0)), icons::Icon::Contact, size, color);
 }
 
 pub(super) fn draw_icon_cloud(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
@@ -1233,6 +1231,7 @@ fn build_fonts(ctx: &egui::Context, with_cjk: bool) {
     }
     mono.push("lucide_font".to_owned());
 
+    fonts.families.insert(egui::FontFamily::Name("zalite-icons".into()), vec!["lucide_font".into()]);
     ctx.set_fonts(fonts);
 }
 
@@ -1242,11 +1241,11 @@ pub(super) fn compact_send_row<R>(
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
     ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), 30.0),
+        Vec2::new(ui.available_width(), 32.0),
         Layout::right_to_left(Align::Center),
         |ui| {
-            ui.set_min_height(30.0);
-            ui.set_max_height(30.0);
+            ui.set_min_height(32.0);
+            ui.set_max_height(32.0);
             content(ui)
         },
     )
@@ -1274,7 +1273,7 @@ mod compact_regressions {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             before = ui
                                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add_sized([68.0, 30.0], egui::Button::new("Gửi"));
+                                    ui.add_sized([68.0, 32.0], egui::Button::new("Gửi"));
                                 })
                                 .response
                                 .rect
@@ -1293,7 +1292,7 @@ mod compact_regressions {
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             after = compact_send_row(ui, |ui| {
-                                ui.add_sized([68.0, 30.0], egui::Button::new("Gửi"));
+                                ui.add_sized([68.0, 32.0], egui::Button::new("Gửi"));
                             })
                             .response
                             .rect
@@ -1302,7 +1301,7 @@ mod compact_regressions {
                     },
                 );
             }
-            assert!(after <= 31.0, "height={height}, row={after}");
+            assert!(after <= 33.0, "height={height}, row={after}");
             // Full workspace preview covers feedback layout; this isolates bounded row size.
             println!("composer-row viewport={height}, legacy={before}, compact={after}");
         }

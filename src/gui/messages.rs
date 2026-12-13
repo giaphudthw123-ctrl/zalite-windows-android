@@ -201,7 +201,7 @@ pub(super) fn render_call_card_widget(
     };
 
     ui.set_width(card_width);
-    let text_col_w = (card_width - 52.0).max(110.0);
+    let text_col_w = (card_width - 58.0).max(0.0);
     ui.vertical(|ui| {
         ui.set_width(card_width);
         ui.horizontal(|ui| {
@@ -263,16 +263,16 @@ pub(super) fn render_call_card_widget(
         );
         ui.add_space(6.0);
 
-        let btn_label = if card.is_video {
+        let btn_label = if card_width < 140.0 { "Gọi lại".to_string() } else if card.is_video {
             format!("{}  Gọi video lại", lucide::VIDEO)
         } else {
             format!("{}  Gọi lại", lucide::PHONE)
         };
         let call_btn = egui::Button::new(
-            RichText::new(btn_label)
+            icons::mixed_label(ui, RichText::new(btn_label)
                 .size(12.5)
-                .color(Color32::WHITE)
-                .strong(),
+                .color(if pal.is_dark { pal.bubble_out_text } else { Color32::WHITE })
+                .strong()),
         )
         .fill(pal.primary)
         .stroke(Stroke::new(1.0_f32, pal.primary_hover))
@@ -1102,9 +1102,9 @@ pub(super) fn render_system_notice_pill(ui: &mut egui::Ui, msg: &ChatMessage, pa
             .inner_margin(Margin::symmetric(12.0, 4.0))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(format!("{} {text}", lucide::SPARKLES))
+                    icons::mixed_label(ui, RichText::new(format!("{} {text}", lucide::SPARKLES))
                         .size(12.0)
-                        .color(pal.text_secondary),
+                        .color(pal.text_secondary)),
                 );
             });
     });
@@ -1664,7 +1664,7 @@ fn consume_zalo_bold(
     rest: &str,
     base_size: f32,
     base_color: Color32,
-    pal: &ThemePalette,
+    _pal: &ThemePalette,
 ) -> Option<usize> {
     if !rest.starts_with('*') || rest.starts_with("**") {
         return None;
@@ -1688,11 +1688,7 @@ fn consume_zalo_bold(
         0.0,
         egui::TextFormat {
             font_id: FontId::proportional(base_size + 0.4),
-            color: if pal.is_dark {
-                Color32::WHITE
-            } else {
-                pal.text_primary
-            },
+            color: base_color,
             ..Default::default()
         },
     );
@@ -1713,12 +1709,12 @@ fn render_markdown_inline_rich(
     let mut job = egui::text::LayoutJob::default();
     let mention_fmt = egui::TextFormat {
         font_id: FontId::proportional(base_size),
-        color: mention_link_color(pal),
+        color: if pal.is_dark && base_color == pal.bubble_out_text { pal.bubble_out_text } else { mention_link_color(pal) },
         ..Default::default()
     };
     let mut first_link: Option<String> = None;
     let mut has_bare_url = false;
-    let url_col = url_link_color(pal);
+    let url_col = if pal.is_dark && base_color == pal.bubble_out_text { pal.bubble_out_text } else { url_link_color(pal) };
     // Hover state from the previous frame drives the hover-only underline on bare URLs.
     let hover_id = Id::new(("md_bare_url_hover", text));
     let url_hovered = ui
@@ -2064,8 +2060,8 @@ fn render_markdown_inline_rich(
         }
     }
 
-    // A single long URL or token must stay within the chat bubble.
-    job.wrap.break_anywhere = true;
+    // Prefer word boundaries; the layout engine still splits oversized tokens.
+    job.wrap.break_anywhere = false;
     job.wrap.max_width = ui.available_width().max(1.0);
     let (job, emoji_marks) = split_emoji_sections(job, textures, loading);
     let add_label = |ui: &mut egui::Ui, label: egui::Label| {
@@ -2433,10 +2429,10 @@ pub(super) fn render_message_body(
     let trimmed_text = msg.text.trim();
     if trimmed_text == "[Tin nhắn đã thu hồi]" {
         ui.label(
-            RichText::new(format!("{} Tin nhắn đã được thu hồi", lucide::BAN))
+            icons::mixed_label(ui, RichText::new(format!("{} Tin nhắn đã được thu hồi", lucide::BAN))
                 .color(meta_col)
                 .italics()
-                .size(13.8),
+                .size(13.8)),
         );
         return None;
     }
@@ -2444,11 +2440,11 @@ pub(super) fn render_message_body(
     if trimmed_text.starts_with("[Đã thu hồi]") {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{} Đã thu hồi", lucide::BAN))
+                icons::mixed_label(ui, RichText::new(format!("{} Đã thu hồi", lucide::BAN))
                     .color(Color32::from_rgb(239, 68, 68))
                     .italics()
                     .strong()
-                    .size(12.0),
+                    .size(12.0)),
             );
         });
         ui.add_space(2.0);
@@ -2505,14 +2501,14 @@ pub(super) fn render_message_body(
                 let [tw, th] = tex.size();
                 if tw <= 2 || th <= 2 {
                     // Expired or empty tombstone image on Zalo CDN (e.g. 1x1 jpeg)
-                    let ph_w = max_text_width.clamp(180.0, 260.0);
+                    let ph_w = max_text_width.min(260.0);
                     let ph_frame = egui::Frame::none()
                         .fill(text_col.linear_multiply(0.05))
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .rounding(Rounding::same(12.0))
                         .inner_margin(Margin::symmetric(16.0, 14.0))
                         .show(ui, |ui| {
-                            ui.set_min_width(ph_w);
+                            ui.set_width((ph_w - 32.0).max(0.0));
                             ui.vertical_centered(|ui| {
                                 let (ir, _) =
                                     ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
@@ -2545,11 +2541,11 @@ pub(super) fn render_message_body(
                 } else {
                     let tw_f = tw as f32;
                     let th_f = th as f32;
-                    let max_w = max_text_width.clamp(220.0, 360.0);
+                    let max_w = max_text_width.min(360.0);
                     let max_h = 340.0_f32;
                     let scale = (max_w / tw_f).min(max_h / th_f).min(1.0);
-                    let disp_w = (tw_f * scale).clamp(160.0, max_w);
-                    let disp_h = (th_f * scale).clamp(120.0, max_h);
+                    let disp_w = (tw_f * scale).min(max_w).max(0.0);
+                    let disp_h = (th_f * scale).min(max_h).max(0.0);
                     let img = egui::Image::new(tex)
                         .fit_to_exact_size(Vec2::new(disp_w, disp_h))
                         .rounding(Rounding::same(12.0))
@@ -2671,22 +2667,18 @@ pub(super) fn render_message_body(
         }
         // Older history entries can identify a photo without retaining its CDN URL.
         // Show a clear media card instead of exposing the internal "[Hình ảnh]" marker.
-        let card_width = max_text_width.clamp(180.0, 260.0);
+        let card_width = max_text_width.min(260.0);
         egui::Frame::none()
-            .fill(pal.bg_elevated)
+            .fill(if outgoing { pal.bubble_out_bg } else { pal.bg_elevated })
             .stroke(Stroke::new(1.0_f32, pal.border))
             .rounding(Rounding::same(8.0))
             .inner_margin(Margin::symmetric(12.0, 12.0))
             .show(ui, |ui| {
-                ui.set_min_width(card_width);
+                ui.set_width((card_width - 24.0).max(0.0));
                 ui.horizontal(|ui| {
                     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                    draw_icon_image(ui.painter(), icon_rect.center(), 22.0, pal.primary_hover);
-                    ui.label(
-                        RichText::new("Ảnh chưa có dữ liệu xem trước")
-                            .size(12.5)
-                            .color(text_col),
-                    );
+                    draw_icon_image(ui.painter(), icon_rect.center(), 22.0, if outgoing && pal.is_dark { pal.bubble_out_text } else { pal.primary_hover });
+                    ui.add(egui::Label::new(RichText::new("Ảnh chưa có dữ liệu xem trước").size(12.5).color(text_col)).wrap());
                 });
             });
         if let Some(caption) = extract_photo_user_caption(msg) {
@@ -2711,14 +2703,14 @@ pub(super) fn render_message_body(
         let is_playing =
             crate::video_player::active_audio_message().as_deref() == Some(msg.id.as_str());
         let progress = media_progress_fraction(elapsed, duration);
-        let card_size = Vec2::new(max_text_width.min(292.0).max(210.0), 62.0);
+        let card_size = Vec2::new(max_text_width.min(292.0), 62.0);
         let (rect, response) = ui.allocate_exact_size(card_size, Sense::click());
         let play_center = Pos2::new(rect.left() + 22.0, rect.center().y);
         ui.painter().circle_filled(
             play_center,
             17.0,
-            if outgoing {
-                Color32::WHITE
+            if outgoing && pal.is_dark {
+                pal.bubble_out_text
             } else {
                 pal.primary
             },
@@ -2728,8 +2720,8 @@ pub(super) fn render_message_body(
             play_center + Vec2::new(if is_playing { 0.0 } else { 1.0 }, 0.0),
             14.0,
             is_playing,
-            if outgoing {
-                pal.primary
+            if outgoing && pal.is_dark {
+                pal.bubble_out_bg
             } else {
                 Color32::WHITE
             },
@@ -2745,8 +2737,8 @@ pub(super) fn render_message_body(
             let bar_height = 4.0 + height * 16.0;
             let played = (index as f32 + 0.5) / bars.len() as f32 <= progress;
             let color = if played {
-                if outgoing {
-                    Color32::WHITE
+                if outgoing && pal.is_dark {
+                    pal.bubble_out_text
                 } else {
                     pal.primary
                 }
@@ -2912,7 +2904,7 @@ pub(super) fn render_message_body(
         } else {
             "Tập tin Zalo · Bấm để lưu về máy"
         };
-        let link_col = if pal.is_dark {
+        let link_col = if pal.is_dark && outgoing { pal.bubble_out_meta } else if pal.is_dark {
             Color32::from_rgb(97, 175, 239)
         } else {
             pal.primary
@@ -2998,8 +2990,8 @@ pub(super) fn render_message_body(
         return None;
     };
 
-    let link_col = if pal.is_dark {
-        Color32::from_rgb(97, 175, 239) // #61AFEF Zalo/Atom clean link blue
+    let link_col = if pal.is_dark && outgoing { pal.bubble_out_meta } else if pal.is_dark {
+        Color32::from_rgb(97, 175, 239)
     } else {
         pal.primary
     };
@@ -3072,20 +3064,18 @@ pub(super) fn render_message_body(
         .map(str::trim)
         .is_some_and(|d| !d.is_empty() && d != url);
     if !has_thumb && !has_title && !has_desc {
-        let url_col = url_link_color(pal);
+        let url_col = if pal.is_dark && msg.is_outgoing { pal.bubble_out_text } else { url_link_color(pal) };
         let hover_id = Id::new(("bare_link_hover", &msg.id, msg.ts));
         let was_hovered = ui
             .ctx()
             .data(|d| d.get_temp::<bool>(hover_id))
             .unwrap_or(false);
-        let mut rt = RichText::new(truncate_chars(&url, 110))
-            .size(13.8)
-            .color(url_col);
-        if was_hovered {
-            rt = rt.underline();
-        }
+        let mut job = egui::text::LayoutJob::simple(url.clone(), FontId::proportional(13.8), url_col, ui.available_width());
+        job.wrap.break_anywhere = true;
+        if was_hovered { for section in &mut job.sections { section.format.underline = Stroke::new(1.0_f32, url_col); } }
+        let galley = ui.fonts(|f| f.layout_job(job));
         let resp = ui
-            .add(egui::Label::new(rt).wrap().sense(Sense::click()))
+            .add(egui::Label::new(galley).sense(Sense::click()))
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(&url);
         if resp.hovered() != was_hovered {
@@ -3322,6 +3312,19 @@ fn bubble_shadow(fill: Color32) -> egui::epaint::Shadow {
     }
 }
 
+fn outgoing_status_color(delivery: crate::message_model::DeliveryState, pal: &ThemePalette) -> Color32 {
+    if pal.is_dark {
+        if delivery == crate::message_model::DeliveryState::Failed { Color32::from_rgb(127,29,29) } else { pal.bubble_out_meta }
+    } else {
+        match delivery {
+            crate::message_model::DeliveryState::Read => pal.primary,
+            crate::message_model::DeliveryState::Pending => pal.text_muted,
+            crate::message_model::DeliveryState::Failed => Color32::from_rgb(180,30,30),
+            _ => pal.bubble_out_meta,
+        }
+    }
+}
+
 pub(super) fn render_chat_bubble(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
@@ -3339,8 +3342,10 @@ pub(super) fn render_chat_bubble(
     reactor_name: &dyn Fn(&str) -> String,
 ) -> Option<BubbleAction> {
     let avail_w = ui.available_width();
-    let max_bubble_width = (avail_w * 0.72).clamp(140.0, 520.0);
-    let max_text_width = (max_bubble_width - 24.0).max(90.0);
+    let max_bubble_width = layout::bubble_width(avail_w);
+    let bubble_padding = (max_bubble_width * 0.15).min(16.0);
+    let max_text_width = (max_bubble_width - bubble_padding * 2.0).max(0.0);
+    if max_text_width < 1.0 { return None; }
     let has_sticker = is_sticker_message(msg).is_some();
     let call_card_opt = extract_call_card_view(msg);
     let is_call_card = call_card_opt.is_some();
@@ -3382,21 +3387,21 @@ pub(super) fn render_chat_bubble(
     } else if is_call_card {
         max_text_width.min(256.0)
     } else if has_voice_card {
-        max_text_width.min(292.0).max(210.0)
+        max_text_width.min(292.0)
     } else if is_photo_card {
         let thumb_u = photo_primary_url(msg).unwrap_or("");
         let tkey = format!("thumb_{}", crate::crypto::md5_hex(thumb_u));
         let photo_w = if let Some(tex) = sticker_textures.get(&tkey) {
             let [tw, th] = tex.size();
             if tw <= 2 || th <= 2 {
-                max_text_width.clamp(180.0, 260.0)
+                max_text_width.min(260.0)
             } else {
                 let tw_f = tw as f32;
                 let th_f = th as f32;
-                let max_w = max_text_width.clamp(220.0, 360.0);
+                let max_w = max_text_width.min(360.0);
                 let max_h = 340.0_f32;
                 let scale = (max_w / tw_f).min(max_h / th_f).min(1.0);
-                (tw_f * scale).clamp(160.0, max_w).ceil()
+                (tw_f * scale).min(max_w).max(0.0).ceil()
             }
         } else {
             max_text_width.clamp(200.0, 280.0)
@@ -3405,7 +3410,7 @@ pub(super) fn render_chat_bubble(
             let cap_w = ui.fonts(|f| {
                 f.layout(
                     cap_str.to_string(),
-                    FontId::proportional(15.2),
+                    FontId::proportional(14.0),
                     Color32::WHITE,
                     max_text_width,
                 )
@@ -3498,7 +3503,7 @@ pub(super) fn render_chat_bubble(
             ui.fonts(|f| {
                 f.layout(
                     display_str,
-                    FontId::proportional(15.2),
+                    FontId::proportional(14.0),
                     Color32::WHITE,
                     max_text_width,
                 )
@@ -3565,16 +3570,17 @@ pub(super) fn render_chat_bubble(
             + 4.0
     };
 
+    let content_width = content_width.min(max_text_width);
     let h_margin = if has_sticker || is_frameless_photo {
         2.0_f32
     } else {
-        12.0_f32
+        bubble_padding
     };
-    // Zalo PC bubble: 12px padding all round.
+    // Padding stays inside the measured bubble width.
     let v_margin = if has_sticker || is_frameless_photo {
         2.0_f32
     } else {
-        12.0_f32
+        10.0_f32
     };
     let total_bubble_w = content_width + h_margin * 2.0;
 
@@ -3613,7 +3619,7 @@ pub(super) fn render_chat_bubble(
                 } else {
                     Stroke::NONE
                 };
-                let rounding = Rounding::same(6.0);
+                let rounding = Rounding { nw:16.0,ne:if prev_same_sender {16.0}else{4.0},sw:16.0,se:16.0 };
 
                 let mut card_action = None;
                 let mut quote_action = None;
@@ -3659,14 +3665,14 @@ pub(super) fn render_chat_bubble(
                                 let (status_str, status_col) = if is_latest_outgoing {
                                     match msg.delivery {
                                         crate::message_model::DeliveryState::Read => {
-                                            (format!("{} · Đã xem", msg.time), pal.primary)
+                                            (format!("{} · Đã xem", msg.time), outgoing_status_color(msg.delivery, pal))
                                         }
                                         crate::message_model::DeliveryState::Pending => {
-                                            (format!("{} · Đang gửi…", msg.time), pal.text_muted)
+                                            (format!("{} · Đang gửi…", msg.time), outgoing_status_color(msg.delivery, pal))
                                         }
                                         crate::message_model::DeliveryState::Failed => (
                                             format!("{} · Lỗi gửi", msg.time),
-                                            Color32::from_rgb(239, 68, 68),
+                                            outgoing_status_color(msg.delivery, pal),
                                         ),
                                         _ => {
                                             (format!("{} · Đã nhận", msg.time), pal.bubble_out_meta)
@@ -3675,10 +3681,15 @@ pub(super) fn render_chat_bubble(
                                 } else {
                                     (msg.time.clone(), pal.bubble_out_meta)
                                 };
-                                ui.label(RichText::new(status_str).size(12.0).color(status_col));
+                                ui.label(RichText::new(status_str).size(12.0).color(if is_call_card && pal.is_dark { pal.text_secondary } else { status_col }));
                             }
                         });
                     });
+                if !has_sticker && !is_frameless_photo {
+                    let mut bubble_neon = pal.neon;
+                    bubble_neon.brightness /= 2;
+                    appearance::paint_glow(ui.painter(), fr.response.rect.shrink(1.0), 16.0, bubble_neon, pal.is_dark);
+                }
                 if let Some(selecting) = multi_select_overlay(ui, &fr.response, msg, pal) {
                     return selecting;
                 }
@@ -3763,7 +3774,7 @@ pub(super) fn render_chat_bubble(
             } else {
                 Stroke::NONE
             };
-            let rounding = Rounding::same(6.0);
+            let rounding = Rounding { nw:if prev_same_sender {16.0}else{4.0},ne:16.0,sw:16.0,se:16.0 };
 
             ui.vertical(|ui| {
                 ui.set_max_width(total_bubble_w);
@@ -4392,9 +4403,9 @@ pub(super) fn bubble_context_menu(
                     let more_key = Id::new(("bubble_menu_more", &this_key));
                     let row = ui.add(
                         egui::Button::new(
-                            RichText::new(format!("{}   Tuỳ chọn khác", lucide::SLIDERS))
+                            icons::mixed_label(ui, RichText::new(format!("{}   Tuỳ chọn khác", lucide::SLIDERS))
                                 .size(13.0)
-                                .color(pal.text_primary),
+                                .color(pal.text_primary)),
                         )
                         .stroke(Stroke::NONE)
                         .rounding(Rounding::same(7.0))
@@ -4713,7 +4724,7 @@ pub(super) fn render_reactions(
                 .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(lucide::STAR)
+                            RichText::new(lucide::STAR).font(icons::font_id(16.0))
                                 .size(11.0)
                                 .color(Color32::from_rgb(234, 179, 8))
                                 .strong(),
@@ -5470,5 +5481,38 @@ mod md_block_tests {
         assert_eq!(parse_ordered_item("- bullet"), None);
         assert_eq!(parse_ordered_item("1.missing space"), None);
         assert_eq!(parse_ordered_item("1234. too long"), None);
+    }
+}
+
+#[cfg(test)]
+mod cyberpunk_regressions {
+    use super::*;
+    fn luminance(c:Color32)->f32 {
+        let linear=|n:u8| {let v=n as f32/255.0;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
+        linear(c.r())*0.2126+linear(c.g())*0.7152+linear(c.b())*0.0722
+    }
+    #[test] fn every_outgoing_status_is_readable_on_mauve() {
+        let pal=ThemePalette::dark();let bg=luminance(pal.bubble_out_bg);
+        for state in [crate::message_model::DeliveryState::Read,crate::message_model::DeliveryState::Pending,crate::message_model::DeliveryState::Failed,crate::message_model::DeliveryState::Delivered] {
+            let ink=luminance(outgoing_status_color(state,&pal));assert!((bg.max(ink)+0.05)/(bg.min(ink)+0.05)>=4.5);
+        }
+    }
+    #[test] fn narrow_media_cards_do_not_panic_or_expand_row() {
+        for kind in 0..6 {
+            let loaded = kind == 1;
+            let ctx=egui::Context::default(); setup_custom_fonts(&ctx); let mut cache=media_cache::TextureCache::default();
+            let url="https://test.zdn.vn/photo.jpg";
+            if loaded { let texture=ctx.load_texture("synthetic",egui::ColorImage::new([640,480],Color32::WHITE),Default::default());cache.insert(format!("thumb_{}",crate::crypto::md5_hex(url)),texture); }
+            let msg=ChatMessage {text:match kind { 2=>"Cuộc gọi đi (42s)".into(),3=>format!("[Tập tin] {}.pdf","abcdefghij".repeat(30)),4=>format!("Đây là tin nhắn tiếng Việt có dấu. https://example.invalid/{}", "abcdefghij".repeat(50)),5=>"[Tin nhắn thoại]".into(),_=>"[Hình ảnh]".into() },link_src:(kind<2).then(||"Hình ảnh Zalo".into()),link_url:loaded.then(||url.into()),is_outgoing:true,..Default::default()};
+            for _ in 0..2 {
+                let _=ctx.run(egui::RawInput {screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(240.0,600.0))),..Default::default()},|ctx| {
+                    egui::CentralPanel::default().show(ctx,|ui| {
+                        let available=ui.available_width();
+                        render_chat_bubble(ui,&msg,false,false,true,false,"Fixture",None,&ThemePalette::dark(),&cache,&mut media_cache::PendingImages::default(),&HashMap::new(),0,&|id|id.to_string());
+                        assert!(ui.min_rect().width()<=available+1.0,"row expanded: {} > {}",ui.min_rect().width(),available);
+                    });
+                });
+            }
+        }
     }
 }

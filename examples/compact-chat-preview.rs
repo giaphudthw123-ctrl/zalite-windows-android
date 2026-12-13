@@ -12,6 +12,10 @@ impl eframe::App for Preview {
         if ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        if std::env::args().any(|a| a == "--atlas") {
+            zalo_rust::gui::render_preview_icon_atlas(ctx);
+            return;
+        }
         if self.burst && self.started.elapsed() >= Duration::from_secs(5) {
             self.app.preview_burst(ctx, 1000);
             self.burst = false;
@@ -53,8 +57,9 @@ fn main() -> anyhow::Result<()> {
     std::env::set_current_dir(data)?;
     let burst = std::env::args().any(|a| a == "--burst");
     let options = eframe::NativeOptions {
+        persist_window: false,
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
+            .with_inner_size(if std::env::args().any(|a|a=="--tiny") { [640.0,540.0] } else if std::env::args().any(|a|a=="--small") { [800.0,600.0] } else { [1280.0,800.0] })
             .with_decorations(false)
             .with_title("Zalite — Offline preview"),
         ..Default::default()

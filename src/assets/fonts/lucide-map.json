@@ -1,0 +1,282 @@
+[
+  {
+    "constant": "CONTACT",
+    "codepoint": "e09c",
+    "glyph": "contact"
+  },
+  {
+    "constant": "SEARCH",
+    "codepoint": "e151",
+    "glyph": "search"
+  },
+  {
+    "constant": "REFRESH",
+    "codepoint": "e145",
+    "glyph": "refresh-cw"
+  },
+  {
+    "constant": "SMILE",
+    "codepoint": "e164",
+    "glyph": "face-slightly-smiling"
+  },
+  {
+    "constant": "SEND",
+    "codepoint": "e4f2",
+    "glyph": "send-horizonal"
+  },
+  {
+    "constant": "SUN",
+    "codepoint": "e178",
+    "glyph": "sun"
+  },
+  {
+    "constant": "MOON",
+    "codepoint": "e11e",
+    "glyph": "moon"
+  },
+  {
+    "constant": "PHONE",
+    "codepoint": "e133",
+    "glyph": "phone"
+  },
+  {
+    "constant": "PHONE_CALL",
+    "codepoint": "e134",
+    "glyph": "phone-call"
+  },
+  {
+    "constant": "PHONE_OFF",
+    "codepoint": "e138",
+    "glyph": "phone-off"
+  },
+  {
+    "constant": "VIDEO",
+    "codepoint": "e1a5",
+    "glyph": "video"
+  },
+  {
+    "constant": "VIDEO_OFF",
+    "codepoint": "e1a6",
+    "glyph": "video-off"
+  },
+  {
+    "constant": "CAMERA",
+    "codepoint": "e064",
+    "glyph": "camera"
+  },
+  {
+    "constant": "IMAGE",
+    "codepoint": "e0f6",
+    "glyph": "image"
+  },
+  {
+    "constant": "PAPERCLIP",
+    "codepoint": "e12d",
+    "glyph": "paperclip"
+  },
+  {
+    "constant": "CHECK",
+    "codepoint": "e06c",
+    "glyph": "check"
+  },
+  {
+    "constant": "CHECK_CHECK",
+    "codepoint": "e38e",
+    "glyph": "check-check"
+  },
+  {
+    "constant": "MESSAGE_SQUARE",
+    "codepoint": "e117",
+    "glyph": "message-square"
+  },
+  {
+    "constant": "USERS",
+    "codepoint": "e1a4",
+    "glyph": "users"
+  },
+  {
+    "constant": "USER_PLUS",
+    "codepoint": "e1a2",
+    "glyph": "user-plus"
+  },
+  {
+    "constant": "CLOUD",
+    "codepoint": "e088",
+    "glyph": "cloud"
+  },
+  {
+    "constant": "SETTINGS",
+    "codepoint": "e154",
+    "glyph": "settings"
+  },
+  {
+    "constant": "PANEL_RIGHT",
+    "codepoint": "e431",
+    "glyph": "panel-right"
+  },
+  {
+    "constant": "PIN",
+    "codepoint": "e259",
+    "glyph": "pin"
+  },
+  {
+    "constant": "COPY",
+    "codepoint": "e09e",
+    "glyph": "copy"
+  },
+  {
+    "constant": "STAR",
+    "codepoint": "e176",
+    "glyph": "star"
+  },
+  {
+    "constant": "GLOBE",
+    "codepoint": "e0e8",
+    "glyph": "globe"
+  },
+  {
+    "constant": "LINK",
+    "codepoint": "e102",
+    "glyph": "link"
+  },
+  {
+    "constant": "EXTERNAL_LINK",
+    "codepoint": "e0b9",
+    "glyph": "external-link"
+  },
+  {
+    "constant": "X",
+    "codepoint": "e1b2",
+    "glyph": "x"
+  },
+  {
+    "constant": "PLUS",
+    "codepoint": "e13d",
+    "glyph": "plus"
+  },
+  {
+    "constant": "MINUS",
+    "codepoint": "e11c",
+    "glyph": "minus"
+  },
+  {
+    "constant": "STORE",
+    "codepoint": "e3e4",
+    "glyph": "store"
+  },
+  {
+    "constant": "FLAME",
+    "codepoint": "e0d2",
+    "glyph": "flame"
+  },
+  {
+    "constant": "SPARKLES",
+    "codepoint": "e412",
+    "glyph": "sparkles"
+  },
+  {
+    "constant": "BAN",
+    "codepoint": "e051",
+    "glyph": "ban"
+  },
+  {
+    "constant": "MIC",
+    "codepoint": "e118",
+    "glyph": "mic"
+  },
+  {
+    "constant": "MIC_OFF",
+    "codepoint": "e119",
+    "glyph": "mic-off"
+  },
+  {
+    "constant": "LOG_OUT",
+    "codepoint": "e10e",
+    "glyph": "log-out"
+  },
+  {
+    "constant": "FILE_TEXT",
+    "codepoint": "e0cc",
+    "glyph": "file-text"
+  },
+  {
+    "constant": "FILM",
+    "codepoint": "e0d0",
+    "glyph": "film"
+  },
+  {
+    "constant": "SHIELD_CHECK",
+    "codepoint": "e1ff",
+    "glyph": "shield-check"
+  },
+  {
+    "constant": "LOCK",
+    "codepoint": "e10b",
+    "glyph": "lock"
+  },
+  {
+    "constant": "BELL",
+    "codepoint": "e059",
+    "glyph": "bell"
+  },
+  {
+    "constant": "PAINTBRUSH",
+    "codepoint": "e2e7",
+    "glyph": "paintbrush"
+  },
+  {
+    "constant": "SLIDERS",
+    "codepoint": "e29a",
+    "glyph": "sliders-horizontal"
+  },
+  {
+    "constant": "FOLDER_OPEN",
+    "codepoint": "e247",
+    "glyph": "folder-open"
+  },
+  {
+    "constant": "CHEVRON_RIGHT",
+    "codepoint": "e06f",
+    "glyph": "chevron-right"
+  },
+  {
+    "constant": "CHEVRON_DOWN",
+    "codepoint": "e06d",
+    "glyph": "chevron-down"
+  },
+  {
+    "constant": "USER",
+    "codepoint": "e19f",
+    "glyph": "user"
+  },
+  {
+    "constant": "NEWSPAPER",
+    "codepoint": "e348",
+    "glyph": "newspaper"
+  },
+  {
+    "constant": "QUOTE",
+    "codepoint": "e239",
+    "glyph": "quote"
+  },
+  {
+    "constant": "FORWARD",
+    "codepoint": "e229",
+    "glyph": "forward"
+  },
+  {
+    "constant": "SHARE_2",
+    "codepoint": "e156",
+    "glyph": "share-2"
+  },
+  {
+    "constant": "TRASH_2",
+    "codepoint": "e18e",
+    "glyph": "trash-2"
+  },
+  {
+    "constant": "INFO",
+    "codepoint": "e0f9",
+    "glyph": "info"
+  }
+]

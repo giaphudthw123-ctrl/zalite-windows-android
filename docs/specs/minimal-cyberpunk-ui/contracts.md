@@ -41,7 +41,7 @@ hoặc sai kiểu fallback riêng neon. RGB sai shape/kênh JSON ngoài0..255 fa
 riêng neon; input RGB trên UI clamp trước cập nhật draft.
 
 UI draft `NeonEditorState { draft: NeonSettings, last_committed: NeonSettings,
-hex_draft: String, error: Option<ColorInputError>, dirty: bool }` không serialize.
+hex_draft: String, error: Option<ColorInputError>, save_error: Option<&'static str> }` không serialize.
 Khởi tạo bằng cấu hình đã lưu. Preview dùng draft, AppSettings.neon chỉ thay đổi
 khi bấm “Áp dụng”. Draft HEX sai không cập nhật draft color hợp lệ cuối, đồng
 thời disable Apply, lỗi “Màu HEX cần 6 ký tự, ví dụ #CBA6F7.”
@@ -52,7 +52,7 @@ vì popup có vùng tương tác riêng. Mọi toggle/preset/RGB/slider/reset ch
 “Áp dụng” với dirty+valid → copy draft vào AppSettings.neon → settings.save()
 qua SaveAppSettings cũ đúng1lần. Test nhiều changed events khi kéo/keyboard edit
 phải sinh0lệnh save trước Apply và1lệnh sau Apply; click lại không thay đổi=0lệnh.
-Dirty dựa trên so sánh draft với last_committed, không chỉ cờ widget.changed.
+Dirty được tính bằng method dirty(), dựa trên so sánh draft với last_committed, không chỉ cờ widget.changed.
 Hủy/đóng → bỏ draft và phục hồi cached style đã commit. Reset đặt draft default,
 cần Apply. Hex Enter chỉ xác nhận field; không tự ghi file.
 
@@ -77,24 +77,15 @@ pub(super) struct SidebarRowRects {
 pub(super) fn sidebar_row_rects(row: egui::Rect, trailing_width: f32)
     -> SidebarRowRects;
 
-pub(super) struct HeaderMetrics {
-    pub leading_width: f32,       // avatar + its padding
-    pub title_min_width: f32,     // default64pt, measured/validated by caller
-    pub full_actions_width: f32,
-    pub compact_actions_width: f32,
-    pub primary_actions_width: f32,
-    pub overflow_button_width: f32,
-    pub gap: f32,
+pub(super) struct HeaderActions {
+    pub compact_zavi: bool,
+    pub video_width: f32,
+    pub full_width: f32,
+    pub title_width: f32,
+    pub overflow: bool,
 }
-pub(super) enum HeaderMode { Full, CompactZavi, OverflowSecondary, OverflowAll }
-pub(super) struct HeaderLayout {
-    pub avatar: egui::Rect,
-    pub title: egui::Rect,
-    pub actions: egui::Rect,
-    pub mode: HeaderMode,
-}
-pub(super) fn header_layout(bounds: egui::Rect, metrics: HeaderMetrics)
-    -> HeaderLayout;
+pub(super) fn header_actions(available: f32, zavi_label_width: f32,
+    is_group: bool, gap: f32) -> HeaderActions;
 
 pub(super) fn elided_label(ui: &mut egui::Ui, text: &str,
     rect: egui::Rect, font: egui::FontId, color: egui::Color32)
@@ -106,15 +97,12 @@ Rect hợp lệ, width/height không âm, contained trong parent, text không gi
 trailing/action. Incoming available invalid/nonfinite normalize về0; emptyrect
 không paint, không panic. elided_label dùng galley max1row+ellipsis, clip đúng
 rect, hover tooltip nội dung đầy đủ khi bịrút; không cắt UTF-8 bằng byte index.
-Header metrics được đo từ label/font/spacing thực tế; full→compact→overflow
-và overflow-all là bốn ứng viên. Bounds gồm toàn bộ avatar/title/actions;
-mode được chọn theo tổng metrics thực tế và title_min_width. Ưu tiên giữ
-ít nhất title64pt khi đủ rộng, sau đó avatar;
-viewport cực hẹp chỉ còn overflow button+title có thể0, avatar được ẩn.
-Overflow luôn chứa mọi action bị chuyển, bao gồm tìm/gọi nếu cực hẹp; không
-để một strip có min-width vượt parent. Bounds thấp hơn hitbox tối thiểu phải
-báo unsupported fixture thay vì giả nghiệm thu nút dùng được; app tối thiểu
-240pt nội dung header để đạt acceptance. Không đơn giản crop buttons.
+Implementation: avatar được allocate riêng trước, `available` là phần còn
+lại. Helper đo label thực tế, thu Zavi thành icon khi cần, sau đó chuyển cả
+strip vào menu nếu không còn title96pt. Dùng chung closure callback cho strip
+và menu để không nhân đôi luồng gọi/tìm/thông tin. Không cần trạng thái
+OverflowSecondary riêng; mọi action vẫn truy cập được trong menu. Đây là
+điều chỉnh contract sau triển khai, không thay callback/nghiệp vụ.
 Bubble width=clamp available*0.70 trong0..min(available,520), padding phải giảm
 khi không đủ; tuyệt đối không ép min cố định lớn hơn available.
 
