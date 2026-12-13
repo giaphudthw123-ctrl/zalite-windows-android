@@ -677,6 +677,48 @@ pub(super) fn finalize_clipboard_rgba_image(
 /// 3. `CF_DIB` (`8`) / `CF_DIBV5` (`17`) 24-bit & 32-bit bitmaps (`BI_RGB` & `BI_BITFIELDS`)
 pub(super) fn read_clipboard_image_to_png(
 ) -> Option<(std::path::PathBuf, u32, u32, egui::ColorImage)> {
+    match read_clipboard_image()? {
+        ClipboardImage::Pixels(rgba) => finalize_clipboard_rgba_image(rgba),
+        ClipboardImage::File(path) => {
+            let rgba = decode_clipboard_image(image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?)?;
+            let (width, height) = rgba.dimensions();
+            let thumb = image::imageops::thumbnail(&rgba, 240, 240);
+            let (tw, th) = thumb.dimensions();
+            Some((path, width, height, egui::ColorImage::from_rgba_unmultiplied(
+                [tw as usize, th as usize], thumb.as_raw(),
+            )))
+        }
+    }
+}
+
+/// Clipboard contents kept in memory until the caller chooses how to store them.
+pub(super) enum ClipboardImage {
+    Pixels(image::RgbaImage),
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    File(std::path::PathBuf),
+}
+
+fn decode_clipboard_image<R: std::io::BufRead + std::io::Seek>(
+    mut reader: image::ImageReader<R>,
+) -> Option<image::RgbaImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(100_000_000);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    (u64::from(image.width()) * u64::from(image.height()) <= 25_000_000)
+        .then(|| image.into_rgba8())
+}
+
+fn decode_clipboard_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format().ok()?;
+    decode_clipboard_image(reader)
+}
+
+/// Read pixels or a copied image file using the native clipboard formats.
+pub(super) fn read_clipboard_image() -> Option<ClipboardImage> {
     #[cfg(target_os = "windows")]
     {
         const CF_DIB: u32 = 8;
@@ -740,12 +782,12 @@ pub(super) fn read_clipboard_image_to_png(
                     if !hmem.is_null() {
                         let ptr = GlobalLock(hmem);
                         let len = GlobalSize(hmem);
-                        if !ptr.is_null() && len > 8 {
+                        if !ptr.is_null() && (9..=20 * 1024 * 1024).contains(&len) {
                             let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
                             GlobalUnlock(hmem);
-                            if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                            if let Some(rgba) = decode_clipboard_bytes(&bytes) {
                                 CloseClipboard();
-                                return finalize_clipboard_rgba_image(dyn_img.to_rgba8());
+                                return Some(ClipboardImage::Pixels(rgba));
                             }
                         } else if !ptr.is_null() {
                             GlobalUnlock(hmem);
@@ -764,22 +806,8 @@ pub(super) fn read_clipboard_image_to_png(
                     if chars > 0 && chars < buf.len() {
                         let file_path =
                             std::path::PathBuf::from(String::from_utf16_lossy(&buf[..chars]));
-                        if let Ok(dyn_img) = image::open(&file_path) {
-                            CloseClipboard();
-                            let rgba = dyn_img.to_rgba8();
-                            let (width, height) = rgba.dimensions();
-                            let thumb = if width > 240 || height > 240 {
-                                image::imageops::thumbnail(&rgba, 240, 240)
-                            } else {
-                                rgba
-                            };
-                            let (tw, th) = thumb.dimensions();
-                            let col_img = egui::ColorImage::from_rgba_unmultiplied(
-                                [tw as usize, th as usize],
-                                thumb.as_raw(),
-                            );
-                            return Some((file_path, width, height, col_img));
-                        }
+                        CloseClipboard();
+                        return Some(ClipboardImage::File(file_path));
                     }
                 }
             }
@@ -811,7 +839,7 @@ pub(super) fn read_clipboard_image_to_png(
                     CloseClipboard();
                     return crate::clipboard_dib::decode_dib(&bytes)
                         .ok()
-                        .and_then(finalize_clipboard_rgba_image);
+                        .map(ClipboardImage::Pixels);
                 }
             }
 
@@ -822,7 +850,7 @@ pub(super) fn read_clipboard_image_to_png(
     #[cfg(target_os = "macos")]
     {
         // In-process NSPasteboard read: no osascript subprocess on every paste.
-        super::macos_clipboard::read_image().and_then(finalize_clipboard_rgba_image)
+        super::macos_clipboard::read_image().map(ClipboardImage::Pixels)
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -836,8 +864,8 @@ pub(super) fn read_clipboard_image_to_png(
         ] {
             if let Ok(out) = std::process::Command::new(prog).args(args).output() {
                 if out.status.success() && out.stdout.len() > 8 {
-                    if let Ok(dyn_img) = image::load_from_memory(&out.stdout) {
-                        return finalize_clipboard_rgba_image(dyn_img.to_rgba8());
+                    if let Some(rgba) = decode_clipboard_bytes(&out.stdout) {
+                        return Some(ClipboardImage::Pixels(rgba));
                     }
                 }
             }
@@ -3749,9 +3777,7 @@ pub(super) fn render_chat_bubble(
                         });
                     });
                 if !has_sticker && !is_frameless_photo {
-                    let mut bubble_neon = pal.neon;
-                    bubble_neon.brightness /= 2;
-                    appearance::paint_glow(ui.painter(), fr.response.rect.shrink(1.0), 16.0, bubble_neon, pal.is_dark);
+                    appearance::paint_glow(ui.painter(), fr.response.rect.shrink(1.0), 16.0, pal.neon, pal.is_dark);
                 }
                 let reaction_action = render_bubble_footer(
                     ui, fr.response.rect, msg, is_latest_outgoing, pal, emoji_textures, reactor_name,
@@ -3895,6 +3921,9 @@ pub(super) fn render_chat_bubble(
                             }
                         });
                     });
+                if !has_sticker && !is_frameless_photo {
+                    appearance::paint_glow(ui.painter(),fr.response.rect.shrink(1.0),16.0,pal.neon,pal.is_dark);
+                }
                 let reaction_action = render_bubble_footer(
                     ui, fr.response.rect, msg, is_latest_outgoing, pal, emoji_textures, reactor_name,
                 );

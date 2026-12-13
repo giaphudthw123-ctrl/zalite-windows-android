@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 const IMAGE_DIRECTORY: &str = "quick-message-images";
@@ -219,6 +219,14 @@ pub fn import_image(root: &Path, source: &Path) -> Result<String> {
         bail!("Ảnh đính kèm không được lớn hơn 20 MiB");
     }
 
+    import_encoded_image(root, &bytes)
+}
+
+fn import_encoded_image(root: &Path, bytes: &[u8]) -> Result<String> {
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        bail!("Ảnh đính kèm không được lớn hơn 20 MiB");
+    }
+
     let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .context("Không nhận diện được định dạng ảnh")?;
@@ -250,6 +258,37 @@ pub fn import_image(root: &Path, source: &Path) -> Result<String> {
         crate::data_dir::ensure_private_file(&destination)?;
     }
     Ok(relative)
+}
+
+struct BoundedPngBuffer(Vec<u8>);
+impl Write for BoundedPngBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.0.len().saturating_add(bytes.len()) as u64 > MAX_IMAGE_BYTES {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "Ảnh sau khi mã hóa lớn hơn 20 MiB"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// Copy a clipboard RGBA image into managed storage without an intermediate user file.
+///
+/// # Errors
+/// Rejects invalid dimensions/byte lengths, oversized encodings and unsafe storage paths.
+pub fn import_rgba_image(root: &Path, width: usize, height: usize, rgba: &[u8]) -> Result<String> {
+    use image::ImageEncoder;
+    let pixels = width.checked_mul(height).filter(|pixels| *pixels > 0)
+        .ok_or_else(|| anyhow::anyhow!("Kích thước ảnh Clipboard không hợp lệ"))?;
+    if pixels as u64 > MAX_IMAGE_PIXELS { bail!("Ảnh Clipboard có quá nhiều điểm ảnh"); }
+    if pixels.checked_mul(4) != Some(rgba.len()) { bail!("Dữ liệu ảnh Clipboard không hợp lệ"); }
+    let (width,height) = (u32::try_from(width)?,u32::try_from(height)?);
+    let mut png=BoundedPngBuffer(Vec::new());
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(rgba,width,height,image::ExtendedColorType::Rgba8)
+        .context("Không thể mã hóa ảnh Clipboard trong giới hạn 20 MiB")?;
+    import_encoded_image(root,&png.0)
 }
 
 /// Remove one managed image without following symbolic links outside app storage.
@@ -485,5 +524,32 @@ mod tests {
         assert_eq!(sanitized[0].content.chars().count(), MAX_CONTENT_CHARS);
         assert_eq!(sanitized[0].group.len(), MAX_GROUP_CHARS);
         assert!(sanitized.iter().all(|item| item.shortcut != "empty"));
+    }
+}
+
+#[cfg(test)]
+mod clipboard_image_tests {
+    use super::*;
+    #[test]
+    fn copied_rgba_becomes_a_private_managed_png_without_a_source_file() {
+        let temp=crate::data_dir::PrivateTempDir::new("quick-clipboard-test").unwrap();
+        let rgba=[12,34,56,255,90,80,70,255];
+        let path=import_rgba_image(temp.path(),2,1,&rgba).unwrap();
+        let same=import_rgba_image(temp.path(),2,1,&rgba).unwrap();
+        assert_eq!(path,same);
+        let file=managed_image_path(temp.path(),&path).unwrap();
+        assert_eq!(image::open(&file).unwrap().to_rgba8().as_raw(),&rgba);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,0o600);
+        }
+    }
+    #[test]
+    fn invalid_clipboard_dimensions_and_bytes_do_not_create_files() {
+        let temp=crate::data_dir::PrivateTempDir::new("quick-clipboard-invalid").unwrap();
+        for (width,height,bytes) in [(0,1,&[][..]),(usize::MAX,2,&[][..]),(50000,50000,&[][..]),(2,2,&[1,2,3][..])] {
+            assert!(import_rgba_image(temp.path(),width,height,bytes).is_err());
+        }
+        assert!(!temp.path().join(IMAGE_DIRECTORY).exists());
     }
 }

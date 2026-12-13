@@ -294,6 +294,19 @@ pub enum WorkerCmd {
     PickQuickMessageImage {
         request_id: u64,
     },
+    PasteQuickMessageImage {
+        owner_uid: String,
+        request_id: u64,
+    },
+    LoadOwnProfile {
+        owner_uid: String,
+        request_id: u64,
+    },
+    SaveOwnProfile {
+        owner_uid: String,
+        request_id: u64,
+        draft: crate::profile::ProfileDraft,
+    },
     PickCatalogImage {
         account: String,
         request_id: u64,
@@ -3395,6 +3408,55 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 ctx_clone.request_repaint();
                             });
                         }
+                        WorkerCmd::LoadOwnProfile { owner_uid, request_id } => {
+                            let request = session.lock().await.clone();
+                            let live = session.clone();
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let mut result = if request.login.as_ref().is_some_and(|login| login.uin == owner_uid) {
+                                    crate::profile::fetch_editable_self(&request).await.map_err(|error| error.to_string())
+                                } else { Err("Tài khoản đã thay đổi. Hãy mở lại hồ sơ.".into()) };
+                                if !same_active_login(&*live.lock().await, &request) {
+                                    result = Err("Phiên đăng nhập đã thay đổi. Hãy mở lại hồ sơ.".into());
+                                }
+                                let _ = tx.send(GuiEvent::OwnProfileLoaded { owner_uid, request_id, result });
+                                ctx.request_repaint();
+                            });
+                        }
+                        WorkerCmd::SaveOwnProfile { owner_uid, request_id, draft } => {
+                            let request = session.lock().await.clone();
+                            let live = session.clone();
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let result = async {
+                                    if !request.login.as_ref().is_some_and(|login| login.uin == owner_uid) {
+                                        anyhow::bail!("Tài khoản đã thay đổi. Hãy tải lại hồ sơ.");
+                                    }
+                                    // Re-read Business fields immediately before writing, not from an old UI draft.
+                                    let snapshot = crate::profile::fetch_editable_self(&request).await?;
+                                    if !same_active_login(&*live.lock().await, &request) {
+                                        anyhow::bail!("Phiên đăng nhập đã thay đổi. Hãy tải lại hồ sơ.");
+                                    }
+                                    crate::profile::update_self(&request, &snapshot, &draft).await?;
+                                    // A refresh error after the ACK must never cause another write.
+                                    let refreshed = crate::profile::fetch_editable_self(&request).await.ok();
+                                    let mut active = live.lock().await;
+                                    if same_active_login(&active, &request) {
+                                        if let (Some(profile), Some(login)) = (&refreshed, active.login.as_mut()) {
+                                            login.display_name = profile.name.clone();
+                                        }
+                                    }
+                                    Ok::<_, anyhow::Error>(refreshed)
+                                }.await.map_err(|error| error.to_string());
+                                if !same_active_login(&*live.lock().await, &request) {
+                                    return;
+                                }
+                                let _ = tx.send(GuiEvent::OwnProfileSaved { owner_uid, request_id, result });
+                                ctx.request_repaint();
+                            });
+                        }
                         WorkerCmd::PickQuickMessageImage { request_id } => {
                             let gui_tx_clone = gui_tx.clone();
                             tokio::spawn(async move {
@@ -3411,9 +3473,37 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 .await
                                 .unwrap_or_else(|error| Err(error.to_string()));
                                 let _ = gui_tx_clone.send(GuiEvent::QuickMessageImagePicked {
+                                    owner_uid: None,
                                     request_id,
                                     result,
                                 });
+                            });
+                        }
+                        WorkerCmd::PasteQuickMessageImage { owner_uid, request_id } => {
+                            let active = session.lock().await.login.as_ref().map(|login| login.uin.clone()).unwrap_or_default();
+                            let root = std::env::current_dir().map_err(|_| "Không xác định được thư mục dữ liệu".to_string());
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let result = if active != owner_uid || active.is_empty() {
+                                    Err("Tài khoản đã thay đổi, hãy dán lại ảnh".into())
+                                } else {
+                                    tokio::task::spawn_blocking(move || {
+                                        let root = root?;
+                                        let imported = match read_clipboard_image() {
+                                            Some(ClipboardImage::Pixels(image)) => crate::quick_messages::import_rgba_image(
+                                                &root, image.width() as usize, image.height() as usize, image.as_raw(),
+                                            ),
+                                            Some(ClipboardImage::File(path)) => crate::quick_messages::import_image(&root, &path),
+                                            None => return Err("Clipboard chưa có ảnh để dán".into()),
+                                        };
+                                        imported.map(Some).map_err(|error| error.to_string())
+                                    }).await.unwrap_or_else(|_| Err("Không thể đọc ảnh Clipboard".into()))
+                                };
+                                let _ = tx.send(GuiEvent::QuickMessageImagePicked {
+                                    owner_uid: Some(owner_uid), request_id, result,
+                                });
+                                ctx.request_repaint();
                             });
                         }
                         WorkerCmd::PickCatalogImage { account, request_id } => {

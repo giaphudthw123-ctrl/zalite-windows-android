@@ -38,6 +38,9 @@ mod incoming;
 mod appearance;
 mod icons;
 mod layout;
+mod keyboard;
+mod keyboard_settings;
+mod profile_editor;
 mod productivity;
 mod reactions_dialog;
 mod stickers;
@@ -157,7 +160,18 @@ pub enum GuiEvent {
         thread_id: String,
         msg: ChatMessage,
     },
+    OwnProfileLoaded {
+        owner_uid: String,
+        request_id: u64,
+        result: Result<crate::profile::EditableSelfProfile,String>,
+    },
+    OwnProfileSaved {
+        owner_uid: String,
+        request_id: u64,
+        result: Result<Option<crate::profile::EditableSelfProfile>,String>,
+    },
     QuickMessageImagePicked {
+        owner_uid: Option<String>,
         request_id: u64,
         result: Result<Option<String>, String>,
     },
@@ -568,6 +582,7 @@ enum SettingsTab {
     Appearance,
     Notifications,
     Messages,
+    Keyboard,
     Utilities,
     Update,
 }
@@ -610,6 +625,9 @@ struct AppSettings {
     enable_notifications: bool,
     play_notification_sound: bool,
     // 5. Tin nhắn
+    #[serde(default)]
+    keyboard: keyboard_settings::KeyboardPreferences,
+    local_profile_names: HashMap<String, String>,
     quick_messages_enabled: bool,
     quick_messages: Vec<crate::quick_messages::QuickMessage>,
     hidden_chat_pin_enabled: bool,
@@ -682,6 +700,8 @@ impl Default for AppSettings {
             use_avatar_as_wallpaper: false,
             enable_notifications: true,
             play_notification_sound: true,
+            keyboard: Default::default(),
+            local_profile_names: HashMap::new(),
             quick_messages_enabled: true,
             quick_messages: Vec::new(),
             hidden_chat_pin_enabled: true,
@@ -800,6 +820,9 @@ pub struct ZaloGuiApp {
     dark_mode: bool,
     cached_palette: ThemePalette,
     neon_editor: Option<appearance::NeonEditorState>,
+    keyboard_editor: Option<keyboard_settings::KeyboardEditorState>,
+    telex_state: crate::vietnamese_input::TelexState,
+    own_profile: profile_editor::ProfileEditorState,
     theme_dirty: bool,
 
     // Session state
@@ -874,6 +897,7 @@ pub struct ZaloGuiApp {
 
     info_drawer_open: bool,
     profile_menu_open: bool,
+    profile_menu_anchor_rect: Option<Rect>,
     profile_menu_anchor_bottom: bool,
     /// "Xoá dữ liệu tin nhắn cục bộ" is pending confirmation (#21).
     wipe_confirm_open: bool,
@@ -1144,7 +1168,7 @@ impl ZaloGuiApp {
         );
         let dark_mode = loaded_settings.theme_mode != "light";
         let (drop_thumb_tx, drop_thumb_rx) = std::sync::mpsc::channel();
-        let cached_palette = ThemePalette::load_with_custom_override(dark_mode);
+        let cached_palette = ThemePalette::load_with_custom_override(dark_mode).with_neon(loaded_settings.neon);
         cached_palette.apply_to_ctx(&cc.egui_ctx);
 
         let (tx, rx) = channel();
@@ -1216,6 +1240,9 @@ impl ZaloGuiApp {
             dark_mode,
             cached_palette,
             neon_editor: None,
+            keyboard_editor: None,
+            telex_state: Default::default(),
+            own_profile: Default::default(),
             theme_dirty: false,
             is_logged_in,
             user_name,
@@ -1266,6 +1293,7 @@ impl ZaloGuiApp {
             status_msg: "Trực tuyến · Sẵn sàng".into(),
             info_drawer_open: loaded_settings.info_drawer_open,
             profile_menu_open: false,
+            profile_menu_anchor_rect: None,
             profile_menu_anchor_bottom: false,
             wipe_confirm_open: false,
             toast_notice: None,
@@ -1449,7 +1477,7 @@ impl ZaloGuiApp {
     fn palette(&self) -> ThemePalette {
         let mut palette = self.cached_palette;
         palette.neon = self.neon_editor.as_ref().filter(|_| self.settings_modal_open && matches!(self.settings_tab, SettingsTab::Appearance)).map(|e| e.draft).unwrap_or(self.settings.neon);
-        palette
+        if palette.neon == self.cached_palette.neon { palette } else { palette.with_neon(palette.neon) }
     }
 
     pub(super) fn reload_custom_sticker_packs(&mut self) -> usize {
@@ -1628,6 +1656,7 @@ impl ZaloGuiApp {
                         format!("Đã quét bởi {name} — Vui lòng bấm 'Đăng nhập' trên điện thoại…");
                 }
                 GuiEvent::LoginSuccess { name, uin, avatar } => {
+                    self.reset_account_editors();
                     if self.user_uin != uin {
                         self.reset_media_account();
                     }
@@ -1903,6 +1932,7 @@ impl ZaloGuiApp {
                     self.status_msg = format!("Trực tuyến · Cập nhật {}", crate::ui::clock());
                 }
                 GuiEvent::SessionExpired(reason) => {
+                    self.reset_account_editors();
                     self.reset_media_account();
                     self.productivity = Default::default();
                     self.voice = Default::default();
@@ -1924,6 +1954,7 @@ impl ZaloGuiApp {
                     self.status_msg = "Đã xoá dữ liệu tin nhắn cục bộ (session giữ nguyên)".into();
                 }
                 GuiEvent::LoggedOut => {
+                    self.reset_account_editors();
                     self.reset_media_account();
                     self.productivity = Default::default();
                     self.voice = Default::default();
@@ -1943,6 +1974,7 @@ impl ZaloGuiApp {
                     avatar,
                     threads,
                 } => {
+                    self.reset_account_editors();
                     self.reset_media_account();
                     self.is_logged_in = true;
                     self.saved_accounts_owner = None;
@@ -2043,7 +2075,34 @@ impl ZaloGuiApp {
                     }
                     self.status_msg = format!("Đã gửi đính kèm lúc {}", crate::ui::clock());
                 }
-                GuiEvent::QuickMessageImagePicked { request_id, result } => {
+                GuiEvent::OwnProfileLoaded {owner_uid,request_id,result} => {
+                    if self.is_logged_in && owner_uid == self.user_uin {
+                        self.own_profile.accept_loaded(&owner_uid,request_id,result);
+                    }
+                }
+                GuiEvent::OwnProfileSaved {owner_uid,request_id,result} => {
+                    if self.is_logged_in && owner_uid == self.user_uin {
+                        let accepted=self.own_profile.open && self.own_profile.saving && self.own_profile.request_id==request_id;
+                        if accepted {
+                            if let Ok(Some(profile))=&result {self.user_name=profile.name.clone();}
+                        }
+                        self.own_profile.accept_saved(&owner_uid,request_id,result);
+                    }
+                }
+                GuiEvent::QuickMessageImagePicked { owner_uid, request_id, result } => {
+                    if owner_uid.as_deref().is_some_and(|owner| owner != self.user_uin || !self.is_logged_in) {
+                        if let Some(editor) = self.quick_message_editor.as_mut()
+                            .filter(|editor| editor.image_request_id == Some(request_id))
+                        {
+                            editor.image_loading = false;
+                            editor.image_request_id = None;
+                            editor.error = Some("Tài khoản đã thay đổi. Hãy dán lại ảnh.".into());
+                        }
+                        if let Ok(Some(path)) = result {
+                            self.delete_quick_message_image_if_unreferenced(&path);
+                        }
+                        continue;
+                    }
                     let mut old_path = None;
                     let mut stale_path = None;
                     if let Some(editor) = self.quick_message_editor.as_mut() {
@@ -3156,6 +3215,7 @@ impl eframe::App for ZaloGuiApp {
             self.appearance_save_pending = false;
         }
         if !self.settings_modal_open || !matches!(self.settings_tab, SettingsTab::Appearance) { self.neon_editor = None; }
+        if !self.settings_modal_open || !matches!(self.settings_tab, SettingsTab::Keyboard) { self.keyboard_editor = None; }
         self.update_media_cache(ctx);
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         #[cfg(target_os = "windows")]
@@ -3199,8 +3259,11 @@ impl eframe::App for ZaloGuiApp {
             self.settings_modal_open = true;
             self.settings_tab = SettingsTab::Privacy;
         }
-        if self.theme_dirty {
-            self.cached_palette = ThemePalette::load_with_custom_override(self.dark_mode);
+        let appearance_palette = self.palette();
+        if self.theme_dirty || appearance_palette.neon != self.cached_palette.neon {
+            self.cached_palette = if self.theme_dirty {
+                ThemePalette::load_with_custom_override(self.dark_mode).with_neon(appearance_palette.neon)
+            } else { appearance_palette };
             self.cached_palette.apply_to_ctx(ctx);
             self.theme_dirty = false;
         }
@@ -3589,10 +3652,10 @@ impl ZaloGuiApp {
                                         .strong(),
                                 );
                             });
-                    } else if self.is_logged_in && !self.user_name.is_empty() {
+                    } else if self.is_logged_in && !self.local_profile_display_name().is_empty() {
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new(format!("·  {}", self.user_name))
+                            RichText::new(format!("·  {}", truncate_chars(self.local_profile_display_name(), 30)))
                                 .color(pal.chrome_fg_muted)
                                 .size(12.0),
                         );
@@ -4010,9 +4073,9 @@ impl ZaloGuiApp {
     }
 
     fn delete_quick_message_image_if_unreferenced(&self, path: &str) {
-        if self
-            .settings
-            .quick_messages
+        if self.quick_message_editor.as_ref()
+            .and_then(|editor| editor.image_path.as_deref()) == Some(path)
+            || self.settings.quick_messages
             .iter()
             .any(|item| item.image_path.as_deref() == Some(path))
         {
@@ -4046,7 +4109,96 @@ impl ZaloGuiApp {
         }
     }
 
+    fn reset_account_editors(&mut self) {
+        self.own_profile.close();
+        self.cancel_quick_message_editor();
+        self.quick_message_manager_open = false;
+        self.quick_message_delete_confirm = None;
+        self.telex_state.invalidate();
+    }
+
+    fn toggle_composer_keyboard(&mut self) {
+        self.settings.keyboard.enabled = !self.settings.keyboard.enabled;
+        if !self.settings.save() {
+            self.settings.keyboard.enabled = !self.settings.keyboard.enabled;
+            self.show_toast("Chưa thể lưu kiểu gõ. Hãy thử lại.");
+        }
+        self.telex_state.invalidate();
+        self.composer_focus_pending = true;
+    }
+
+    fn local_profile_display_name(&self) -> &str {
+        self.settings.local_profile_names.get(&self.user_uin)
+            .map(String::as_str).filter(|name| !name.trim().is_empty())
+            .unwrap_or(&self.user_name)
+    }
+
+    fn save_local_profile_name(&mut self, name: String) {
+        if self.user_uin.is_empty() || !self.is_logged_in {
+            return;
+        }
+        if name.chars().count() > 80 || name.chars().any(char::is_control) {
+            self.own_profile.local_name_error = Some("Tên riêng tối đa 80 ký tự và không chứa ký tự điều khiển.".into());
+            return;
+        }
+        let owner = self.user_uin.clone();
+        let old = self.settings.local_profile_names.remove(&owner);
+        if !name.is_empty() {
+            self.settings.local_profile_names.insert(owner.clone(), name);
+        }
+        if self.settings.save() {
+            self.own_profile.local_name_error = None;
+            self.show_toast("Đã lưu tên riêng trong Zalite");
+        } else {
+            self.settings.local_profile_names.remove(&owner);
+            if let Some(old) = old {
+                self.settings.local_profile_names.insert(owner, old);
+            }
+            self.own_profile.local_name_error = Some("Chưa thể lưu tên riêng. Hãy thử lại.".into());
+        }
+    }
+
+    fn open_own_profile(&mut self) {
+        let owner=self.user_uin.clone();
+        if !self.own_profile.open || self.own_profile.owner_uid != owner {
+            self.own_profile.local_name = self.settings.local_profile_names.get(&owner).cloned().unwrap_or_default();
+            self.own_profile.local_name_error = None;
+        }
+        self.own_profile.begin_load(owner.clone());
+        let request_id=self.own_profile.request_id;
+        if !WORKER_TX.get().is_some_and(|worker| worker.send(WorkerCmd::LoadOwnProfile {owner_uid:owner.clone(),request_id}).is_ok()) {
+            self.own_profile.accept_loaded(&owner,request_id,Err("Chưa thể tải hồ sơ. Hãy thử lại.".into()));
+        }
+    }
+
+    fn render_own_profile(&mut self, ctx:&egui::Context, pal:&ThemePalette) {
+        if self.own_profile.open && self.own_profile.owner_uid != self.user_uin {
+            self.own_profile.close();
+        }
+        match profile_editor::render(ctx,&mut self.own_profile,pal) {
+            profile_editor::EditorAction::None => {},
+            profile_editor::EditorAction::Reload => self.open_own_profile(),
+            profile_editor::EditorAction::SaveLocalName(name) => self.save_local_profile_name(name),
+            profile_editor::EditorAction::Save(draft) => {
+                let owner=self.user_uin.clone(); let request_id=self.own_profile.request_id;
+                if !WORKER_TX.get().is_some_and(|worker| worker.send(WorkerCmd::SaveOwnProfile {
+                    owner_uid:owner.clone(),request_id,draft,
+                }).is_ok()) {
+                    self.own_profile.accept_saved(&owner,request_id,Err("Chưa thể lưu hồ sơ. Hãy thử lại.".into()));
+                }
+            }
+        }
+    }
+
     fn pick_quick_message_image(&mut self) {
+        self.request_quick_message_image(false);
+    }
+
+    fn paste_quick_message_image(&mut self) {
+        self.request_quick_message_image(true);
+    }
+
+    fn request_quick_message_image(&mut self, clipboard: bool) {
         let Some(editor) = self.quick_message_editor.as_mut() else {
             return;
         };
@@ -4056,12 +4208,14 @@ impl ZaloGuiApp {
         editor.image_request_id = Some(request_id);
         editor.error = None;
         if WORKER_TX.get().map_or(true, |tx| {
-            tx.send(WorkerCmd::PickQuickMessageImage { request_id })
-                .is_err()
+            let command = if clipboard {
+                WorkerCmd::PasteQuickMessageImage {owner_uid:self.user_uin.clone(),request_id}
+            } else { WorkerCmd::PickQuickMessageImage {request_id} };
+            tx.send(command).is_err()
         }) {
             editor.image_loading = false;
             editor.image_request_id = None;
-            editor.error = Some("Không mở được bộ chọn ảnh".into());
+            editor.error = Some("Chưa thể thêm ảnh. Hãy thử lại.".into());
         }
     }
 
@@ -4481,7 +4635,20 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
         });
         app.unread_counts.insert("preview-thread".into(), 1);
     }
-    ThemePalette::dark().apply_to_ctx(&cc.egui_ctx);
+    if std::env::args().any(|arg| arg == "--input-demo") {
+        app.settings.quick_messages = vec![
+            crate::quick_messages::QuickMessage { shortcut: "chao".into(), content: "Chào bạn, mình đã nhận được tin.".into(), ..Default::default() },
+            crate::quick_messages::QuickMessage { shortcut: "camon".into(), content: "Cảm ơn bạn!".into(), ..Default::default() },
+        ];
+        app.settings.neon.color_rgb = [116, 199, 236];
+        app.settings.keyboard.enabled = true;
+    }
+    if std::env::args().any(|arg| arg == "--light") {
+        app.dark_mode = false;
+    }
+    app.cached_palette = if app.dark_mode { ThemePalette::dark() } else { ThemePalette::light() }
+        .with_neon(app.settings.neon);
+    app.cached_palette.apply_to_ctx(&cc.egui_ctx);
     Ok(app)
 }
 

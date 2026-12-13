@@ -27,10 +27,15 @@ impl NeonSettings {
     /// Return zero when the halo is disabled or inappropriate for light mode.
     pub(super) fn effective_alpha(&self, dark: bool) -> u8 {
         if self.enabled && dark {
-            (56.0 * self.brightness.min(100) as f32 / 100.0).round() as u8
+            (56.0 * (self.brightness.min(100) as f32 / 100.0).sqrt()).round() as u8
         } else {
             0
         }
+    }
+    /// A readable thin edge, separate from the deliberately faint outer halo.
+    pub(super) fn outline_alpha(&self, dark: bool) -> u8 {
+        if !self.enabled || !dark || self.brightness == 0 { return 0; }
+        (48.0 + 160.0 * (self.brightness.min(100) as f32 / 100.0).sqrt()).round() as u8
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -236,13 +241,14 @@ pub(super) fn paint_glow(
         return;
     }
     let [r, g, b] = neon.color_rgb;
-    for (spread, part) in [(6.0, 0.16), (3.0, 0.28), (1.0, 0.56)] {
+    for (spread, opacity) in [(4.0, (alpha as f32 * 0.25) as u8),
+        (2.0, (alpha as f32 * 0.45) as u8), (0.0, neon.outline_alpha(dark))] {
         painter.rect_stroke(
             rect.expand(spread),
             Rounding::same(radius + spread),
             Stroke::new(
                 1.3_f32,
-                Color32::from_rgba_unmultiplied(r, g, b, (alpha as f32 * part) as u8),
+                Color32::from_rgba_unmultiplied(r, g, b, opacity),
             ),
         );
     }
@@ -324,5 +330,20 @@ mod halo_visibility_tests {
             });
             assert_eq!(output.shapes.len(), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+    #[test]
+    fn default_edge_is_visible_but_off_zero_and_light_have_no_neon_rim() {
+        let mut neon=NeonSettings::default();
+        assert!(neon.outline_alpha(true)>=120);
+        let middle=neon.outline_alpha(true);
+        neon.brightness=100;assert!(neon.outline_alpha(true)>middle);
+        neon.enabled=false;assert_eq!(neon.outline_alpha(true),0);
+        neon.enabled=true;neon.brightness=0;assert_eq!(neon.outline_alpha(true),0);
+        assert_eq!(NeonSettings::default().outline_alpha(false),0);
     }
 }

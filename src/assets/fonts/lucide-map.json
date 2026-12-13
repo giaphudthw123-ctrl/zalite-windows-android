@@ -278,5 +278,10 @@
     "constant": "INFO",
     "codepoint": "e0f9",
     "glyph": "info"
+  },
+  {
+    "constant": "KEYBOARD",
+    "codepoint": "e284",
+    "glyph": "keyboard"
   }
 ]

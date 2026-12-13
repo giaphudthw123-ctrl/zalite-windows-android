@@ -346,10 +346,14 @@ impl ZaloGuiApp {
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.set_width(220.0);
-                        let display_user = if self.user_name.is_empty() {
+                        if ui.button(icons::mixed_label(ui, RichText::new(format!("{} Hồ sơ của tôi",lucide::CONTACT)).color(pal.text_primary))).clicked() {
+                            self.open_own_profile();
+                            close_menu=true;
+                        }
+                        let display_user = if self.local_profile_display_name().is_empty() {
                             "Người dùng Zalo"
                         } else {
-                            &self.user_name
+                            self.local_profile_display_name()
                         };
                         ui.label(
                             RichText::new(display_user)
@@ -595,21 +599,20 @@ impl ZaloGuiApp {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             std::process::exit(0);
                         }
-                    });
+                    }).response.rect
             });
 
-        if ctx.input(|i| i.pointer.any_click())
-            && !area_resp.response.hovered()
-            && ctx
-                .input(|i| i.pointer.interact_pos())
-                .map(|p| p.x > 64.0 || p.y > 60.0)
-                .unwrap_or(false)
+        if ctx.input(|input| input.pointer.any_click()
+            && input.pointer.interact_pos().is_some_and(|point|
+                !area_resp.inner.contains(point)
+                    && !self.profile_menu_anchor_rect.is_some_and(|rect| rect.contains(point))))
         {
             close_menu = true;
         }
 
         if do_logout {
             self.flush_local_draft();
+            self.reset_account_editors();
             self.is_logged_in = false;
             self.user_name.clear();
             self.user_uin.clear();
@@ -1003,7 +1006,7 @@ impl ZaloGuiApp {
                     let search_btn = egui::Button::new(
                         RichText::new("Tìm kiếm")
                             .size(12.8)
-                            .color(Color32::WHITE)
+                            .color(pal.accent_ink())
                             .strong(),
                     )
                     .fill(pal.primary)
@@ -1134,7 +1137,7 @@ impl ZaloGuiApp {
                                 let chat_btn = egui::Button::new(
                                     RichText::new("Nhắn tin ngay")
                                         .size(12.5)
-                                        .color(Color32::WHITE)
+                                        .color(pal.accent_ink())
                                         .strong(),
                                 )
                                 .fill(pal.primary)
@@ -1453,6 +1456,7 @@ impl ZaloGuiApp {
                                     (SettingsTab::Appearance, lucide::PAINTBRUSH, "Giao diện"),
                                     (SettingsTab::Notifications, lucide::BELL, "Thông báo"),
                                     (SettingsTab::Messages, lucide::MESSAGE_SQUARE, "Tin nhắn"),
+                                    (SettingsTab::Keyboard, lucide::KEYBOARD, "Bàn phím"),
                                     (SettingsTab::Utilities, lucide::SLIDERS, "Tiện ích"),
                                     (SettingsTab::Update, lucide::SPARKLES, "Cập nhật"),
                                 ];
@@ -1569,6 +1573,7 @@ impl ZaloGuiApp {
                                         SettingsTab::Appearance => "Cài đặt giao diện",
                                         SettingsTab::Notifications => "Cài đặt thông báo",
                                         SettingsTab::Messages => "Cài đặt tin nhắn",
+                                        SettingsTab::Keyboard => "Bàn phím tiếng Việt",
                                         SettingsTab::Utilities => "Tiện ích & Gợi ý",
                                         SettingsTab::Update => "Cập nhật phần mềm",
                                     };
@@ -2386,6 +2391,26 @@ impl ZaloGuiApp {
                                                         }
                                                     });
                                                 });
+                                        }
+                                        SettingsTab::Keyboard => {
+                                            let editor=self.keyboard_editor.get_or_insert_with(|| keyboard_settings::KeyboardEditorState::new(self.settings.keyboard.clone()));
+                                            match keyboard_settings::editor(ui,editor) {
+                                                keyboard_settings::KeyboardEditorAction::Apply => {
+                                                    if let Some(next)=editor.pending() {
+                                                        let old=self.settings.keyboard.clone();
+                                                        self.settings.keyboard=next.clone();
+                                                        if self.settings.save() {
+                                                            editor.mark_applied(next);
+                                                            self.telex_state.invalidate();
+                                                        } else {
+                                                            self.settings.keyboard=old;
+                                                            editor.save_error=Some("Chưa thể lưu bàn phím. Hãy thử lại.".into());
+                                                        }
+                                                    }
+                                                }
+                                                keyboard_settings::KeyboardEditorAction::Cancel => self.keyboard_editor=None,
+                                                keyboard_settings::KeyboardEditorAction::None => {},
+                                            }
                                         }
                                         SettingsTab::Appearance => {
                                             let editor = self.neon_editor.get_or_insert_with(|| appearance::NeonEditorState::new(self.settings.neon));
@@ -3409,6 +3434,7 @@ impl ZaloGuiApp {
         if do_logout {
             self.flush_local_draft();
             self.settings_modal_open = false;
+            self.reset_account_editors();
             self.is_logged_in = false;
             self.user_name.clear();
             self.user_uin.clear();
@@ -3434,6 +3460,7 @@ impl ZaloGuiApp {
             self.flush_local_draft();
             self.settings_modal_open = false;
             // Logout snapshots the active account after queued draft writes, on the worker.
+            self.reset_account_editors();
             self.is_logged_in = false;
             self.user_name.clear();
             self.user_uin.clear();
@@ -4244,7 +4271,7 @@ impl ZaloGuiApp {
                                     "🕒 Đặt lịch"
                                 })
                                 .size(12.5)
-                                .color(Color32::WHITE)
+                                .color(pal.accent_ink())
                                 .strong(),
                             )
                             .fill(pal.primary)
@@ -4995,7 +5022,7 @@ impl ZaloGuiApp {
                                     let retry_btn = egui::Button::new(
                                         icons::mixed_label(ui, RichText::new(format!("{} Gọi lại", lucide::PHONE_CALL))
                                             .size(12.8)
-                                            .color(Color32::WHITE)
+                                            .color(pal.accent_ink())
                                             .strong()),
                                     )
                                     .fill(pal.primary)
@@ -5626,7 +5653,7 @@ impl ZaloGuiApp {
                                             let btn = egui::Button::new(
                                                 RichText::new("Mời gọi")
                                                     .size(11.5)
-                                                    .color(Color32::WHITE),
+                                                    .color(pal.accent_ink()),
                                             )
                                             .fill(pal.primary)
                                             .rounding(Rounding::same(5.0));
@@ -8868,7 +8895,7 @@ impl ZaloGuiApp {
                             let all_b = egui::Button::new(
                                 RichText::new("Xem Nhật ký tất cả mọi người")
                                     .size(12.5)
-                                    .color(Color32::WHITE)
+                                    .color(pal.accent_ink())
                                     .strong(),
                             )
                             .fill(pal.primary)
@@ -9630,6 +9657,11 @@ impl ZaloGuiApp {
         let Some(editor) = self.quick_message_editor.as_mut() else {
             return;
         };
+        let paste_requested = is_clipboard_paste_triggered(ui.ctx());
+        let pasting_text = ui.input(|input| input.events.iter().any(
+            |event| matches!(event, egui::Event::Paste(text) if !text.is_empty()),
+        ));
+        let mut paste_image = !editor.image_loading && paste_requested && !pasting_text;
         let title = if editor.editing_index.is_some() {
             "Chỉnh sửa tin nhắn nhanh"
         } else {
@@ -9735,6 +9767,9 @@ impl ZaloGuiApp {
                 {
                     pick_image = true;
                 }
+                if ui.add_enabled(!editor.image_loading,egui::Button::new("Dán ảnh từ Clipboard (Ctrl+V)")).clicked() {
+                    paste_image = true;
+                }
                 if let Some(error) = editor.error.as_deref() {
                     ui.add_space(6.0);
                     ui.label(RichText::new(error).color(pal.danger).size(11.8));
@@ -9742,11 +9777,11 @@ impl ZaloGuiApp {
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     save = ui
-                        .button(if editor.editing_index.is_some() {
+                        .add_enabled(!editor.image_loading, egui::Button::new(if editor.editing_index.is_some() {
                             "Lưu thay đổi"
                         } else {
                             "Thêm"
-                        })
+                        }))
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .clicked();
                     if ui.button("Hủy").clicked() {
@@ -9757,6 +9792,8 @@ impl ZaloGuiApp {
 
         if cancel {
             self.cancel_quick_message_editor();
+        } else if paste_image {
+            self.paste_quick_message_image();
         } else if pick_image {
             self.pick_quick_message_image();
         } else if remove_image {

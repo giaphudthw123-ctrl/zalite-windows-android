@@ -54,11 +54,13 @@ impl ZaloGuiApp {
                     // User Avatar Button with Cutout Online Status Dot
                     let (av_rect, av_resp) =
                         ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
-                    let user_disp = if self.user_name.is_empty() {
-                        "Người dùng Zalo"
-                    } else {
-                        &self.user_name
-                    };
+                    self.profile_menu_anchor_rect = Some(av_rect);
+                    let user_disp = self.settings.local_profile_names.get(&self.user_uin)
+                        .map(String::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            if self.user_name.is_empty() { "Người dùng Zalo" } else { &self.user_name }
+                        });
                     paint_user_avatar(
                         ui.painter(),
                         av_rect.center(),
@@ -87,10 +89,10 @@ impl ZaloGuiApp {
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text(format!(
                             "{} (Đang trực tuyến — Bấm để mở menu tài khoản)",
-                            if self.user_name.is_empty() {
+                            if self.local_profile_display_name().is_empty() {
                                 "Tài khoản Zalo"
                             } else {
-                                &self.user_name
+                                self.local_profile_display_name()
                             }
                         ))
                         .clicked()
@@ -401,6 +403,7 @@ impl ZaloGuiApp {
             self.render_contacts_page(ctx, pal);
             self.render_business_popover(ctx, pal);
             self.render_profile_popover(ctx, pal);
+            self.render_own_profile(ctx, pal);
             self.render_wipe_confirm(ctx, pal);
             self.render_toast_overlay(ctx, pal);
             self.render_forward_dialog(ctx, pal);
@@ -520,6 +523,10 @@ impl ZaloGuiApp {
                                         .hint_text("Tìm kiếm")
                                         .desired_width(edit_rect.width()),
                                 );
+                                if has_q || s_resp.has_focus() {
+                                    ui.painter().rect_stroke(sbox_rect,Rounding::same(5.0),Stroke::new(1.2_f32, pal.primary));
+                                    if s_resp.has_focus() {appearance::paint_glow(ui.painter(),sbox_rect,5.0,pal.neon,pal.is_dark);}
+                                }
                                 let is_ime_busy = self.ime_active || self.ime_just_committed;
                                 if is_ime_busy && s_resp.lost_focus() {
                                     s_resp.request_focus();
@@ -736,7 +743,7 @@ impl ZaloGuiApp {
                                     let btn = egui::Button::new(
                                         RichText::new("Tìm SĐT")
                                             .size(11.5)
-                                            .color(Color32::WHITE)
+                                            .color(pal.accent_ink())
                                             .strong(),
                                     )
                                     .fill(pal.primary)
@@ -2997,7 +3004,7 @@ impl ZaloGuiApp {
                                                             lucide::USER_PLUS
                                                         ))
                                                         .size(11.8)
-                                                        .color(Color32::WHITE)
+                                                        .color(pal.accent_ink())
                                                         .strong()),
                                                     )
                                                     .fill(pal.primary)
@@ -3550,6 +3557,7 @@ impl ZaloGuiApp {
                     if self.chat_render_window.0 != thread_id {
                         self.chat_render_window = (thread_id.clone(), CHAT_RENDER_STEP);
                         self.chat_bottom_stack_h = 0.0;
+                        self.telex_state.invalidate();
                     }
                     let jump_index = self.quote_jump.as_ref().and_then(|jump| {
                         self.threads
@@ -4363,7 +4371,9 @@ impl ZaloGuiApp {
                         }
                     }
                     // 3c. Clipboard Image Preview Banner (`Ctrl+V` / `Shift+Insert` screenshot or image file paste)
-                    if is_clipboard_paste_triggered(ctx) {
+                    if !self.settings_modal_open && !self.own_profile.open
+                        && is_clipboard_paste_triggered(ctx)
+                    {
                         if let Some((path, w, h, col_img)) = read_clipboard_image_to_png() {
                             // Consume any text Paste event on this frame so the composer doesn't paste a file path
                             ctx.input_mut(|i| {
@@ -4531,6 +4541,22 @@ impl ZaloGuiApp {
                             let composer_has_focus = ui.ctx().memory(|m| {
                                 m.has_focus(Id::new(("chat_composer_input", &thread_id)))
                             });
+                            let modal_open = self.image_viewer.is_some()
+                                || self.video_player.is_some()
+                                || self.reactions_dialog.is_some()
+                                || self.forward_msg.is_some()
+                                || self.message_details.is_some()
+                                || self.settings_modal_open
+                                || self.schedule_modal_open
+                                || self.phone_modal_open
+                                || self.profile_menu_open
+                                || self.own_profile.open;
+                            if composer_has_focus && !is_ime_busy && !modal_open {
+                                let shortcut=self.settings.keyboard.shortcut.clone();
+                                if ui.input_mut(|input| keyboard_settings::consume_toggle(input,&shortcut)) {
+                                    self.toggle_composer_keyboard();
+                                }
+                            }
                             if composer_has_focus
                                 && !is_ime_busy
                                 && ui.input(|i| {
@@ -4597,15 +4623,6 @@ impl ZaloGuiApp {
                             }
                             // Esc leaves reply mode. The @ popover above takes Esc first, and open
                             // modals (drawn later this frame) keep their own Esc-to-close.
-                            let modal_open = self.image_viewer.is_some()
-                                || self.video_player.is_some()
-                                || self.reactions_dialog.is_some()
-                                || self.forward_msg.is_some()
-                                || self.message_details.is_some()
-                                || self.settings_modal_open
-                                || self.schedule_modal_open
-                                || self.phone_modal_open
-                                || self.profile_menu_open;
                             if self.replying_to.is_some()
                                 && !is_ime_busy
                                 && !modal_open
@@ -4614,36 +4631,10 @@ impl ZaloGuiApp {
                                 self.cancel_reply();
                                 self.composer_focus_pending = true;
                             }
-                            if quick_message_mode && composer_has_focus && !is_ime_busy {
-                                let (down, up, pick) = ui.input_mut(|i| {
-                                    let down =
-                                        i.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
-                                    let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
-                                    let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter);
-                                    if enter {
-                                        i.events.retain(|event| {
-                                            !matches!(
-                                                event,
-                                                egui::Event::Text(text)
-                                                    if text == "\n"
-                                                        || text == "\r"
-                                                        || text == "\r\n"
-                                            )
-                                        });
-                                    }
-                                    (down, up, enter)
-                                });
-                                self.composer_quick_message_selected =
-                                    crate::quick_messages::move_selection(
-                                        self.composer_quick_message_selected,
-                                        quick_message_candidates.len(),
-                                        down,
-                                        up,
-                                    );
-                                if pick {
-                                    quick_message_key_pick = quick_message_candidates
-                                        .get(self.composer_quick_message_selected)
-                                        .cloned();
+                            if quick_message_mode && composer_has_focus && !is_ime_busy && !modal_open {
+                                if let Some(index)=ui.input_mut(|input| quick_message_pick(
+                                    input,&mut self.composer_quick_message_selected,quick_message_candidates.len())) {
+                                    quick_message_key_pick=quick_message_candidates.get(index).cloned();
                                 }
                             }
                             if !quick_message_mode
@@ -4722,7 +4713,7 @@ impl ZaloGuiApp {
                             }
                             let is_cmd_enter_mode = self.settings.send_message_key == "cmd_enter";
                             let (send_via_enter, insert_newline_via_enter) = ui.input(|i| {
-                                let ent = i.key_pressed(Key::Enter) && !is_ime_busy;
+                                let ent = i.key_pressed(Key::Enter) && composer_has_focus && !is_ime_busy && !modal_open;
                                 let cmd_or_ctrl = i.modifiers.command || i.modifiers.ctrl;
                                 if is_cmd_enter_mode {
                                     (ent && cmd_or_ctrl, ent && !cmd_or_ctrl)
@@ -4857,7 +4848,7 @@ impl ZaloGuiApp {
                                                 pal.bg_input
                                             };
                                             let hd_text_col = if hd_active {
-                                                Color32::WHITE
+                                                pal.accent_ink()
                                             } else {
                                                 pal.text_secondary
                                             };
@@ -5035,6 +5026,13 @@ impl ZaloGuiApp {
                                                 self.schedule_modal_open = true;
                                             }
 
+                                            let label=if self.settings.keyboard.enabled {"VI · Telex"} else {"EN · Gõ trực tiếp"};
+                                            if ui.add(egui::Button::new(RichText::new(label).size(11.5).color(pal.text_primary))
+                                                .fill(pal.bg_selected).rounding(Rounding::same(12.0)))
+                                                .on_hover_text(format!("Chuyển kiểu gõ · {} · Cài đặt → Bàn phím",keyboard_settings::shortcut_label(&self.settings.keyboard.shortcut)))
+                                                .clicked() {
+                                                self.toggle_composer_keyboard();
+                                            }
                                             });
                                             ui.add_space(4.0);
                                             ui.separator();
@@ -5098,9 +5096,21 @@ impl ZaloGuiApp {
                                                             .auto_shrink([false, false])
                                                             .stick_to_bottom(true)
                                                             .show(ui, |ui| {
+                                                                let source=ui.input(|input| {
+                                                                    if is_ime_busy || input.events.iter().any(|event| matches!(event,
+                                                                        egui::Event::Ime(egui::ImeEvent::Preedit(_) | egui::ImeEvent::Commit(_)))) {
+                                                                        crate::vietnamese_input::InputSource::Ime
+                                                                    } else if input.events.iter().any(|event| matches!(event,egui::Event::Paste(_))) {
+                                                                        crate::vietnamese_input::InputSource::Paste
+                                                                    } else {crate::vietnamese_input::InputSource::Keyboard}
+                                                                });
+                                                                let mut buffer=keyboard::ComposerTelexBuffer::new(
+                                                                    &mut self.input_message,&mut self.telex_state,
+                                                                    self.settings.keyboard.enabled,source,
+                                                                );
                                                                 ui.add(
                                                                     egui::TextEdit::multiline(
-                                                                        &mut self.input_message,
+                                                                        &mut buffer,
                                                                     )
                                                                     .id(composer_id)
                                                                     // Tab must pick a suggestion, not move focus (egui reads Tab
@@ -5168,7 +5178,7 @@ impl ZaloGuiApp {
                                                 self.schedule_modal_open = true;
                                             }
                                             if can_send { appearance::paint_glow(ui.painter(), send_rect.shrink(2.0), 14.0, pal.neon, pal.is_dark); }
-                                            let send_fg = if pal.is_dark { pal.bg_app } else { Color32::WHITE };
+                                            let send_fg = if can_send { pal.accent_ink() } else { pal.text_secondary };
                                             let send_bg = if !can_send {
                                                 pal.primary.linear_multiply(0.42)
                                             } else if send_resp.hovered() {
@@ -5223,6 +5233,7 @@ impl ZaloGuiApp {
                                         })
                                         .inner;
 
+                                    if response.lost_focus() { self.telex_state.invalidate(); }
                                     if is_ime_busy && response.lost_focus() {
                                         response.request_focus();
                                     }
@@ -5483,6 +5494,7 @@ impl ZaloGuiApp {
                                 });
                         });
 
+                    appearance::paint_glow(ui.painter(),composer_frame.response.rect.shrink(1.0),16.0,pal.neon,pal.is_dark);
                     let measured_bottom = (composer_frame.response.rect.bottom()
                         - chat_scroll_out.inner_rect.bottom())
                     .max(0.0)
@@ -5614,6 +5626,7 @@ impl ZaloGuiApp {
 
         self.render_business_popover(ctx, pal);
         self.render_profile_popover(ctx, pal);
+        self.render_own_profile(ctx, pal);
         self.render_wipe_confirm(ctx, pal);
         self.render_toast_overlay(ctx, pal);
         self.render_forward_dialog(ctx, pal);
@@ -6186,7 +6199,7 @@ impl ZaloGuiApp {
                                         RichText::new("GIF")
                                             .size(11.0)
                                             .strong()
-                                            .color(Color32::WHITE),
+                                            .color(pal.accent_ink()),
                                     );
                                 });
                             ui.label(RichText::new(header).size(13.0).color(pal.text_primary));
@@ -6689,6 +6702,7 @@ impl ZaloGuiApp {
         ctx: &egui::Context,
         item: &crate::quick_messages::QuickMessage,
     ) {
+        self.telex_state.invalidate();
         let insertion = crate::quick_messages::composer_insertion(item);
         let recipient = self
             .threads
@@ -6755,7 +6769,7 @@ impl ZaloGuiApp {
                         ui.set_width(width - 20.0);
                         ui.label(
                             RichText::new(
-                                "↑↓ để chọn · Enter để đưa vào khung soạn thảo · Esc để ẩn",
+                                "↑↓ để chọn · Tab lấy mẫu đầu tiên · Enter chèn mẫu đang chọn · Esc để ẩn",
                             )
                             .color(pal.text_muted)
                             .size(11.2),
@@ -7341,7 +7355,7 @@ impl ZaloGuiApp {
                                 RichText::new(count.to_string())
                                     .size(13.0)
                                     .strong()
-                                    .color(Color32::WHITE),
+                                    .color(pal.accent_ink()),
                             );
                         });
                     ui.label(RichText::new("Đã chọn").size(14.0).color(pal.text_primary));
@@ -7931,6 +7945,41 @@ mod quote_navigation_tests {
                 after < before && target_visible,
                 "Jump must center the older target, not remain at the bottom: {after}"
             );
+        }
+    }
+}
+
+/// Consume suggestion navigation without allowing Enter to become a send/newline.
+fn quick_message_pick(input:&mut egui::InputState,selected:&mut usize,count:usize)->Option<usize> {
+    if count==0 {return None;}
+    let down=input.consume_key(egui::Modifiers::NONE,Key::ArrowDown);
+    let up=input.consume_key(egui::Modifiers::NONE,Key::ArrowUp);
+    let enter=input.consume_key(egui::Modifiers::NONE,Key::Enter);
+    let tab=input.consume_key(egui::Modifiers::NONE,Key::Tab);
+    *selected=crate::quick_messages::move_selection(*selected,count,down,up);
+    if tab {*selected=0;}
+    if enter {
+        input.events.retain(|event| !matches!(event,egui::Event::Text(text) if text=="\n" || text=="\r" || text=="\r\n"));
+    }
+    (enter||tab).then_some(*selected)
+}
+
+#[cfg(test)]
+mod quick_message_key_tests {
+    use super::*;
+    #[test]
+    fn tab_picks_first_enter_picks_selected_and_empty_list_keeps_tab() {
+        for (key,count,expected) in [(Key::Tab,2,Some(0)),(Key::Enter,2,Some(1)),(Key::Tab,0,None)] {
+            let ctx=egui::Context::default();let mut selected=1;let mut picked=None;
+            let _=ctx.run(egui::RawInput {events:vec![
+                egui::Event::Key {key,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE},
+                egui::Event::Text("\n".into()),
+            ],..Default::default()},|ctx| {
+                picked=ctx.input_mut(|input|quick_message_pick(input,&mut selected,count));
+                if count==0 {assert!(ctx.input(|input|input.key_pressed(Key::Tab)));}
+                if key==Key::Enter {assert!(!ctx.input(|input|input.events.iter().any(|event|matches!(event,egui::Event::Text(text) if text=="\n"))));}
+            });
+            assert_eq!(picked,expected);
         }
     }
 }

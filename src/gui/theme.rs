@@ -1,5 +1,19 @@
 use super::*;
 
+fn blend_rgb(a: Color32, b: Color32, amount: f32) -> Color32 {
+    let blend=|x:u8,y:u8| (x as f32+(y as f32-x as f32)*amount).round() as u8;
+    Color32::from_rgb(blend(a.r(),b.r()),blend(a.g(),b.g()),blend(a.b(),b.b()))
+}
+
+fn color_contrast(a: Color32, b: Color32) -> f32 {
+    let luminance=|color:Color32| {
+        let linear=|channel:u8| {let v=channel as f32/255.0;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
+        0.2126*linear(color.r())+0.7152*linear(color.g())+0.0722*linear(color.b())
+    };
+    let (a,b)=(luminance(a),luminance(b));
+    (a.max(b)+0.05)/(a.min(b)+0.05)
+}
+
 /// Clamp a width even when a narrow viewport leaves less than the preferred minimum.
 pub(super) fn clamp_width(width: f32, minimum: f32, maximum: f32) -> f32 {
     width.clamp(minimum, maximum.max(minimum))
@@ -65,6 +79,29 @@ pub(super) struct ThemePalette {
 }
 
 impl ThemePalette {
+    /// Foreground for solid accent controls.
+    pub(super) fn accent_ink(&self) -> Color32 {
+        if self.is_dark { self.bg_app } else { Color32::WHITE }
+    }
+
+    /// Apply the selected accent without changing the contrast of message bodies.
+    pub(super) fn with_neon(mut self, neon: appearance::NeonSettings) -> Self {
+        self.neon = neon;
+        let raw = Color32::from_rgb(neon.color_rgb[0],neon.color_rgb[1],neon.color_rgb[2]);
+        let ink = self.accent_ink();
+        let target = if self.is_dark { self.text_primary } else { Color32::from_rgb(17,17,27) };
+        let mut accent = raw;
+        for step in 0..=20 {
+            accent = blend_rgb(raw,target,step as f32/20.0);
+            if color_contrast(accent,self.bg_chat_canvas)>=3.0 && color_contrast(accent,self.bg_input)>=3.0 && color_contrast(accent,ink)>=4.5 { break; }
+        }
+        self.primary = accent;
+        self.primary_hover = blend_rgb(accent, if self.is_dark { Color32::WHITE } else { Color32::BLACK },0.12);
+        self.nav_icon_active = accent;
+        self.nav_selected_bg = blend_rgb(self.bg_app,accent,0.16);
+        self.bg_selected = blend_rgb(self.bg_sidebar,accent,0.18);
+        self
+    }
     pub(super) fn dark() -> Self {
         // Catppuccin Mocha semantic colors, shared by chat, chrome and popovers.
         Self {
@@ -183,10 +220,11 @@ impl ThemePalette {
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, self.text_primary);
         visuals.widgets.hovered.rounding = r;
 
-        visuals.widgets.active.bg_fill = self.primary;
-        visuals.widgets.active.weak_bg_fill = self.primary;
+        visuals.widgets.active.bg_fill = self.bg_hover;
+        visuals.widgets.active.weak_bg_fill = self.bg_hover;
         visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, self.primary);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, if self.is_dark { self.bg_app } else { Color32::WHITE });
+        // egui also resolves ordinary RichText::strong through this foreground.
+        visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, self.text_primary);
         visuals.widgets.active.rounding = r;
 
         style.spacing.item_spacing = Vec2::new(6.0, 4.0);
@@ -716,6 +754,7 @@ pub mod lucide {
     pub const USERS: &str = "\u{e1a4}";
     pub const USER_PLUS: &str = "\u{e1a2}";
     pub const CLOUD: &str = "\u{e088}";
+    pub const KEYBOARD: &str = "\u{e284}";
     pub const SETTINGS: &str = "\u{e154}";
     pub const PANEL_RIGHT: &str = "\u{e431}";
     pub const PIN: &str = "\u{e259}";
@@ -1305,5 +1344,35 @@ mod compact_regressions {
             // Full workspace preview covers feedback layout; this isolates bounded row size.
             println!("composer-row viewport={height}, legacy={before}, compact={after}");
         }
+    }
+}
+
+#[cfg(test)]
+mod input_appearance_regressions {
+    use super::*;
+    #[test]
+    fn strong_settings_labels_remain_readable_in_both_themes() {
+        for pal in [ThemePalette::dark(),ThemePalette::light()] {
+            let ctx=egui::Context::default(); pal.apply_to_ctx(&ctx);
+            let color=ctx.style().visuals.strong_text_color();
+            assert_eq!(color,pal.text_primary);
+            assert!(color_contrast(color,pal.bg_elevated)>=4.5);
+        }
+    }
+    #[test]
+    fn chosen_accent_updates_focus_and_keeps_control_contrast() {
+        for base in [ThemePalette::dark(),ThemePalette::light()] {
+            for rgb in [[116,199,236],[203,166,247],[0,0,0],[255,255,255],[80,0,20]] {
+                let pal=base.with_neon(appearance::NeonSettings {color_rgb:rgb,..Default::default()});
+                assert_eq!(pal.primary,pal.nav_icon_active);
+                assert!(color_contrast(pal.primary,pal.bg_chat_canvas)>=3.0);
+                assert!(color_contrast(pal.primary,pal.bg_input)>=3.0);
+                assert!(color_contrast(pal.primary,if pal.is_dark {pal.bg_app}else{Color32::WHITE})>=4.5);
+                let ctx=egui::Context::default();pal.apply_to_ctx(&ctx);
+                assert_eq!(ctx.style().visuals.widgets.active.bg_stroke.color,pal.primary);
+            }
+        }
+        let sapphire=ThemePalette::dark().with_neon(appearance::NeonSettings {color_rgb:[116,199,236],..Default::default()});
+        assert_eq!(sapphire.primary,Color32::from_rgb(116,199,236));
     }
 }
