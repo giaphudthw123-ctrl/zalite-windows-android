@@ -1,6 +1,6 @@
 # Thực thi, ranh giới file và review
 
-Kế hoạch triển khai sau spec; runtime0.3.4 đã chốt tại6d264a1. Mỗi bước dự kiến
+Kế hoạch triển khai sau spec; runtime0.3.4 đã chốt tại3643cbb. Mỗi bước dự kiến
 ≤3file runtime/test. Các ghi
 chép verification/WORKLOG đi kèm không được dùng để lén tăng phạm vi runtime.
 
@@ -104,7 +104,7 @@ implementation chạy được. V1/V2 cho ảnh và ứng dụng vẫn là nghi�
 
 A01–A12 đã có implementation và bằng chứng trong
 [verification](../../verification/2026-12-13-minimal-cyberpunk-ui.md).
-Root library423passed/3ignored, Clippy113diagnostic có sẵn (0thêm),
+Root library424passed/3ignored, Clippy113diagnostic có sẵn (0thêm),
 review độc lập V1/V2/V3=8.0/8.8/9.1. Các gate WindowsDPI/keyboard đầy đủ và
-matched whole-app performance vẫn mở, không ghi passed. A13 dùng source6d264a1
-trên Windows run49079543433 để giao prerelease có metadata thực tế.
+matched whole-app performance vẫn mở, không ghi passed. A13 dùng source3643cbb trên Windows run49105735477; chờ artifact thực tế.
+Run49079543433 cho source trước đó không được giao.

@@ -1,6 +1,6 @@
 # Zalite — Minimalist Cyberpunk trên Catppuccin Mocha
 
-Trạng thái: đã triển khai runtime0.3.4 tại6d264a1, trên nền0.3.3.
+Trạng thái: đã triển khai runtime0.3.4 tại3643cbb, trên nền0.3.3.
 Ngày13/12/2026. Library/native Cloud và review UI đã có bằng chứng; Windows
 DPI/tài khoản thật/performance acceptance vẫn mở, chỉ giao preview.
 

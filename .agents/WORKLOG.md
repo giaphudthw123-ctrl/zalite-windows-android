@@ -1302,3 +1302,8 @@ Entry template:
 - Change: share CHAT_BODY_FONT_SIZE14pt for measurement and ordinary/list body rendering; keep heading hierarchy. Added a render-level galley regression proving a short Vietnamese message stays one row.
 - Verification: targeted regression passed; full Linux424passed/0failed/3ignored. Preliminary Windows49079543433 completed for6d264a1; it will not be delivered as the final candidate because this UI fix needs its own source-matched build. Living spec/contracts/status updated; runtime transport/state unchanged.
 - Status: preparing the final source-matched Windows build; existing0.3.4 draft remains unpublished until new artifact verification. Native Windows/DPI/performance gates remain open.
+
+## 2026-12-13 — Verify final UI source and synthetic burst (agent: Codex)
+- Evidence: final3643cbb Linux424pass/3ignored; Clippy113existing diagnostics versus115baseline, no added signature. Native final-source burst injected1000, retained1004at7/15/30s, composer130pt; observed short messages stay one row. Saved final default and burst captures outside repo, with fake data only.
+- Appearance controls: live preview/Sapphire, failed save with absent worker retains draft and inline error; Cancel restores Mauve and clears dirty state.56glyph atlas observed. Independent reviewer found no new blocker in final font diff; prior visual score9.1 remains, no invented10.
+- Delivery: final Windows run49105735477 building3643cbb; earlier6d264 build will not ship. No real account, Windows CPU/RAM or DPI claim.

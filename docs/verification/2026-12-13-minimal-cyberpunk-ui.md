@@ -33,7 +33,9 @@ và [execution plan](../specs/minimal-cyberpunk-ui/execution-plan.md).
 
 Linux library trước bump version:423passed/0failed/3ignored. Ba ignored gồm
 hai ca cũ và benchmark merge realtime chủ động của0.3.3; không bị xóa để làm xanh.
-Bản0.3.4 sau bump version cũng423passed/0failed/3ignored (8,75s runtime test).
+Bản cuối3643cbb: **424passed/0failed/3ignored** (7,50s runtime test).
+Normal/list body và premeasurement dùng chung14pt; regression galley thật
+xác nhận tin ngắn tiếng Việt giữ một dòng. Heading giữ phân cấp riêng.
 
 Các regression có ý nghĩa: cấu hình cũ/neon malformed/brightness999 và âm;
 HEX sai/preview commit một lần; halo chỉ thêm shape cho target visible+enabled;
@@ -41,7 +43,7 @@ không gán font icon cho chữ Việt; row/trailing/header geometry; contrast s
 >=4.5:1; loaded/missing photo, call/file/voice và token/URL dài ở240pt không
 panic/không mở rộng row. Native fake preview không có worker mạng.
 
-Clippy baseline115 và candidate113 chữ ký file+message, không thêm diagnostic;
+Clippy bản cuối3643cbb: baseline115 và candidate113 chữ ký file+message, không thêm diagnostic;
 hai cảnh báo clamp cũ biến mất. `-D warnings` **vẫn không qua** do nợ lint cũ,
 không ghi lint sạch. Whitespace diff được kiểm tra, chỉ format3module mới.
 
@@ -74,6 +76,18 @@ thái khá nổi; sidebar avatar cần tooltip để phân biệt hội thoại.
 Kích thước là native pixel được Sky quan sát; zoom egui0.9. Cloud window manager
 ban đầu áp cùng geometry1188x848 dù fixture xin kích thước khác; đã resize
 cửa sổ native bằng WM và xác nhận600x632, không coi CLIflag là bằng chứng resize.
+
+## Kiểm tra native của source cuối3643cbb
+
+- `/workspace/zalite-mocha-0.3.4.png`: giao diện mặc định, toàn bộ dữ liệu giả.
+- `/workspace/zalite-034-burst-final.png` và log cùng tên `.log`: inject1000,
+  count1004 tại7/15/30s, composer130pt; tin ngắn không wrap sớm. Không đo CPU/RAM.
+- `/workspace/zalite-icon-atlas-034.png`: kiểm tra trực quan56glyph.
+- `/workspace/zalite-neon-preview-034.png`: preview pill.
+- `/workspace/zalite-neon-save-error-034.png`: đổi Sapphire, Apply khi không có
+  worker hiện lỗi và giữ draft. `/workspace/zalite-neon-cancel-034.png`: Hủy
+  phục hồi Mauve, xóa lỗi, Apply disabled.
+- Reviewer đọc lại diff font cuối: không thấy blocker mới; không chấm lại điểm.
 
 ## Giới hạn
 
