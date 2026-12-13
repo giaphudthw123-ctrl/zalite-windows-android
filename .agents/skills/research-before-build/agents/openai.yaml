@@ -1,0 +1,4 @@
+interface:
+  display_name: "Research Before Build"
+  short_description: "Nghiên cứu và tái sử dụng trước khi xây"
+  default_prompt: "Dùng $research-before-build để tìm giải pháp sẵn có trước khi thiết kế tính năng này."

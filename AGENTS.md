@@ -94,3 +94,15 @@ MUST read the corresponding standard file under `docs/standards/` before modifyi
 - Không dùng `.unwrap()` hoặc `.expect()` trên dữ liệu từ mạng, JSON hoặc SQLite.
 - Không chạy tác vụ I/O, SQLite nặng hoặc request mạng trực tiếp trên luồng vẽ UI (`egui` frame update); luôn đẩy qua `worker.rs`.
 - Sau mỗi lần sửa, chỉ chạy `cargo check --message-format=short` hoặc `cargo test` trên module liên quan để xác nhận nhanh.
+
+## Project research and verification skills
+
+User-requested skills are installed in `.agents/skills/` (sources/license in SOURCES.md).
+Use `research-before-build` and `search-first` before new integrations or dependencies;
+use `verification-loop` after each coherent implementation and before release. For this
+Rust/egui project use targeted `cargo test --locked --lib`, then full library tests,
+`cargo clippy` compared against existing debt, `git diff --check`, independent review
+and synthetic native UI checks when available. Fix/recheck concrete failures before
+continuing; repeat checks when new changes or evidence justify them. Do not claim
+coverage, Windows GUI/DPI or measured CPU/RAM acceptance from CI green alone.
+Preserve this guide; do not auto-enable upstream hooks, MCPs or global installer config.

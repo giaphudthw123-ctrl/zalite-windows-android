@@ -1,0 +1,4 @@
+interface:
+  display_name: "ChatGPT Worker Orchestrator"
+  short_description: "Điều phối việc phù hợp qua ChatGPT và CWB"
+  default_prompt: "Dùng $chatgpt-worker-orchestrator để chọn việc phù hợp giao qua CWB và kiểm chứng kết quả."
