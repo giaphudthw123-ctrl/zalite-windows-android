@@ -4467,6 +4467,20 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
             app.threads[0].messages.push(ChatMessage { id:format!("media-{n}"),text:text.into(),is_outgoing:true,time:"09:45".into(),ts:1760000400000+n as i64*60000,delivery:crate::message_model::DeliveryState::Read,..Default::default() });
         }
     }
+    if std::env::args().any(|arg| arg == "--timeline") {
+        if std::env::args().any(|arg| arg == "--one-message") {
+            app.threads[0].messages.truncate(1);
+        }
+        if let Some(last) = app.threads[0].messages.last_mut().filter(|msg| msg.is_outgoing) {
+            last.reactions = vec!["❤️".into()];
+            last.delivery = crate::message_model::DeliveryState::Delivered;
+        }
+        app.threads[0].messages.push(ChatMessage {
+            id: "metadata-only-preview".into(), time:"17:36".into(), is_outgoing:true,
+            delivery:crate::message_model::DeliveryState::Delivered, ..Default::default()
+        });
+        app.unread_counts.insert("preview-thread".into(), 1);
+    }
     ThemePalette::dark().apply_to_ctx(&cc.egui_ctx);
     Ok(app)
 }
