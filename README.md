@@ -14,16 +14,20 @@ trong Rust/egui, chưa tích hợp mã GPL của Zalux.
 
 Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
 
-**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.3-windows-preview.1/Zalite-Windows-x64.zip)**
+**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.4-windows-preview.1/Zalite-Windows-x64.zip)**
 
-Tải ZIP → nhấp phải **Extract All / Giải nén tất cả** → mở **zalite.exe**.
+Thoát bản cũ bằng **Ctrl+Q**. Tải ZIP → nhấp phải **Extract All / Giải nén tất cả** → mở **zalite.exe**.
 Đây là ứng dụng chạy trực tiếp, chưa phải bộ cài Setup/MSI.
 
-Build 0.3.3 có Catppuccin Mocha, khung soạn gọn và gộp cập nhật tin nhắn liên tiếp.
-Build này đạt 417 test Windows (3 bỏ qua) và kiểm tra khởi động `--version`.
-Phép thử cửa sổ trên runner bị chặn bởi OpenGL; chưa nghiệm thu đóng/mở và
-hiệu năng. Máy chạy GUI cần driver hỗ trợ **OpenGL 2.0+**.
-[Bằng chứng và hash](docs/verification/2026-12-13-compact-realtime.md).
+Build 0.3.4 có giao diện Minimalist Cyberpunk trên Catppuccin Mocha, icon theo
+chức năng, chữ tiếng Việt tách font icon và khung nhập gọn. Trong **Cài đặt →
+Giao diện → Ánh sáng neon**, chọn RGB/HEX, chỉnh độ sáng hoặc bật/tắt rồi **Áp dụng**.
+Neon tĩnh, không hiệu ứng chuyển màu liên tục. Giữ phần gộp cập nhật realtime
+của 0.3.3. Review độc lập qua ba vòng: **8,0 → 8,8 → 9,1/10**.
+[Bằng chứng kiểm thử và giới hạn](docs/verification/2026-12-13-minimal-cyberpunk-ui.md).
+Windows: **429 test qua, 3 bỏ qua**; build và `--version` đạt. Probe cửa sổ
+trên runner chưa đạt do thiếu OpenGL; chưa nghiệm thu Windows DPI/CPU/RAM.
+Máy chạy GUI cần driver hỗ trợ **OpenGL 2.0+**.
 
 1. Bấm **Tải Zalite-Windows-x64.zip** ở trên, chờ tải xong.
 2. Nhấp phải file ZIP → **Extract All / Giải nén tất cả**, rồi mở `zalite.exe` trong thư mục vừa giải nén.
@@ -51,7 +55,7 @@ không dùng để cài Zalite trên Windows.
 | Phiên Windows | Có DPAPI theo Windows user, single-instance và bảo vệ phản hồi login cũ; server chấp nhận phiên thật sau khởi động lại còn cần nghiệm thu. |
 | Đóng cửa sổ | Mặc định X chạy nền. Có tùy chọn “Tiếp tục chạy nền khi đóng cửa sổ” trong Cài đặt chung; tắt để X thoát. Probe native được ghi riêng theo từng build. |
 | Tối ưu tài nguyên | Đã sửa event loop và giảm công việc SQLite không cần thiết. Chưa đạt kết luận nhẹ hơn bản gốc toàn diện. |
-| Nhắn tin và giao diện | Catppuccin Mocha và khung soạn gọn; gộp cập nhật realtime trước merge lịch sử. Còn cần kiểm thử tài khoản thật; icon theo chức năng và đánh giá giao diện nhiều vòng là mốc tiếp theo. |
+| Nhắn tin và giao diện | Catppuccin Mocha và khung soạn gọn; gộp cập nhật realtime trước merge lịch sử. Icon theo chức năng và neon tĩnh tùy chỉnh; review độc lập 9,1/10. Còn cần kiểm thử tài khoản thật và Windows DPI. |
 | Công cụ cục bộ | Mẫu tin, GIF cá nhân, nhãn/ghi chú/nhắc việc, danh mục sản phẩm có mã và bằng chứng từng phần; không cấp quyền zBusiness. |
 | Bảo mật | REST/MCP tắt; phiên có allowlist domain Zalo. Chat/media/backup chưa được mã hóa đầy đủ. Không áp quyền Unix 0600 như một bảo đảm cho Windows. |
 | Android | Hai kênh `fork` và `internal`; v17 đã thử bản nháp Keystore trên giả lập. Chưa có APK phát hành ở repo, chưa nghiệm thu điện thoại ARM64 hoặc tài khoản thật. |

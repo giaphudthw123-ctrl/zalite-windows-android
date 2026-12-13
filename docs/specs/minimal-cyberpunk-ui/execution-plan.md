@@ -106,5 +106,6 @@ A01–A12 đã có implementation và bằng chứng trong
 [verification](../../verification/2026-12-13-minimal-cyberpunk-ui.md).
 Root library424passed/3ignored, Clippy113diagnostic có sẵn (0thêm),
 review độc lập V1/V2/V3=8.0/8.8/9.1. Các gate WindowsDPI/keyboard đầy đủ và
-matched whole-app performance vẫn mở, không ghi passed. A13 dùng source3643cbb trên Windows run49105735477; chờ artifact thực tế.
+matched whole-app performance vẫn mở, không ghi passed. A13 dùng source3643cbb trên Windows run49105735477; 429test qua/3bỏ qua, version/build đạt; artifact/hash/PE đã xác minh.
+GUI probe chưa đạt vì runner thiếu OpenGL2.0+; xem báo cáo.
 Run49079543433 cho source trước đó không được giao.

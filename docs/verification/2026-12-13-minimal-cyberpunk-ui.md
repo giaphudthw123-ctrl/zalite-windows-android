@@ -89,6 +89,21 @@ cửa sổ native bằng WM và xác nhận600x632, không coi CLIflag là bằn
   phục hồi Mauve, xóa lỗi, Apply disabled.
 - Reviewer đọc lại diff font cuối: không thấy blocker mới; không chấm lại điểm.
 
+## Windows build và gói đã xác minh
+
+- Run [49105735477](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/49105735477),
+  source `3643cbb5cf6581802fc07079bede674434d250e3`: **429passed/0failed/3ignored**,
+  release build và `--version` đạt, trả `Zalite v0.3.4`.
+- Default/On/Off GUI probe đều chưa đạt: runner thiếu OpenGL2.0+.
+  `BUILD_INFO.lifecycle_probe=failure`; không dùng job xanh làm bằng chứng GUI.
+- Artifact app16673409293; logs16673633373. Cả hai archive digest khớp API trước
+  khi đọc. ZIP có đúng6entry, `zalite.exe`, không có `ctdozlite.exe`;
+  source/target/EXE checksum/AMD64 PE khớp. Gói chưa ký số.
+- ZIP19942319bytes SHA256 `486dcb756b9d9705174d4be8e11d70574ce531dba5d3ed065f9a84424369dacc`.
+- EXE45753856bytes SHA256 `008e9b231f94539969ef0e7856309a1b88b541d3154e1b1b563849223becbc30`.
+- Local ZIP nguyên byte: `/workspace/Zalite-Windows-x64-0.3.4.zip`.
+  Giao dưới tag `v0.3.4-windows-preview.1`, prerelease, không latest/stable.
+
 ## Giới hạn
 
 Không đăng nhập, gửi tin thật hoặc thay session. Native Cloud Linux không phải

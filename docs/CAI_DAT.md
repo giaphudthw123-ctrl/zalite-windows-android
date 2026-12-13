@@ -7,7 +7,9 @@ không dùng cho Windows.
 
 Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
 
-**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.3-windows-preview.1/Zalite-Windows-x64.zip)**
+**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.4-windows-preview.1/Zalite-Windows-x64.zip)**
+
+Thoát phiên bản cũ bằng **Ctrl+Q** trước; nút X có thể chỉ ẩn app xuống nền.
 
 1. Bấm link trên và chờ tải xong file `Zalite-Windows-x64.zip`.
 2. Nhấp phải file ZIP → **Extract All / Giải nén tất cả**.
@@ -15,12 +17,14 @@ Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quy
 
 Máy cần Windows 10/11 x64 và driver hỗ trợ OpenGL 2.0+.
 Gói ZIP kèm giấy phép, hướng dẫn, `BUILD_INFO.json` và `SHA256SUMS.txt`.
-[Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.3-windows-preview.1)
+[Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.4-windows-preview.1)
 cũng có file chạy trực tiếp tên `zalite.exe`.
 
-Bản thử nghiệm chưa ký số. Windows:417test qua/3bỏ qua, build và `--version` đạt;
-probe cửa sổ trên runner chưa đạt vì thiếu OpenGL. Chưa nghiệm thu hiệu năng
-hoặc đăng nhập thật. [Bằng chứng](verification/2026-12-13-compact-realtime.md).
+Bản 0.3.4 có Catppuccin Mocha, icon theo chức năng và neon tĩnh tùy chỉnh tại
+**Cài đặt → Giao diện → Ánh sáng neon**. Bản thử nghiệm chưa ký số; chưa nghiệm
+thu hiệu năng trên máy người dùng, Windows DPI hoặc đăng nhập thật.
+Windows:429test qua/3bỏ qua, build và `--version` đạt. Probe cửa sổ trên runner
+chưa đạt do thiếu OpenGL. [Bằng chứng](verification/2026-12-13-minimal-cyberpunk-ui.md).
 Không tắt bảo vệ Windows để chạy tệp không xác minh được nguồn.
 
 Các link Actions vẫn dùng để xem log build; tải ứng dụng từ Releases không

@@ -1307,3 +1307,8 @@ Entry template:
 - Evidence: final3643cbb Linux424pass/3ignored; Clippy113existing diagnostics versus115baseline, no added signature. Native final-source burst injected1000, retained1004at7/15/30s, composer130pt; observed short messages stay one row. Saved final default and burst captures outside repo, with fake data only.
 - Appearance controls: live preview/Sapphire, failed save with absent worker retains draft and inline error; Cancel restores Mauve and clears dirty state.56glyph atlas observed. Independent reviewer found no new blocker in final font diff; prior visual score9.1 remains, no invented10.
 - Delivery: final Windows run49105735477 building3643cbb; earlier6d264 build will not ship. No real account, Windows CPU/RAM or DPI claim.
+
+## 2026-12-13 — Verify Windows0.3.4 package before publication (agent: Codex)
+- Run49105735477 source3643cbb:429Windows tests pass/3ignored, release and --version pass (Zalite v0.3.4). Default/On/Off GUI probes fail due missing OpenGL2.0+; BUILD_INFO keeps failure and pending performance/real-account acceptance.
+- App artifact16673409293, log16673633373; archive hashes verified against API. ZIP19942319bytes SHA256486dcb756b9d9705174d4be8e11d70574ce531dba5d3ed065f9a84424369dacc; EXE SHA256008e9b231f94539969ef0e7856309a1b88b541d3154e1b1b563849223becbc30. Exact6entries, renamed zalite.exe, source/target/checksum/AMD64 PE verified.
+- README/CAI_DAT prepared for new prerelease, CtrlQ old app→extract ZIP→zalite.exe. Source frozen; draft remains unpublished pending native upload and all7asset verification.
