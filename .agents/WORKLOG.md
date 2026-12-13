@@ -1312,3 +1312,8 @@ Entry template:
 - Run49105735477 source3643cbb:429Windows tests pass/3ignored, release and --version pass (Zalite v0.3.4). Default/On/Off GUI probes fail due missing OpenGL2.0+; BUILD_INFO keeps failure and pending performance/real-account acceptance.
 - App artifact16673409293, log16673633373; archive hashes verified against API. ZIP19942319bytes SHA256486dcb756b9d9705174d4be8e11d70574ce531dba5d3ed065f9a84424369dacc; EXE SHA256008e9b231f94539969ef0e7856309a1b88b541d3154e1b1b563849223becbc30. Exact6entries, renamed zalite.exe, source/target/checksum/AMD64 PE verified.
 - README/CAI_DAT prepared for new prerelease, CtrlQ old app→extract ZIP→zalite.exe. Source frozen; draft remains unpublished pending native upload and all7asset verification.
+
+## 2026-12-13 — Publish verified Mocha Windows prerelease (agent: Codex)
+- Native uploader49108547432 succeeded. All7draft asset API digest/size pairs matched locally verified ZIP and extracted files before publication. Published Release480170882 as v0.3.4-windows-preview.1, prerelease with make_latest=false. Confirmed tag points exactly3643cbb5cf6581802fc07079bede674434d250e3; assets remain unchanged after publication.
+- Delivery: /workspace/Zalite-Windows-x64-0.3.4.zip,19942319bytes, contains zalite.exe. README/CAI_DAT point to new Release and explain CtrlQ old instance before extracting/running. Repo stays private; chat ZIP provides direct download without GitHub access.
+- Verification: Windows429pass/3ignored, Linux424pass/3ignored, UI review9.1/10. Windows GUI probe lacks OpenGL; real-account, DPI and measured Windows CPU/RAM acceptance remain open. No new source changes during packaging, force push or stable/latest promotion.

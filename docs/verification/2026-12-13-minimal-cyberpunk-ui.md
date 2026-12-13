@@ -102,7 +102,9 @@ cửa sổ native bằng WM và xác nhận600x632, không coi CLIflag là bằn
 - ZIP19942319bytes SHA256 `486dcb756b9d9705174d4be8e11d70574ce531dba5d3ed065f9a84424369dacc`.
 - EXE45753856bytes SHA256 `008e9b231f94539969ef0e7856309a1b88b541d3154e1b1b563849223becbc30`.
 - Local ZIP nguyên byte: `/workspace/Zalite-Windows-x64-0.3.4.zip`.
-  Giao dưới tag `v0.3.4-windows-preview.1`, prerelease, không latest/stable.
+  Đã phát hành [v0.3.4-windows-preview.1](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.4-windows-preview.1),
+  prerelease, make_latest=false. Uploader49108547432 thành công;7asset API digest/size
+  khớp byte cục bộ trước khi publish, tag trỏ đúng source3643cbb.
 
 ## Giới hạn
 
