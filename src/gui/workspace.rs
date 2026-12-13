@@ -1004,7 +1004,7 @@ impl ZaloGuiApp {
                                 } else {
                                     pal.text_primary
                                 };
-                                let trailing_w = ui.painter().layout_no_wrap(t.time.clone(), FontId::proportional(11.0), pal.text_secondary).size().x.max(30.0) + 30.0;
+                                let trailing_w = ui.painter().layout_no_wrap(t.time.clone(), FontId::proportional(12.0), pal.text_secondary).size().x.max(30.0) + 30.0;
                                 let row_layout = layout::sidebar_row_rects(row_rect, trailing_w);
                                 layout::elided_label(ui, &t.name, row_layout.title, FontId::proportional(13.5), name_color);
 
@@ -1021,8 +1021,8 @@ impl ZaloGuiApp {
                                         .x
                                     });
                                     ui.painter().text(
-                                        Pos2::new(time_right, row_rect.top() + 15.0),
-                                        egui::Align2::RIGHT_TOP,
+                                        Pos2::new(time_right, row_layout.title.center().y),
+                                        egui::Align2::RIGHT_CENTER,
                                         &t.time,
                                         FontId::proportional(12.0),
                                         pal.text_secondary,
@@ -1031,7 +1031,7 @@ impl ZaloGuiApp {
                                     if is_pinned_cloud {
                                         draw_icon_pin(
                                             ui.painter(),
-                                            Pos2::new(icon_right, row_rect.top() + 24.0),
+                                            Pos2::new(icon_right, row_layout.title.center().y),
                                             11.0,
                                             pal.text_muted,
                                         );
@@ -1039,8 +1039,8 @@ impl ZaloGuiApp {
                                     }
                                     if is_muted {
                                         ui.painter().text(
-                                            Pos2::new(icon_right + 4.0, row_rect.top() + 15.0),
-                                            egui::Align2::RIGHT_TOP,
+                                            Pos2::new(icon_right + 4.0, row_layout.title.center().y),
+                                            egui::Align2::RIGHT_CENTER,
                                             "🔕",
                                             FontId::proportional(10.5),
                                             pal.text_muted,
@@ -1113,13 +1113,7 @@ impl ZaloGuiApp {
                                         unread_n.to_string()
                                     };
                                     let bw = if unread_n >= 10 { 22.0 } else { 18.0 };
-                                    let b_rect = Rect::from_min_size(
-                                        Pos2::new(
-                                            row_rect.right() - bw - 8.0,
-                                            row_rect.top() + 41.0,
-                                        ),
-                                        Vec2::new(bw, 17.0),
-                                    );
+                                    let b_rect = layout::sidebar_badge_rect(&row_layout, bw);
                                     ui.painter().rect_filled(
                                         b_rect,
                                         Rounding::same(8.5),
@@ -3644,12 +3638,12 @@ impl ZaloGuiApp {
                             d.insert_temp(Id::new(MULTI_SELECT_KEYS), keys.unwrap_or_default());
                         });
                     }
-                    let chat_scroll_out = egui::ScrollArea::vertical()
-                        .id_salt(Id::new(("chat_scroll", &thread_id)))
-                        .max_height(msg_area_height)
-                        .auto_shrink([false, false])
-                        .stick_to_bottom(jump_index.is_none())
-                        .show(ui, |ui| {
+                    let align_short = !self.in_chat_search_open && !self.filter_starred_only
+                        && self.threads.get(self.selected_thread_index)
+                            .is_some_and(|thread| thread.messages.iter().any(message_has_timeline_content));
+                    let chat_scroll_out = layout::show_chat_timeline(
+                        ui, Id::new(("chat_scroll", &thread_id)), msg_area_height,
+                        jump_index.is_none(), align_short, |ui| {
                             egui::Frame::none()
                                 .inner_margin(Margin::symmetric(18.0, 12.0))
                                 .show(ui, |ui| {
@@ -3737,8 +3731,9 @@ impl ZaloGuiApp {
                                                 .messages
                                                 .iter()
                                                 .enumerate()
-                                                .filter(|(_, m)| {
-                                                    (!only_starred || m.is_starred)
+                                                .filter(|(idx, m)| {
+                                                    (message_has_timeline_content(m) || jump_index == Some(*idx))
+                                                        && (!only_starred || m.is_starred)
                                                         && (in_chat_q.is_empty()
                                                             || matches_vn_query(
                                                                 &m.text,
@@ -3782,7 +3777,7 @@ impl ZaloGuiApp {
                                                 .enumerate()
                                                 .rev()
                                                 .find(|(_, m)| {
-                                                    m.is_outgoing && !is_system_notice_message(m)
+                                                    m.is_outgoing && message_has_timeline_content(m) && !is_system_notice_message(m)
                                                 })
                                                 .map(|(i, _)| i);
 

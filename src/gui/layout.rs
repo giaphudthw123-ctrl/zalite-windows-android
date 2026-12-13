@@ -1,5 +1,161 @@
 //! Measured, clipped geometry shared by the compact workspace.
 use super::*;
+
+#[derive(Clone, Copy)]
+struct TimelineMeasurement {
+    id: Id,
+    height: f32,
+}
+
+/// Bottom-align short content without reversing chronology or replacing scroll state.
+pub(super) fn show_chat_timeline<R>(
+    ui: &mut egui::Ui,
+    id: Id,
+    height: f32,
+    sticky: bool,
+    align_short: bool,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    // One active measurement, not a growing cache of messages or conversations.
+    let slot = Id::new("active_chat_timeline_measurement");
+    let measured = ui.ctx().data(|data| data.get_temp::<TimelineMeasurement>(slot))
+        .filter(|last| last.id == id);
+    let mut padding_change = 0.0;
+    let mut out = egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height)
+        .auto_shrink([false, false])
+        .stick_to_bottom(sticky)
+        .show_viewport(ui, |ui, viewport| {
+            let padding = if align_short {
+                measured.map(|last| (viewport.height() - last.height).max(0.0)).unwrap_or(0.0)
+            } else { 0.0 };
+            ui.add_space(padding);
+            let result = contents(ui);
+            let height = (ui.min_rect().height() - padding).max(0.0);
+            ui.ctx().data_mut(|data| data.insert_temp(slot, TimelineMeasurement { id, height }));
+            let wanted = if align_short { (viewport.height() - height).max(0.0) } else { 0.0 };
+            padding_change = wanted - padding;
+            result
+        });
+    if padding_change.abs() > 0.5 {
+        // Remove the obsolete spacer from the offset before the sizing retry.
+        // Otherwise sticky scrolling can retain a phantom offset after media grows.
+        out.content_size.y += padding_change;
+        let max_offset = (out.content_size.y - out.inner_rect.height()).max(0.0);
+        out.state.offset.y = (out.state.offset.y + padding_change).clamp(0.0, max_offset);
+        out.state.store(ui.ctx(), out.id);
+        ui.ctx().request_discard("chat timeline height changed");
+        if !ui.ctx().will_discard() { ui.ctx().request_repaint(); }
+    }
+    out
+}
+
+#[cfg(test)]
+mod timeline_regression {
+    use super::*;
+
+    #[test]
+    fn short_timeline_stays_at_bottom_after_content_and_viewport_changes() {
+        let ctx = egui::Context::default();
+        for (frame, (thread, rows, row_height, viewport)) in [
+            ("one", 1, 40.0, 350.0),
+            ("three", 3, 40.0, 350.0),
+            ("three", 3, 70.0, 350.0), // a thumbnail becomes available
+            ("three", 3, 70.0, 280.0), // composer grows
+            ("three", 20, 30.0, 350.0), // short becomes scrollable
+            ("one", 1, 40.0, 350.0),
+            ("one", 1, 40.0, 350.0),
+        ].into_iter().enumerate() {
+            let mut last_bottom = 0.0;
+            let mut viewport_bottom = 0.0;
+            let output = ctx.run(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 450.0))),
+                time: Some(frame as f64),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = show_chat_timeline(ui, Id::new(thread), viewport, true, true, |ui| {
+                        for _ in 0..rows {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(220.0, row_height), Sense::hover());
+                            last_bottom = rect.bottom();
+                        }
+                    });
+                    viewport_bottom = out.inner_rect.bottom();
+                });
+            });
+            assert!((last_bottom - viewport_bottom).abs() < 1.0,
+                "frame{frame}: last message bottom={last_bottom}, viewport bottom={viewport_bottom}");
+            assert!(output.platform_output.num_completed_passes <= 2);
+            if frame == 6 {
+                assert_eq!(output.platform_output.num_completed_passes, 1, "stable idle needs no sizing pass");
+            }
+        }
+    }
+
+    #[test]
+    fn scrolling_up_keeps_reading_position_when_new_messages_arrive() {
+        let mut offsets = [0.0;2];
+        for (mode, offset) in offsets.iter_mut().enumerate() {
+            let ctx = egui::Context::default();
+            for frame in 0..5 {
+                let events = if frame == 2 { vec![
+                    egui::Event::PointerMoved(Pos2::new(100.0,100.0)),
+                    egui::Event::MouseWheel {unit:egui::MouseWheelUnit::Point,
+                        delta:Vec2::new(0.0,500.0),modifiers:Default::default()},
+                ] } else {vec![]};
+                let _ = ctx.run(egui::RawInput {
+                    screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(500.0,450.0))),
+                    time:Some(frame as f64),events,..Default::default()
+                },|ctx| {
+                    egui::CentralPanel::default().show(ctx,|ui| {
+                        let out=show_chat_timeline(ui,Id::new("reading"),350.0,true,true,|ui| {
+                            for _ in 0..if mode==1 && frame==4 {101}else{100} {
+                                ui.allocate_exact_size(Vec2::new(220.0,30.0),Sense::hover());
+                            }
+                        });
+                        if frame==4 {
+                            *offset=out.state.offset.y;
+                            assert!(*offset>0.0 && *offset+400.0<out.content_size.y-out.inner_rect.height());
+                        }
+                    });
+                });
+            }
+        }
+        assert!((offsets[0]-offsets[1]).abs()<1.0,
+            "append changed user scroll beyond the control's wheel inertia: {offsets:?}");
+    }
+
+    #[test]
+    fn sizing_retry_does_not_repeat_a_clicked_action() {
+        let ctx = egui::Context::default();
+        let mut button = Pos2::ZERO;
+        let mut activations = 0;
+        for frame in 0..2 {
+            let events = if frame==1 { vec![
+                egui::Event::PointerMoved(button),
+                egui::Event::PointerButton {pos:button,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()},
+                egui::Event::PointerButton {pos:button,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()},
+            ] } else {vec![]};
+            let output=ctx.run(egui::RawInput {
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(500.0,450.0))),
+                events, ..Default::default()
+            },|ctx| {
+                egui::CentralPanel::default().show(ctx,|ui| {
+                    let response=ui.button("Thao tác thử");
+                    button=response.rect.center();
+                    if response.clicked() {activations+=1;}
+                    show_chat_timeline(ui,Id::new("click-retry"),300.0,true,true,|ui| {
+                        ui.allocate_exact_size(Vec2::new(220.0,if frame==0 {40.0}else{80.0}),Sense::hover());
+                    });
+                });
+            });
+            if frame==1 { assert_eq!(output.platform_output.num_completed_passes,2); }
+        }
+        assert_eq!(activations,1,"sizing must not replay a user action");
+    }
+}
+
 fn finite(value: f32) -> f32 {
     if value.is_finite() {
         value.max(0.0)
@@ -12,6 +168,15 @@ pub(super) struct SidebarRowRects {
     pub title: Rect,
     pub preview: Rect,
     pub trailing: Rect,
+}
+/// Keep unread badges on the preview line and fully inside the selected row.
+pub(super) fn sidebar_badge_rect(row: &SidebarRowRects, width: f32) -> Rect {
+    let width = finite(width).min(row.trailing.width());
+    let height = 17.0_f32.min(row.preview.height());
+    Rect::from_center_size(
+        Pos2::new(row.trailing.right() - width * 0.5, row.preview.center().y),
+        Vec2::new(width, height),
+    )
 }
 pub(super) fn sidebar_row_rects(row: Rect, trailing_width: f32) -> SidebarRowRects {
     let inner = row.shrink2(Vec2::new(
@@ -89,6 +254,10 @@ mod tests {
             assert!(r.title.right() <= r.trailing.left());
             assert!(r.preview.right() <= r.trailing.left());
             assert!(row.contains_rect(r.avatar));
+            let badge = sidebar_badge_rect(&r, 22.0);
+            assert!(row.contains_rect(badge));
+            assert!(r.trailing.contains_rect(badge));
+            assert!(!badge.intersects(r.title));
             assert!(bubble_width(width) <= width);
         }
         assert_eq!(bubble_width(f32::NAN), 0.0);

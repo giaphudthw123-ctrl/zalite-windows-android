@@ -2410,6 +2410,58 @@ fn is_voice_message(msg: &ChatMessage) -> bool {
         || msg.link_src.as_deref() == Some("Thoại Zalo")
 }
 
+fn has_payload(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::String(text) => !text.trim().is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
+/// Hide metadata-only text stubs in the timeline, retaining their lossless model.
+pub(super) fn message_has_timeline_content(msg: &ChatMessage) -> bool {
+    use crate::message_model::MessageKind;
+    if !msg.text.trim().is_empty()
+        || !matches!(msg.kind, MessageKind::Unknown | MessageKind::Text)
+        || msg.sticker_id.is_some()
+        || msg.reply_to_id.is_some()
+        || msg.reply_to_text.is_some()
+        || !msg.reactions.is_empty()
+        || !msg.reaction_summaries.is_empty()
+        || msg.is_starred
+        || [&msg.link_url, &msg.link_title, &msg.link_desc, &msg.link_thumb, &msg.link_src]
+            .iter().any(|value| value.as_deref().is_some_and(|text| !text.trim().is_empty()))
+        || msg.history_source.as_ref().is_some_and(has_payload)
+    { return true; }
+    let unknown_type = msg.wire_ref.original_type.as_ref().is_some_and(|value| {
+        value.as_str().map(|kind| !matches!(kind.trim(), "" | "webchat" | "text"))
+            .unwrap_or(true)
+    });
+    // Unknown fields may hold an unsupported attachment. Only confirmed envelope
+    // metadata can be ignored; an allowlist of payload names would hide future types.
+    unknown_type || msg.wire_ref.fields.iter().any(|(key, value)| {
+        has_payload(value) && !matches!(key.as_str(),
+            "id" | "msgId" | "globalMsgId" | "lastMsgId" | "cliMsgId" | "clientId"
+            | "client_message_id" | "uidFrom" | "fromUid" | "fromId" | "senderId" | "sender"
+            | "idTo" | "toId" | "toUid" | "grid" | "groupId" | "msgType" | "messageType"
+            | "type" | "cmd" | "st" | "at" | "ts" | "timestamp" | "time" | "isOutgoing" | "status")
+    })
+}
+
+/// Use a visible fallback for opaque content rather than painting only a timestamp.
+fn message_body_text(msg: &ChatMessage) -> &str {
+    if !msg.text.trim().is_empty() { return &msg.text; }
+    if let Some(title) = msg.link_title.as_deref().filter(|title| !title.trim().is_empty()) {
+        return title;
+    }
+    match msg.kind {
+        crate::message_model::MessageKind::Recall => "Tin nhắn đã được thu hồi",
+        _ => "Nội dung tin nhắn chưa hiển thị được",
+    }
+}
+
 pub(super) fn render_message_body(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
@@ -2979,7 +3031,7 @@ pub(super) fn render_message_body(
         let display_text = if let Some(stripped) = msg.text.strip_prefix("[Đã thu hồi] ") {
             stripped
         } else {
-            &msg.text
+            message_body_text(msg)
         };
         render_chat_markdown_block(
             ui,
@@ -3316,16 +3368,59 @@ fn bubble_shadow(fill: Color32) -> egui::epaint::Shadow {
 }
 
 fn outgoing_status_color(delivery: crate::message_model::DeliveryState, pal: &ThemePalette) -> Color32 {
-    if pal.is_dark {
-        if delivery == crate::message_model::DeliveryState::Failed { Color32::from_rgb(127,29,29) } else { pal.bubble_out_meta }
-    } else {
-        match delivery {
-            crate::message_model::DeliveryState::Read => pal.primary,
-            crate::message_model::DeliveryState::Pending => pal.text_muted,
-            crate::message_model::DeliveryState::Failed => Color32::from_rgb(180,30,30),
-            _ => pal.bubble_out_meta,
-        }
+    if delivery == crate::message_model::DeliveryState::Failed {
+        if pal.is_dark { pal.danger } else { Color32::from_rgb(180, 30, 30) }
+    } else { pal.text_secondary }
+}
+
+fn delivery_label(delivery: crate::message_model::DeliveryState) -> Option<&'static str> {
+    use crate::message_model::DeliveryState::*;
+    match delivery {
+        Unknown => None,
+        Pending => Some("Đang gửi…"),
+        ServerAccepted => Some("Đã gửi"),
+        Delivered => Some("Đã nhận"),
+        Read => Some("Đã xem"),
+        Failed => Some("Lỗi gửi"),
+        DeliveryUnknown => Some("Chưa xác nhận"),
     }
+}
+
+/// Reserve a separate footer below the bubble for reactions and delivery state.
+fn render_bubble_footer(
+    ui: &mut egui::Ui,
+    bubble: Rect,
+    msg: &ChatMessage,
+    latest_outgoing: bool,
+    pal: &ThemePalette,
+    emoji_textures: &HashMap<String, TextureHandle>,
+    reactor_name: &dyn Fn(&str) -> String,
+) -> Option<BubbleAction> {
+    let status = (msg.is_outgoing && latest_outgoing).then(|| delivery_label(msg.delivery)).flatten();
+    if msg.reactions.is_empty() && msg.reaction_summaries.is_empty() && !msg.is_starred && status.is_none() {
+        return None;
+    }
+    let width = bubble.width().max(140.0).min(ui.clip_rect().width().max(0.0));
+    let left = if msg.is_outgoing { bubble.right() - width } else { bubble.left() };
+    let left = left.clamp(ui.clip_rect().left(), (ui.clip_rect().right() - width).max(ui.clip_rect().left()));
+    let rect = Rect::from_min_size(Pos2::new(left, bubble.bottom() + 2.0), Vec2::new(width, 0.0));
+    ui.scope_builder(egui::UiBuilder::new()
+        .id_salt(("bubble_footer", &msg.id, msg.ts))
+        .max_rect(rect)
+        .layout(Layout::top_down(if msg.is_outgoing { Align::Max } else { Align::Min })), |ui| {
+        ui.set_width(width);
+        let action = render_reactions(ui, msg, pal, emoji_textures, reactor_name);
+        if let Some(status) = status {
+            let check = match msg.delivery {
+                crate::message_model::DeliveryState::Read | crate::message_model::DeliveryState::Delivered => lucide::CHECK_CHECK,
+                crate::message_model::DeliveryState::ServerAccepted => lucide::CHECK,
+                _ => "",
+            };
+            ui.label(icons::mixed_label(ui, RichText::new(format!("{check} {status}").trim())
+                .size(11.5).color(outgoing_status_color(msg.delivery, pal))));
+        }
+        action
+    }).inner
 }
 
 pub(super) fn render_chat_bubble(
@@ -3487,7 +3582,7 @@ pub(super) fn render_chat_bubble(
         } else if let Some(stripped) = msg.text.strip_prefix("[Đã thu hồi] ") {
             strip_markdown_syntax_for_width(stripped)
         } else {
-            strip_markdown_syntax_for_width(&msg.text)
+            strip_markdown_syntax_for_width(message_body_text(msg))
         };
         let emoji_clusters = if msg.text.starts_with("[Đã thu hồi]") {
             None
@@ -3553,21 +3648,10 @@ pub(super) fn render_chat_bubble(
         } else {
             0.0_f32
         };
-        let marks_w = if !msg.reactions.is_empty() || msg.is_starred {
-            78.0_f32
-        } else {
-            0.0_f32
-        };
-        let ts_min_w = if show_timestamp && is_latest_outgoing && msg.is_outgoing {
-            96.0_f32
-        } else {
-            44.0_f32
-        };
         text_w
             .max(quote_w)
             .max(sender_w)
-            .max(marks_w)
-            .max(ts_min_w)
+            .max(44.0)
             .min(max_text_width)
             .ceil()
             + 4.0
@@ -3626,7 +3710,6 @@ pub(super) fn render_chat_bubble(
 
                 let mut card_action = None;
                 let mut quote_action = None;
-                let mut reaction_action = None;
                 let fr = egui::Frame::none()
                     .fill(fill)
                     .stroke(stroke)
@@ -3658,33 +3741,10 @@ pub(super) fn render_chat_bubble(
                                     emoji_textures,
                                 );
                             }
-                            if let Some(act) =
-                                render_reactions(ui, msg, pal, emoji_textures, reactor_name)
-                            {
-                                reaction_action = Some(act);
-                            }
                             if show_timestamp && !has_sticker && !is_frameless_photo {
                                 ui.add_space(3.5);
-                                let (status_str, status_col) = if is_latest_outgoing {
-                                    match msg.delivery {
-                                        crate::message_model::DeliveryState::Read => {
-                                            (format!("{} · Đã xem", msg.time), outgoing_status_color(msg.delivery, pal))
-                                        }
-                                        crate::message_model::DeliveryState::Pending => {
-                                            (format!("{} · Đang gửi…", msg.time), outgoing_status_color(msg.delivery, pal))
-                                        }
-                                        crate::message_model::DeliveryState::Failed => (
-                                            format!("{} · Lỗi gửi", msg.time),
-                                            outgoing_status_color(msg.delivery, pal),
-                                        ),
-                                        _ => {
-                                            (format!("{} · Đã nhận", msg.time), pal.bubble_out_meta)
-                                        }
-                                    }
-                                } else {
-                                    (msg.time.clone(), pal.bubble_out_meta)
-                                };
-                                ui.label(RichText::new(status_str).size(12.0).color(if is_call_card && pal.is_dark { pal.text_secondary } else { status_col }));
+                                ui.label(RichText::new(&msg.time).size(12.0)
+                                    .color(if is_call_card && pal.is_dark { pal.text_secondary } else { pal.bubble_out_meta }));
                             }
                         });
                     });
@@ -3693,6 +3753,9 @@ pub(super) fn render_chat_bubble(
                     bubble_neon.brightness /= 2;
                     appearance::paint_glow(ui.painter(), fr.response.rect.shrink(1.0), 16.0, bubble_neon, pal.is_dark);
                 }
+                let reaction_action = render_bubble_footer(
+                    ui, fr.response.rect, msg, is_latest_outgoing, pal, emoji_textures, reactor_name,
+                );
                 if let Some(selecting) = multi_select_overlay(ui, &fr.response, msg, pal) {
                     return selecting;
                 }
@@ -3783,7 +3846,6 @@ pub(super) fn render_chat_bubble(
                 ui.set_max_width(total_bubble_w);
                 let mut card_action = None;
                 let mut quote_action = None;
-                let mut reaction_action = None;
                 let fr = egui::Frame::none()
                     .fill(fill)
                     .stroke(stroke)
@@ -3823,11 +3885,6 @@ pub(super) fn render_chat_bubble(
                                     emoji_textures,
                                 );
                             }
-                            if let Some(act) =
-                                render_reactions(ui, msg, pal, emoji_textures, reactor_name)
-                            {
-                                reaction_action = Some(act);
-                            }
                             if show_timestamp && !has_sticker && !is_frameless_photo {
                                 ui.add_space(4.0);
                                 ui.label(
@@ -3838,6 +3895,9 @@ pub(super) fn render_chat_bubble(
                             }
                         });
                     });
+                let reaction_action = render_bubble_footer(
+                    ui, fr.response.rect, msg, is_latest_outgoing, pal, emoji_textures, reactor_name,
+                );
                 if let Some(selecting) = multi_select_overlay(ui, &fr.response, msg, pal) {
                     return selecting;
                 }
@@ -4715,7 +4775,8 @@ pub(super) fn render_reactions(
     // Clicking the summary pill opens the "who reacted" dialog.
     let mut action: Option<BubbleAction> = None;
     ui.add_space(3.0);
-    ui.horizontal_wrapped(|ui| {
+    let direction = if msg.is_outgoing { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+    ui.with_layout(direction.with_main_wrap(true), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
 
         if has_star {
@@ -4765,6 +4826,13 @@ pub(super) fn render_reactions(
             let total: u64 = items.iter().map(|(_, c)| *c).sum();
 
             if total > 0 {
+                let icon_width: f32 = items.iter().take(3).map(|(emoji, _)| {
+                    if emoji_textures.contains_key(emoji_to_tex_key(emoji)) { 16.0 } else {
+                        ui.fonts(|fonts| fonts.layout_no_wrap(emoji.clone(), FontId::proportional(13.0), pal.text_primary).size().x)
+                    }
+                }).sum();
+                let count_width = ui.fonts(|fonts| fonts.layout_no_wrap(total.to_string(), FontId::proportional(11.5), pal.text_primary).size().x);
+                let content_width = icon_width + count_width + 2.0 * (items.len().min(3) + 1) as f32 + 2.0;
                 // One compact pill like Zalo: up to 3 icons + the total. Separate pills per icon
                 // grew wider than a sticker bubble and were clipped at the window edge.
                 let fr_resp = egui::Frame::none()
@@ -4773,7 +4841,8 @@ pub(super) fn render_reactions(
                     .rounding(Rounding::same(11.0))
                     .inner_margin(Margin::symmetric(6.0, 2.5))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.set_width(content_width.min(ui.available_width()));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
                             for (emoji, _) in items.iter().take(3) {
                                 let key = emoji_to_tex_key(emoji);
@@ -4786,12 +4855,12 @@ pub(super) fn render_reactions(
                                 }
                             }
                             ui.add_space(2.0);
-                            ui.label(
+                            ui.add(egui::Label::new(
                                 RichText::new(total.to_string())
                                     .size(11.5)
                                     .color(pal.text_primary)
                                     .strong(),
-                            );
+                            ).truncate());
                         });
                     })
                     .response;
@@ -5494,8 +5563,8 @@ mod cyberpunk_regressions {
         let linear=|n:u8| {let v=n as f32/255.0;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
         linear(c.r())*0.2126+linear(c.g())*0.7152+linear(c.b())*0.0722
     }
-    #[test] fn every_outgoing_status_is_readable_on_mauve() {
-        let pal=ThemePalette::dark();let bg=luminance(pal.bubble_out_bg);
+    #[test] fn every_outgoing_status_is_readable_on_canvas() {
+        let pal=ThemePalette::dark();let bg=luminance(pal.bg_chat_canvas);
         for state in [crate::message_model::DeliveryState::Read,crate::message_model::DeliveryState::Pending,crate::message_model::DeliveryState::Failed,crate::message_model::DeliveryState::Delivered] {
             let ink=luminance(outgoing_status_color(state,&pal));assert!((bg.max(ink)+0.05)/(bg.min(ink)+0.05)>=4.5);
         }
@@ -5535,4 +5604,129 @@ mod cyberpunk_regressions {
             assert_eq!(body.galley.rows.len(),1);
         }
     }
+}
+
+#[cfg(test)]
+mod timeline_content_regressions {
+    use super::*;
+
+    #[test]
+    fn metadata_only_records_do_not_create_timestamp_bubbles() {
+        let mut stub = ChatMessage { id: "metadata-only".into(), time: "17:36".into(),
+            is_outgoing: true, delivery: crate::message_model::DeliveryState::Delivered,
+            ..Default::default() };
+        stub.wire_ref = crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
+            "msgId":"metadata-only", "msgType":"webchat", "ts":1700000000000_i64,
+            "content":"  ", "st":1
+        }));
+        assert!(!message_has_timeline_content(&stub));
+        stub.text = "?".into();
+        assert!(message_has_timeline_content(&stub));
+        stub.text.clear();
+        stub.reactions.push("❤️".into());
+        assert!(message_has_timeline_content(&stub));
+    }
+
+    #[test]
+    fn opaque_media_and_replies_keep_content_and_never_render_only_time() {
+        let mut cases = vec![
+            ChatMessage { kind: crate::message_model::MessageKind::Photo, ..Default::default() },
+            ChatMessage { sticker_id: Some(123), ..Default::default() },
+            ChatMessage { reply_to_text: Some("Nội dung được trích dẫn".into()), ..Default::default() },
+            ChatMessage { link_title: Some("Báo cáo.pdf".into()), ..Default::default() },
+        ];
+        let mut opaque = ChatMessage::default();
+        opaque.wire_ref = crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
+            "msgType":"future.media", "content":{"opaque":"synthetic"}
+        }));
+        cases.push(opaque);
+        let mut future_field = ChatMessage::default();
+        future_field.wire_ref = crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
+            "msgType":"webchat", "futurePayload":{"opaque":"synthetic"}
+        }));
+        cases.push(future_field);
+        for msg in cases {
+            assert!(message_has_timeline_content(&msg));
+            assert!(!message_body_text(&msg).trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_delivery_is_not_presented_as_received() {
+        use crate::message_model::DeliveryState::*;
+        assert_eq!(delivery_label(Unknown), None);
+        assert_eq!(delivery_label(ServerAccepted), Some("Đã gửi"));
+        assert_eq!(delivery_label(Delivered), Some("Đã nhận"));
+        assert_eq!(delivery_label(DeliveryUnknown), Some("Chưa xác nhận"));
+    }
+
+    #[test]
+    fn reactions_and_delivery_are_below_timestamp_and_reserve_next_row() {
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let pal = ThemePalette::dark();
+        let msg = ChatMessage { id:"footer-message".into(), text:"Gọi nhầm :)))".into(),
+            time:"09:24".into(), is_outgoing:true, reactions:vec!["❤️".into()],
+            delivery:crate::message_model::DeliveryState::Delivered, ..Default::default() };
+        let mut next_top = 0.0;
+        let output = ctx.run(egui::RawInput {
+            screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(480.0,500.0))),
+            ..Default::default()
+        }, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_chat_bubble(ui, &msg, false, false, true, false, "Người dùng thử", None,
+                    &pal, &media_cache::TextureCache::default(), &mut media_cache::PendingImages::default(),
+                    &HashMap::new(), 0, &|id| id.to_string());
+                next_top = ui.allocate_exact_size(Vec2::new(60.0,40.0),Sense::hover()).0.top();
+            });
+        });
+        let text_bounds = |text: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.job.text.contains(text) => Some(t.galley.rect.translate(t.pos.to_vec2())),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing rendered text: {text}"));
+        let time = text_bounds("09:24");
+        let reaction = text_bounds("❤️");
+        let status = text_bounds("Đã nhận");
+        assert!(reaction.top() > time.bottom(), "reaction belongs outside the timestamp/content block");
+        assert!(status.top() > reaction.bottom(), "delivery belongs below the reaction pill");
+        assert!(next_top > status.bottom(), "footer must reserve space before the next message");
+        assert!(status.right() <= 480.0 && reaction.right() <= 480.0, "status={status:?} reaction={reaction:?}");
+        let pill = ctx.read_response(Id::new(("react_pill", &msg.id, msg.ts))).unwrap().rect;
+        assert!(pill.width() < 80.0, "one reaction must hug its content: {pill:?}");
+        assert!(pill.right() - reaction.right() < 24.0, "emoji and count belong at the trailing edge");
+    }
+    #[test]
+    fn wrapped_reactions_stay_in_bounds_and_click_still_opens_people() {
+        for outgoing in [false,true] {
+            let ctx=egui::Context::default(); setup_custom_fonts(&ctx);
+            let msg=ChatMessage {id:"reaction-click".into(),text:"Tin nhắn thử".into(),time:"09:24".into(),
+                is_outgoing:outgoing,is_starred:true,
+                reactions:vec!["❤️".into(),"👍".into(),"😄".into(),"❤️".into()],
+                delivery:crate::message_model::DeliveryState::Read,..Default::default()};
+            let mut position=Pos2::ZERO;
+            let mut clicks=0;
+            for frame in 0..3 {
+                let events=if frame==0 {vec![]} else {vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {pos:position,button:egui::PointerButton::Primary,pressed:frame==1,modifiers:Default::default()},
+                ]};
+                let _=ctx.run(egui::RawInput {
+                    screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(240.0,500.0))),
+                    events,..Default::default()
+                },|ctx| {
+                    egui::CentralPanel::default().show(ctx,|ui| {
+                        let action=render_chat_bubble(ui,&msg,false,false,true,false,"Người dùng thử",None,
+                            &ThemePalette::dark(),&media_cache::TextureCache::default(),&mut media_cache::PendingImages::default(),
+                            &HashMap::new(),0,&|id|id.to_string());
+                        if matches!(action,Some(BubbleAction::ShowReactions)) {clicks+=1;}
+                    });
+                });
+                let rect=ctx.read_response(Id::new(("react_pill",&msg.id,msg.ts))).unwrap().rect;
+                assert!(rect.left()>=0.0 && rect.right()<=240.0,"outgoing={outgoing} reaction={rect:?}");
+                position=rect.center();
+            }
+            assert_eq!(clicks,1,"reaction action must still work after moving the badge");
+        }
+    }
+
 }
