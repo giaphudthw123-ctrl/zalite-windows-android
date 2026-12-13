@@ -7,7 +7,7 @@ không dùng cho Windows.
 
 Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
 
-**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.2-windows-preview.1/Zalite-Windows-x64.zip)**
+**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.3-windows-preview.1/Zalite-Windows-x64.zip)**
 
 1. Bấm link trên và chờ tải xong file `Zalite-Windows-x64.zip`.
 2. Nhấp phải file ZIP → **Extract All / Giải nén tất cả**.
@@ -15,12 +15,12 @@ Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quy
 
 Máy cần Windows 10/11 x64 và driver hỗ trợ OpenGL 2.0+.
 Gói ZIP kèm giấy phép, hướng dẫn, `BUILD_INFO.json` và `SHA256SUMS.txt`.
-[Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.2-windows-preview.1)
+[Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.3-windows-preview.1)
 cũng có file chạy trực tiếp tên `zalite.exe`.
 
-Bản thử nghiệm chưa ký số. Windows library tests, build và `--version` đạt;
+Bản thử nghiệm chưa ký số. Windows:417test qua/3bỏ qua, build và `--version` đạt;
 probe cửa sổ trên runner chưa đạt vì thiếu OpenGL. Chưa nghiệm thu hiệu năng
-hoặc đăng nhập thật. [Bằng chứng](verification/2026-12-12-windows-media-cache.md).
+hoặc đăng nhập thật. [Bằng chứng](verification/2026-12-13-compact-realtime.md).
 Không tắt bảo vệ Windows để chạy tệp không xác minh được nguồn.
 
 Các link Actions vẫn dùng để xem log build; tải ứng dụng từ Releases không

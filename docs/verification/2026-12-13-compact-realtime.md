@@ -44,3 +44,23 @@ Windows build và lifecycle phải được ghi riêng sau Actions; green job kh
 
 Mốc tiếp theo: sửa icon/font theo đúng chức năng và đánh giá giao diện độc lập
 nhiều vòng theo khả năng đọc, phân cấp, kích thước, trạng thái và nhận diện.
+
+## Bản Windows đã phát hành thử nghiệm
+
+- Runtime commit:`6fd8067c9e8c8b0c10bcbc290eca6b14a75724f1`.
+- [Actions49021763750](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/49021763750):
+  Windows417passed/0failed/3ignored, release build và `--version` qua;
+  output:`Zalite v0.3.3`. Default/On/Off GUI probe đều thất bại vì runner thiếu
+  OpenGL2.0+. BUILD_INFO giữ `lifecycle_probe=failure`, performance pending.
+- Artifact16637910974:ZIP19.899.015bytes, SHA-256
+  `50ce66351cfc5849b8fcf5ae914176a43904c645567a6c6b7b1906e53dab2c6f`.
+  EXE45.640.192bytes, SHA-256
+  `feb6a3ca39ea606f5bb82978168943c965927d39410c34b6a61b889c646bcaf3`.
+- Logs16636609881:archive digest được đối chiếu trước đọc kết quả, bao gồm
+  thông báo OpenGL của cả3probe. Không suy kết quả native GUI từ job xanh.
+- Upload49052174666 xác minh provenance và đưa ZIP nguyên byte vào draft;
+  đối chiếu toàn bộ7asset API digest/size với gói local rồi mới publish
+  [v0.3.3-windows-preview.1](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.3-windows-preview.1).
+  Prerelease, không latest/stable; repo vẫn private. ZIP chứa `zalite.exe`.
+- Bản tải trong chat:`/workspace/Zalite-Windows-x64-0.3.3.zip`, cùng digest
+  với Release. Tài khoản thật và CPU/RAM trên máy người dùng vẫn chưa nghiệm thu.
