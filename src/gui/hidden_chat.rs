@@ -62,6 +62,30 @@ pub(super) fn visible(hidden: bool, unlocked: bool) -> bool {
 }
 
 impl ZaloGuiApp {
+    pub(super) fn lock_hidden_chats(&mut self) {
+        let viewing_hidden = self
+            .threads
+            .get(self.selected_thread_index)
+            .is_some_and(|thread| self.is_thread_hidden(thread));
+        self.hidden_chat.lock();
+        if viewing_hidden {
+            self.image_viewer = None;
+            self.release_viewer_images();
+            if let Some(player) = self.video_player.take() {
+                if let Some(tx) = WORKER_TX.get() {
+                    let _ = tx.send(WorkerCmd::StopVideo {
+                        generation: player.generation,
+                    });
+                }
+            }
+            self.doc_preview = Default::default();
+            self.message_details = None;
+            self.reactions_dialog = None;
+            self.forward_msg = None;
+            self.forward_more.clear();
+        }
+    }
+
     pub(super) fn has_hidden_pin(&self) -> bool {
         self.settings.hidden_chat_pins.contains_key(&self.user_uin)
     }
@@ -227,6 +251,7 @@ impl ZaloGuiApp {
         }
         if hide {
             self.unread_counts.remove(&thread_id);
+            self.lock_hidden_chats();
             self.show_toast("Đã ẩn trò chuyện. Nhập mã PIN vào ô tìm kiếm để xem lại.");
         } else {
             self.show_toast("Đã bỏ ẩn trò chuyện.");

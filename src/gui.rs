@@ -3273,7 +3273,7 @@ impl eframe::App for ZaloGuiApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if close_requested && !quit_requested && !self.quit_pending {
-            self.hidden_chat.lock();
+            self.lock_hidden_chats();
             #[cfg(target_os = "windows")]
             self.app_lock.lock();
             self.trim_hidden_media();
@@ -3331,7 +3331,7 @@ impl eframe::App for ZaloGuiApp {
 
         if self.media_hidden || ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             if self.hidden_chat.granted {
-                self.hidden_chat.lock();
+                self.lock_hidden_chats();
             }
             return;
         }
@@ -4158,7 +4158,7 @@ impl ZaloGuiApp {
 
     fn reset_account_editors(&mut self) {
         self.own_profile.close();
-        self.hidden_chat.lock();
+        self.lock_hidden_chats();
         self.cancel_quick_message_editor();
         self.quick_message_manager_open = false;
         self.quick_message_delete_confirm = None;

@@ -33,7 +33,7 @@ impl ZaloGuiApp {
         if self.hidden_chat.granted && ctx.input(|input| {
             !input.viewport().focused.unwrap_or(input.focused) || input.key_pressed(Key::Escape)
         }) {
-            self.hidden_chat.lock();
+            self.lock_hidden_chats();
         }
         // Panel clipping at fractional scales can leave a seam. Paint the themed
         // base before the panels so the window clear color cannot show through.
@@ -710,7 +710,7 @@ impl ZaloGuiApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong("Hội thoại ẩn");
                         if ui.button("Ẩn lại").clicked() {
-                            self.hidden_chat.lock();
+                            self.lock_hidden_chats();
                             self.search_query.clear();
                         }
                     });
