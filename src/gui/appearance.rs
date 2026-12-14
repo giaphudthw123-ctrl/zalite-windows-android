@@ -114,10 +114,12 @@ pub(super) fn editor(ui: &mut egui::Ui, state: &mut NeonEditorState) -> EditorAc
     ui.set_min_width(ui.available_width());
     preview_controls(ui, state);
     color_controls(ui, state);
+    ui.add_space(6.0);
+    ui.label("Độ sáng");
     ui.scope(|ui| {
         ui.spacing_mut().slider_width = (ui.available_width() - 130.0).clamp(80.0, 220.0);
         ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(69, 71, 90);
-        ui.add(egui::Slider::new(&mut state.draft.brightness, 0..=100).text("Độ sáng (%)"));
+        ui.add(egui::Slider::new(&mut state.draft.brightness, 0..=100).suffix("%"));
     });
     if state.error.is_some() {
         ui.colored_label(
@@ -154,10 +156,11 @@ pub(super) fn editor(ui: &mut egui::Ui, state: &mut NeonEditorState) -> EditorAc
 fn preview_controls(ui: &mut egui::Ui, state: &mut NeonEditorState) {
     ui.horizontal_wrapped(|ui| {
         ui.heading("Ánh sáng neon");
+        ui.add_space(6.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(100.0, 30.0), Sense::hover());
         ui.painter()
             .rect_filled(rect, Rounding::same(12.0), Color32::from_rgb(30, 30, 46));
-        paint_glow(
+        paint_message_outline(
             ui.painter(),
             rect.shrink(3.0),
             10.0,
@@ -172,7 +175,6 @@ fn preview_controls(ui: &mut egui::Ui, state: &mut NeonEditorState) {
             Color32::from_rgb(205, 214, 244),
         );
     });
-    ui.label("Ánh sáng tĩnh, nhẹ trên nền Catppuccin Mocha.");
     ui.checkbox(&mut state.draft.enabled, "Bật ánh sáng neon");
     ui.horizontal_wrapped(|ui| {
         for (name, rgb) in [
@@ -188,6 +190,26 @@ fn preview_controls(ui: &mut egui::Ui, state: &mut NeonEditorState) {
             }
         }
     });
+}
+
+/// Draw one fine accent line around the message bubble.
+pub(super) fn paint_message_outline(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    neon: NeonSettings,
+    dark: bool,
+) {
+    let alpha = neon.outline_alpha(dark) / 3;
+    if alpha == 0 || !rect.is_positive() || !rect.intersects(painter.clip_rect()) {
+        return;
+    }
+    let [r, g, b] = neon.color_rgb;
+    painter.rect_stroke(
+        rect,
+        Rounding::same(radius),
+        Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(r, g, b, alpha)),
+    );
 }
 fn color_controls(ui: &mut egui::Ui, state: &mut NeonEditorState) {
     ui.horizontal_wrapped(|ui| {

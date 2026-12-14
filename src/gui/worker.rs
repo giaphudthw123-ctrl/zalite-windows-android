@@ -901,9 +901,12 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 ws_threads.retain(|t| !t.messages.is_empty());
                                                 if !ws_threads.is_empty() {
                                                     // Deliver incoming messages to UI immediately (0ms network wait)
-                                                    let _ = gui_tx_ws.send(
-                                                        GuiEvent::ThreadsUpdated(ws_threads.clone()),
-                                                    );
+                                                    let event = if ev.is_live_chat_push() {
+                                                        GuiEvent::ThreadsUpdated(ws_threads.clone())
+                                                    } else {
+                                                        GuiEvent::ThreadsHydrated(ws_threads.clone())
+                                                    };
+                                                    let _ = gui_tx_ws.send(event);
                                                     ctx_ws.request_repaint();
                                                     let needs_resolve = ws_threads.iter().any(|t| {
                                                         t.name.is_empty()
@@ -922,7 +925,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                             )
                                                             .await;
                                                             let _ = gui_tx_bg.send(
-                                                                GuiEvent::ThreadsUpdated(resolved),
+                                                                GuiEvent::ThreadsHydrated(resolved),
                                                             );
                                                             ctx_bg.request_repaint();
                                                         });
@@ -1849,7 +1852,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                         }
                                                         let sync_snapshot = list.clone();
                                                         let _ = gui_tx_clone
-                                                            .send(GuiEvent::ThreadsUpdated(list));
+                                                            .send(GuiEvent::ThreadsHydrated(list));
                                                         ctx_clone.request_repaint();
 
                                                         // Automatically sync Cloud/Group messages upon login without spamming phone prompt (#73)
@@ -2043,7 +2046,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     let total_msgs: usize =
                                         list.iter().map(|t| t.messages.len()).sum();
                                     let n_threads = list.len();
-                                    let _ = gui_tx_clone.send(GuiEvent::ThreadsUpdated(list));
+                                    let _ = gui_tx_clone.send(GuiEvent::ThreadsHydrated(list));
                                     let _ = gui_tx_clone.send(GuiEvent::RefreshFinished {
                                         threads: n_threads,
                                         messages: total_msgs,
@@ -2204,7 +2207,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                     )
                                                     .await;
                                                     let _ = gui_tx_clone
-                                                        .send(GuiEvent::ThreadsUpdated(temp_threads.clone()));
+                                                        .send(GuiEvent::ThreadsHydrated(temp_threads.clone()));
                                                     ctx_clone.request_repaint();
                                                 }
                                                 let rules = crate::api_mcp::load_autoreply_rules();
@@ -2464,7 +2467,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 std::slice::from_ref(&t),
                                             );
                                         }
-                                        let _ = gui_tx_clone.send(GuiEvent::ThreadsUpdated(vec![t]));
+                                        let _ = gui_tx_clone.send(GuiEvent::ThreadsHydrated(vec![t]));
                                     }
                                     if cnt <= have {
                                         let _ = gui_tx_clone.send(GuiEvent::HistoryReachedStart(group_id.clone()));
@@ -3946,7 +3949,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 }
                                                 let sync_snapshot = list.clone();
                                                 let _ = gui_tx_clone
-                                                    .send(GuiEvent::ThreadsUpdated(list));
+                                                    .send(GuiEvent::ThreadsHydrated(list));
                                                 ctx_clone.request_repaint();
 
                                                 // Automatically sync Cloud/Group messages upon password login without spamming phone prompt (#73)

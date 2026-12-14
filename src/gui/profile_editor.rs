@@ -282,7 +282,7 @@ fn editor_buttons(
 fn local_name_editor(ui: &mut egui::Ui, state: &mut ProfileEditorState, pal: &ThemePalette) -> EditorAction {
     ui.separator();
     ui.label(RichText::new("Tên hiển thị riêng trong Zalite").strong());
-    ui.label(RichText::new("Để trống để dùng tên hồ sơ Zalo.").color(pal.text_secondary));
+    ui.label(RichText::new("Có thể dùng emoji và ký tự đặc biệt. Để trống để dùng tên Zalo.").color(pal.text_secondary));
     ui.add(egui::TextEdit::singleline(&mut state.local_name)
         .hint_text("Tên riêng trên máy này").char_limit(80).desired_width(f32::INFINITY));
     if let Some(error) = &state.local_name_error {

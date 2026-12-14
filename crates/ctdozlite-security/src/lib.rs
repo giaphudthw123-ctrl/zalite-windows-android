@@ -54,6 +54,18 @@ impl Verifier {
         if !valid_pin(pin) {
             return Err(Error::InvalidPin);
         }
+        Self::create_validated(pin)
+    }
+
+    /// Create a verifier for the four-digit hidden-conversation PIN.
+    pub fn create_hidden_chat(pin: &str) -> Result<Self, Error> {
+        if pin.len() != 4 || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(Error::InvalidPin);
+        }
+        Self::create_validated(pin)
+    }
+
+    fn create_validated(pin: &str) -> Result<Self, Error> {
         let mut salt = [0u8; 16];
         getrandom::fill(&mut salt).map_err(|_| Error::Entropy)?;
         Ok(Self {
@@ -66,11 +78,23 @@ impl Verifier {
     /// # Errors
     /// Rejects an unsupported record, invalid PIN syntax or failed KDF.
     pub fn verify(&self, pin: &str) -> Result<bool, Error> {
-        if self.version != 1 {
-            return Err(Error::InvalidRecord);
-        }
         if !valid_pin(pin) {
             return Err(Error::InvalidPin);
+        }
+        self.verify_validated(pin)
+    }
+
+    /// Verify the hidden-conversation PIN without changing the app-lock rules.
+    pub fn verify_hidden_chat(&self, pin: &str) -> Result<bool, Error> {
+        if pin.len() != 4 || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(Error::InvalidPin);
+        }
+        self.verify_validated(pin)
+    }
+
+    fn verify_validated(&self, pin: &str) -> Result<bool, Error> {
+        if self.version != 1 {
+            return Err(Error::InvalidRecord);
         }
         Ok(bool::from(self.digest.ct_eq(&*derive(pin, &self.salt)?)))
     }

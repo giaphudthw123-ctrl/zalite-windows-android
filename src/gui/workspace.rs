@@ -30,6 +30,11 @@ impl ZaloGuiApp {
     }
 
     pub(super) fn render_chat_workspace(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
+        if self.hidden_chat.granted && ctx.input(|input| {
+            !input.viewport().focused.unwrap_or(input.focused) || input.key_pressed(Key::Escape)
+        }) {
+            self.hidden_chat.lock();
+        }
         // Panel clipping at fractional scales can leave a seam. Paint the themed
         // base before the panels so the window clear color cannot show through.
         ctx.layer_painter(egui::LayerId::background()).rect_filled(
@@ -412,6 +417,7 @@ impl ZaloGuiApp {
             self.render_business_popover(ctx, pal);
             self.render_profile_popover(ctx, pal);
             self.render_own_profile(ctx, pal);
+            self.render_hidden_pin_dialog(ctx);
             self.render_wipe_confirm(ctx, pal);
             self.render_toast_overlay(ctx, pal);
             self.render_forward_dialog(ctx, pal);
@@ -479,6 +485,9 @@ impl ZaloGuiApp {
                                 {
                                     self.phone_modal_open = true;
                                 }
+                                if self.has_hidden_pin() && ui.button("Ẩn").on_hover_text("Mở hội thoại ẩn").clicked() {
+                                    self.open_hidden_pin_dialog();
+                                }
                             });
                             ui.add_space(6.0);
                         } else {
@@ -512,10 +521,14 @@ impl ZaloGuiApp {
                                         sbox_rect.bottom() - 6.0,
                                     ),
                                 );
+                                let mask_pin = self.has_hidden_pin()
+                                    && self.search_query.len() <= 4
+                                    && self.search_query.bytes().all(|byte| byte.is_ascii_digit());
                                 let s_resp = ui.put(
                                     edit_rect,
                                     egui::TextEdit::singleline(&mut self.search_query)
                                         .id(Id::new("sidebar_search_input"))
+                                        .password(mask_pin)
                                         .frame(false)
                                         .hint_text("Tìm kiếm")
                                         .desired_width(edit_rect.width()),
@@ -536,7 +549,11 @@ impl ZaloGuiApp {
                                     .chars()
                                     .filter(|c| c.is_ascii_digit())
                                     .count();
-                                if s_enter && digits_cnt >= 8 {
+                                if s_enter && self.has_hidden_pin() && hidden_chat::valid_pin(&self.search_query) {
+                                    let pin = zeroize::Zeroizing::new(std::mem::take(&mut self.search_query));
+                                    egui::TextEdit::store_state(ui.ctx(), Id::new("sidebar_search_input"), Default::default());
+                                    self.submit_hidden_pin(ctx, pin);
+                                } else if s_enter && digits_cnt >= 8 {
                                     trigger_phone_lookup =
                                         Some(self.search_query.trim().to_string());
                                 }
@@ -689,6 +706,15 @@ impl ZaloGuiApp {
                     });
 
                 ui.add(egui::Separator::default().spacing(1.0));
+                if self.hidden_chat.granted {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong("Hội thoại ẩn");
+                        if ui.button("Ẩn lại").clicked() {
+                            self.hidden_chat.lock();
+                            self.search_query.clear();
+                        }
+                    });
+                }
 
                 // Sort threads: "Cloud của tôi" pinned first, then descending by latest message timestamp
                 let query = self.search_query.trim().to_lowercase();
@@ -771,8 +797,11 @@ impl ZaloGuiApp {
                         .iter()
                         .enumerate()
                         .filter(|(idx, t)| {
-                            if query.is_empty() && self.settings.hidden_threads.contains(&t.id) {
+                            if !hidden_chat::visible(self.is_thread_hidden(t), self.hidden_chat.granted) {
                                 return false;
+                            }
+                            if self.hidden_chat.granted {
+                                return query.is_empty() || matches_vn_query(&t.name, &query, &query_folded);
                             }
                             let pass_filter = match self.thread_filter {
                                 ThreadFilter::All => true,
@@ -782,7 +811,6 @@ impl ZaloGuiApp {
                                 ThreadFilter::Direct => !t.is_group,
                                 ThreadFilter::Groups => t.is_group,
                             };
-                            let not_hidden = !t.presentation.hidden || !query.is_empty();
                             // Like official Zalo: hide contacts that have never had any messages unless
                             // actively searching, explicitly enabled in settings, or currently selected.
                             let has_messages = !t.messages.is_empty()
@@ -800,7 +828,6 @@ impl ZaloGuiApp {
                                 });
                             pass_filter
                                 && pass_label
-                                && not_hidden
                                 && has_messages
                                 && (query.is_empty()
                                     || matches_vn_query(&t.name, &query, &query_folded)
@@ -924,8 +951,7 @@ impl ZaloGuiApp {
                                 .unwrap_or(false)
                                 || t.presentation.muted
                                 || t.unread.is_muted();
-                            let is_hidden = self.settings.hidden_threads.contains(&t.id)
-                                || t.presentation.hidden;
+                            let is_hidden = self.is_thread_hidden(t);
                             // Account label (from Zalo `convlabel/get`) shown as a coloured tag.
                             let cur_label: Option<(String, Color32)> = self
                                 .conv_labels
@@ -1686,27 +1712,7 @@ impl ZaloGuiApp {
                             }
                         }
                         ThreadCtxAction::ToggleHide(tid, is_group, hide) => {
-                            if hide {
-                                self.settings.hidden_threads.insert(tid.clone());
-                                self.show_toast(
-                                    "🙈 Đã ẩn trò chuyện (gõ tên vào ô Tìm kiếm để mở lại)",
-                                );
-                            } else {
-                                self.settings.hidden_threads.remove(&tid);
-                                self.show_toast("Đã bỏ ẩn trò chuyện");
-                            }
-                            if let Some(th) = self.threads.iter_mut().find(|t| t.id == tid) {
-                                th.presentation.hidden = hide;
-                            }
-                            self.settings.save();
-                            self.persist_threads_async();
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::HideThread {
-                                    thread_id: tid,
-                                    is_group,
-                                    hide,
-                                });
-                            }
+                            self.set_hidden_chat(tid, is_group, hide);
                         }
                         ThreadCtxAction::OpenSchedule(idx) => {
                             self.selected_thread_index = idx;
@@ -1755,7 +1761,8 @@ impl ZaloGuiApp {
         }
 
         // Extract lightweight metadata for Header, Right Info Drawer, and Central Chat Stream
-        let thread_meta = self.threads.get(self.selected_thread_index).map(|t| {
+        let thread_meta = self.threads.get(self.selected_thread_index)
+            .filter(|thread| !self.is_thread_hidden(thread) || self.hidden_chat.granted).map(|t| {
             (
                 t.id.clone(),
                 t.name.clone(),
@@ -4163,6 +4170,20 @@ impl ZaloGuiApp {
                                         });
                                     }
                                 }
+                                BubbleAction::ChatWithSharedProfile { uid, name, avatar } => {
+                                    self.open_direct_chat(uid, name, avatar, String::new());
+                                }
+                                BubbleAction::AddSharedProfileFriend { uid, name } => {
+                                    if uid != self.user_uin && !matches!(
+                                        self.friend_status_map.get(&uid),
+                                        Some(crate::chat::FriendshipStatus::Friend | crate::chat::FriendshipStatus::OutgoingPending)
+                                    ) && WORKER_TX.get().is_some_and(|tx| tx.send(WorkerCmd::AddFriend {
+                                        user_id: uid,
+                                        user_name: name,
+                                    }).is_ok()) {
+                                        self.show_toast("Đang xử lý lời mời kết bạn…");
+                                    }
+                                }
                                 BubbleAction::OpenImagePopup {
                                     tex_key,
                                     full_url,
@@ -5634,6 +5655,7 @@ impl ZaloGuiApp {
         self.render_business_popover(ctx, pal);
         self.render_profile_popover(ctx, pal);
         self.render_own_profile(ctx, pal);
+        self.render_hidden_pin_dialog(ctx);
         self.render_wipe_confirm(ctx, pal);
         self.render_toast_overlay(ctx, pal);
         self.render_forward_dialog(ctx, pal);

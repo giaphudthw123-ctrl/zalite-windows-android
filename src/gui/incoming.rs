@@ -32,6 +32,15 @@ pub(super) fn counts_as_unread(message: &ChatMessage, last_seen: &str) -> bool {
             ))
 }
 
+pub(super) fn is_new_arrival(message: &ChatMessage, last_seen: &str, session_started_ms: i64) -> bool {
+    crate::clock::normalize_ts_ms(message.ts) >= session_started_ms
+        && counts_as_unread(message, last_seen)
+}
+
+pub(super) fn should_queue_unread(realtime: bool, is_visible_chat: bool) -> bool {
+    realtime && !is_visible_chat
+}
+
 /// Preserve contact-selection semantics without copying its loaded message history.
 pub(super) fn selection_identity(thread: &Thread) -> Thread {
     Thread {
@@ -152,6 +161,17 @@ mod tests {
             assert!(!counts_as_unread(&inserted[0], ""));
         });
         assert!(!loaded.messages.last().unwrap().is_outgoing);
+    }
+
+    #[test]
+    fn restored_history_and_the_visible_chat_never_queue_unread() {
+        assert!(!should_queue_unread(false, false));
+        assert!(!should_queue_unread(true, true));
+        assert!(should_queue_unread(true, false));
+        let mut message = delta(1).messages.remove(0);
+        message.ts = 1_800_000_000_000;
+        assert!(!is_new_arrival(&message, "", message.ts + 1));
+        assert!(is_new_arrival(&message, "", message.ts));
     }
     #[test]
     fn burst_preserves_all_messages_and_control_event_order() {

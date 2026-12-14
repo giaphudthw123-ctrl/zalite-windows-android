@@ -251,9 +251,9 @@ pub(super) enum KeyboardEditorAction {
 
 /// Draw local controls without emitting settings saves during gestures.
 pub(super) fn editor(ui: &mut egui::Ui, state: &mut KeyboardEditorState) -> KeyboardEditorAction {
-    ui.heading("Bàn phím tiếng Việt");
     ui.checkbox(&mut state.draft.enabled, "Bật Telex trong Zalite");
-    ui.label("VI · Telex để gõ tiếng Việt; EN · Gõ trực tiếp nếu dùng bộ gõ hệ thống.");
+    ui.label("VI dùng Telex của Zalite. EN dùng cách gõ của hệ thống.");
+    ui.add_space(8.0);
     shortcut_controls(ui, &mut state.draft.shortcut);
     ui.label(format!(
         "Phím chuyển: {}",
@@ -289,8 +289,8 @@ pub(super) fn editor(ui: &mut egui::Ui, state: &mut KeyboardEditorState) -> Keyb
 }
 
 fn shortcut_controls(ui: &mut egui::Ui, shortcut: &mut ToggleShortcut) {
+    ui.label("Tổ hợp chuyển VI/EN");
     ui.horizontal_wrapped(|ui| {
-        ui.label("Tổ hợp chuyển VI/EN:");
         ui.checkbox(&mut shortcut.ctrl, "Ctrl");
         ui.checkbox(&mut shortcut.alt, "Alt");
         ui.checkbox(&mut shortcut.shift, "Shift");

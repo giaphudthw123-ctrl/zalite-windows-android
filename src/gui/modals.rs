@@ -1249,31 +1249,12 @@ impl ZaloGuiApp {
         }
 
         if let Some(prof) = open_chat_user {
-            if let Some(idx) = self.threads.iter().position(|t| t.id == prof.user_id) {
-                self.selected_thread_index = idx;
-            } else {
-                self.threads.insert(
-                    0,
-                    Thread {
-                        presentation: Default::default(),
-                        unread: Default::default(),
-                        id: prof.user_id.clone(),
-                        name: prof.display_name.clone(),
-                        preview: format!("SĐT: {}", prof.phone),
-                        time: crate::ui::clock(),
-                        avatar: if prof.avatar.is_empty() {
-                            None
-                        } else {
-                            Some(prof.avatar)
-                        },
-                        is_group: false,
-                        messages: Vec::new(),
-                    },
-                );
-                self.selected_thread_index = 0;
-                self.persist_threads_async();
-            }
-            self.search_query.clear();
+            self.open_direct_chat(
+                prof.user_id,
+                prof.display_name.clone(),
+                (!prof.avatar.is_empty()).then_some(prof.avatar),
+                format!("SĐT: {}", prof.phone),
+            );
             self.phone_modal_open = false;
             self.show_toast(format!("Đã mở cuộc trò chuyện với {}", prof.display_name));
         }
@@ -1629,6 +1610,8 @@ impl ZaloGuiApp {
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 7.0);
+                                            ui.spacing_mut().button_padding = Vec2::new(10.0, 6.0);
                                             ui.set_min_width(inner_w);
                                             ui.set_max_width(inner_w);
                                             match self.settings_tab {
@@ -1902,6 +1885,10 @@ impl ZaloGuiApp {
                                                 });
                                         }
                                         SettingsTab::Account => {
+                                            if ui.add_enabled(self.is_logged_in, egui::Button::new("Đổi tên và ngày sinh")).clicked() {
+                                                self.open_own_profile();
+                                                open = false;
+                                            }
                                             ui.label(RichText::new("Tài khoản đang đăng nhập").color(pal.text_primary).size(13.5).strong());
                                             ui.add_space(6.0);
                                             egui::Frame::none()
@@ -2072,6 +2059,13 @@ impl ZaloGuiApp {
                                             });
                                         }
                                         SettingsTab::Privacy => {
+                                            ui.label(RichText::new("Hội thoại ẩn").strong());
+                                            let pin_button = if self.has_hidden_pin() { "Mở bằng mã PIN" } else { "Đặt mã PIN" };
+                                            if ui.add_enabled(self.is_logged_in, egui::Button::new(pin_button)).clicked() {
+                                                self.open_hidden_pin_dialog();
+                                                open = false;
+                                            }
+                                            ui.separator();
                                             #[cfg(target_os = "windows")]
                                             self.render_app_lock_settings(ui,pal);
                                             ui.label(RichText::new("Cá nhân").color(pal.text_primary).size(13.5).strong());
@@ -2335,7 +2329,7 @@ impl ZaloGuiApp {
                                                     });
                                                 });
                                             ui.add_space(16.0);
-                                            ui.label(RichText::new("☁️ Đồng bộ lịch sử Nhóm & Cloud từ máy chủ").color(pal.text_primary).size(13.5).strong());
+                                            ui.label(RichText::new("Đồng bộ lịch sử Nhóm & Cloud từ máy chủ").color(pal.text_primary).size(13.5).strong());
                                             ui.add_space(6.0);
                                             egui::Frame::none()
                                                 .fill(pal.bg_elevated)
@@ -2438,7 +2432,7 @@ impl ZaloGuiApp {
                                                 appearance::EditorAction::None => {}
                                             }
                                             ui.add_space(12.0);
-                                            ui.label(RichText::new("Cài đặt giao diện").color(pal.text_primary).size(13.5).strong());
+                                            ui.label(RichText::new("Chủ đề").color(pal.text_primary).size(13.5).strong());
                                             ui.add_space(8.0);
                                             egui::Frame::none()
                                                 .fill(pal.bg_elevated)
@@ -7850,6 +7844,7 @@ impl ZaloGuiApp {
                                                 .iter()
                                                 .filter(|t| {
                                                     t.is_group == want_group
+                                                        && !self.is_thread_hidden(t)
                                                         && !t.name.contains("Cloud của tôi")
                                                         && matches_vn_query(
                                                             &t.name, &q_low, &q_fold,

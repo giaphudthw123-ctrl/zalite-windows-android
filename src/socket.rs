@@ -291,6 +291,11 @@ pub struct WsEvent {
 }
 
 impl WsEvent {
+    /// Only push frames can notify; pull frames rehydrate offline history.
+    pub fn is_live_chat_push(&self) -> bool {
+        matches!(self.cmd, CMD_PUSH_MSG_1_1 | CMD_PUSH_MSG_GROUP)
+    }
+
     /// `true` for anything that may carry a VoIP invite (`601` push, `604` pull page).
     pub fn is_voip_ish(&self) -> bool {
         matches!(

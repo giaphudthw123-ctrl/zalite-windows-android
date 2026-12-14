@@ -32,6 +32,7 @@ mod macos_clipboard;
 #[cfg(target_os = "macos")]
 mod macos_drag;
 mod messages;
+mod hidden_chat;
 mod modals;
 mod media_cache;
 mod incoming;
@@ -136,6 +137,12 @@ pub enum GuiEvent {
     LoginFailed(String),
     DownloadDirectoryPicked(Option<std::path::PathBuf>),
     ThreadsUpdated(Vec<Thread>),
+    ThreadsHydrated(Vec<Thread>),
+    HiddenChatPinChecked {
+        account: String,
+        request: u64,
+        result: hidden_chat::PinResult,
+    },
     MessageQueuesRefreshed {
         account_uin: String,
         threads: Vec<Thread>,
@@ -654,6 +661,8 @@ struct AppSettings {
     pinned_threads: Vec<String>,
     muted_threads: HashMap<String, i64>,
     hidden_threads: HashSet<String>,
+    hidden_chat_threads: HashMap<String, HashSet<String>>,
+    hidden_chat_pins: HashMap<String, hidden_chat::PinVerifier>,
     thread_labels: HashMap<String, String>,
     // 9. Cập nhật tự động qua GitHub Releases API
     auto_check_updates: bool,
@@ -725,6 +734,8 @@ impl Default for AppSettings {
             pinned_threads: Vec::new(),
             muted_threads: HashMap::new(),
             hidden_threads: HashSet::new(),
+            hidden_chat_threads: HashMap::new(),
+            hidden_chat_pins: HashMap::new(),
             thread_labels: HashMap::new(),
             auto_check_updates: true,
             skipped_update_version: String::new(),
@@ -986,6 +997,8 @@ pub struct ZaloGuiApp {
     /// Zone under the cursor on the last drag-hover frame (fallback when no position is known).
     drop_zone_last: Option<workspace::DropZone>,
     unread_counts: HashMap<String, usize>,
+    unread_since_ms: i64,
+    hidden_chat: hidden_chat::Access,
     link_metadata_cache: HashMap<String, crate::chat::LinkMetadata>,
     loading_link_previews: HashSet<String>,
     dismissed_link_preview_for: String,
@@ -1375,6 +1388,8 @@ impl ZaloGuiApp {
             drop_thumb_rx,
             drop_zone_last: None,
             unread_counts: HashMap::new(),
+            unread_since_ms: chrono::Utc::now().timestamp() * 1000,
+            hidden_chat: hidden_chat::Access::default(),
             link_metadata_cache: HashMap::new(),
             loading_link_previews: HashSet::new(),
             dismissed_link_preview_for: String::new(),
@@ -1665,6 +1680,7 @@ impl ZaloGuiApp {
                     self.reset_account_editors();
                     if self.user_uin != uin {
                         self.reset_media_account();
+                        self.unread_since_ms = chrono::Utc::now().timestamp() * 1000;
                     }
                     if let Some(tx) = WORKER_TX.get() {
                         self.conv_labels_loading = true;
@@ -1693,6 +1709,9 @@ impl ZaloGuiApp {
                     self.login_in_progress = false;
                     self.login_status_msg = format!("Lỗi đăng nhập: {err}");
                 }
+                GuiEvent::HiddenChatPinChecked { account, request, result } => {
+                    self.complete_hidden_chat_pin(&account, request, result);
+                }
                 GuiEvent::DownloadDirectoryPicked(Some(path)) => {
                     self.settings.download_dir = path.display().to_string();
                     self.settings.save();
@@ -1702,9 +1721,10 @@ impl ZaloGuiApp {
                     ));
                 }
                 GuiEvent::DownloadDirectoryPicked(None) => {}
-                event @ (GuiEvent::ThreadsUpdated(_) | GuiEvent::MessageQueuesRefreshed { .. }) => {
-                    let updates = match event {
-                        GuiEvent::ThreadsUpdated(threads) => incoming::coalesce(threads, &self.event_rx, &mut deferred),
+                event @ (GuiEvent::ThreadsUpdated(_) | GuiEvent::ThreadsHydrated(_) | GuiEvent::MessageQueuesRefreshed { .. }) => {
+                    let (updates, realtime) = match event {
+                        GuiEvent::ThreadsUpdated(threads) => (incoming::coalesce(threads, &self.event_rx, &mut deferred), true),
+                        GuiEvent::ThreadsHydrated(threads) => (threads, false),
                         GuiEvent::MessageQueuesRefreshed {
                             account_uin,
                             threads,
@@ -1712,7 +1732,7 @@ impl ZaloGuiApp {
                             if account_uin != self.user_uin {
                                 continue;
                             }
-                            threads
+                            (threads, false)
                         }
                         _ => unreachable!(),
                     };
@@ -1736,12 +1756,16 @@ impl ZaloGuiApp {
                             .as_ref()
                             .map(|t| t.id.clone())
                             .unwrap_or_default();
-                        let is_focused = ctx.input(|i| i.focused);
+                        let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused)
+                            && !i.viewport().minimized.unwrap_or(false)) && !self.media_hidden;
+                        let showing_chat = is_focused && !self.contacts_view_open;
+                        let unread_since_ms = self.unread_since_ms;
                         let mut new_incoming_alert = false;
 
                         let now_ts = crate::login::unix_now() as i64;
                         for mut nt in updates {
                             incoming::mark_own_messages(&mut nt, &self.user_uin);
+                            let incoming_hidden = self.is_thread_hidden(&nt);
                             let settings_muted_until = self
                                 .settings
                                 .muted_threads
@@ -1764,16 +1788,46 @@ impl ZaloGuiApp {
                                     || nt.unread.is_muted();
                                 let old_len = existing.messages.len();
                                 let last_seen = existing.unread.last_seen_id.clone().unwrap_or_default();
+                                let hidden = incoming_hidden || existing.presentation.hidden;
+                                let viewing = showing_chat && existing.id == active_tid
+                                    && (!hidden || self.hidden_chat.granted);
                                 let mut inc_cnt = 0;
                                 let mut newest_incoming = None;
+                                let mut seen_now = None;
                                 crate::chat::merge_thread_into_observing(existing, nt, true, |inserted| {
-                                    let unread = inserted.iter().filter(|msg| incoming::counts_as_unread(msg, &last_seen));
+                                    if !realtime || (hidden && !viewing) {
+                                        return;
+                                    }
+                                    let unread = inserted.iter().filter(|msg| incoming::is_new_arrival(msg, &last_seen, unread_since_ms));
+                                    if viewing {
+                                        seen_now = unread.max_by_key(|msg| crate::clock::normalize_ts_ms(msg.ts)).map(|msg| msg.id.clone());
+                                        return;
+                                    }
                                     inc_cnt = unread.clone().count();
                                     if self.settings.enable_notifications && !is_thread_muted {
                                         newest_incoming = unread.max_by_key(|msg| msg.ts)
                                             .map(|msg| (msg.sender.clone(), msg.text.clone()));
                                     }
                                 });
+                                if viewing && self.unread_counts.remove(&existing.id).is_some() {
+                                    let total: usize = self.unread_counts.values().sum();
+                                    let title = if total == 0 { crate::APP_DISPLAY_NAME.to_owned() } else {
+                                        format!("({total}) {}", crate::APP_DISPLAY_NAME)
+                                    };
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+                                }
+                                if let Some(message_id) = seen_now.filter(|id| !id.is_empty()) {
+                                    existing.unread.last_seen_id = Some(message_id.clone());
+                                    if !self.settings.block_seen {
+                                        if let Some(tx) = WORKER_TX.get() {
+                                            let _ = tx.send(WorkerCmd::SendSeen {
+                                                thread_id: existing.id.clone(),
+                                                is_group: existing.is_group,
+                                                last_msg_id: message_id,
+                                            });
+                                        }
+                                    }
+                                }
                                 if is_thread_muted {
                                     existing.presentation.muted = true;
                                     existing.unread.muted = true;
@@ -1787,7 +1841,7 @@ impl ZaloGuiApp {
                                         if !is_thread_muted {
                                             new_incoming_alert = true;
                                         }
-                                        if existing.id != active_tid || !is_focused {
+                                        if incoming::should_queue_unread(realtime, viewing) {
                                             *self
                                                 .unread_counts
                                                 .entry(existing.id.clone())
@@ -1832,7 +1886,7 @@ impl ZaloGuiApp {
                                             }
                                         }
                                     }
-                                    if added > 0 && existing.id == self.chat_render_window.0 {
+                                    if added > 0 && !realtime && existing.id == self.chat_render_window.0 {
                                         self.chat_render_window.1 += added;
                                         self.show_toast(format!("Đã tải thêm {added} tin nhắn cũ"));
                                     }
@@ -1850,7 +1904,7 @@ impl ZaloGuiApp {
                                 let inc_cnt = nt
                                     .messages
                                     .iter()
-                                    .filter(|m| incoming::counts_as_unread(m, seen))
+                                    .filter(|m| realtime && !incoming_hidden && incoming::is_new_arrival(m, seen, unread_since_ms))
                                     .count();
                                 if inc_cnt > 0 {
                                     self.unread_counts.insert(nt.id.clone(), inc_cnt);
@@ -1957,6 +2011,7 @@ impl ZaloGuiApp {
                     self.saved_accounts.clear();
                     self.saved_accounts_pending = false;
                     self.user_uin = uin;
+                    self.unread_since_ms = chrono::Utc::now().timestamp() * 1000;
                     self.user_name = name.clone();
                     self.user_avatar = avatar;
                     for thread in &mut threads {
@@ -3218,6 +3273,7 @@ impl eframe::App for ZaloGuiApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if close_requested && !quit_requested && !self.quit_pending {
+            self.hidden_chat.lock();
             #[cfg(target_os = "windows")]
             self.app_lock.lock();
             self.trim_hidden_media();
@@ -3274,6 +3330,9 @@ impl eframe::App for ZaloGuiApp {
         }
 
         if self.media_hidden || ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            if self.hidden_chat.granted {
+                self.hidden_chat.lock();
+            }
             return;
         }
 
@@ -4099,6 +4158,7 @@ impl ZaloGuiApp {
 
     fn reset_account_editors(&mut self) {
         self.own_profile.close();
+        self.hidden_chat.lock();
         self.cancel_quick_message_editor();
         self.quick_message_manager_open = false;
         self.quick_message_delete_confirm = None;
@@ -4119,6 +4179,31 @@ impl ZaloGuiApp {
         self.settings.local_profile_names.get(&self.user_uin)
             .map(String::as_str).filter(|name| !name.trim().is_empty())
             .unwrap_or(&self.user_name)
+    }
+
+    fn open_direct_chat(&mut self, uid: String, name: String, avatar: Option<String>, preview: String) {
+        if uid.is_empty() || uid == self.user_uin {
+            return;
+        }
+        if let Some(index) = self.threads.iter().position(|thread| thread.id == uid && !thread.is_group) {
+            self.selected_thread_index = index;
+        } else {
+            self.threads.insert(0, Thread {
+                id: uid,
+                name,
+                avatar,
+                preview,
+                time: crate::ui::clock(),
+                is_group: false,
+                presentation: Default::default(),
+                unread: Default::default(),
+                messages: Vec::new(),
+            });
+            self.selected_thread_index = 0;
+            self.persist_threads_async();
+        }
+        self.contacts_view_open = false;
+        self.search_query.clear();
     }
 
     fn save_local_profile_name(&mut self, name: String) {
