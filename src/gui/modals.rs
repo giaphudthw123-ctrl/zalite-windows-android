@@ -3016,8 +3016,25 @@ impl ZaloGuiApp {
                                             #[cfg(target_os = "windows")]
                                             {
                                                 ui.label(RichText::new(format!("Zalite v{}", env!("CARGO_PKG_VERSION"))).strong());
-                                                ui.label("Đăng nhập GitHub bằng tài khoản có quyền xem repo để kiểm tra và tải bản Windows mới.");
-                                                ui.hyperlink_to("Mở trang bản phát hành Zalite", crate::updater::WINDOWS_RELEASES_URL);
+                                                if ui.add_enabled(!self.update_checking, egui::Button::new(if self.update_checking {
+                                                    "Đang kiểm tra…"
+                                                } else {
+                                                    "Kiểm tra cập nhật"
+                                                })).clicked() {
+                                                    self.update_checking = WORKER_TX.get().is_some_and(|tx| {
+                                                        tx.send(WorkerCmd::CheckForUpdates { silent: false }).is_ok()
+                                                    });
+                                                    if !self.update_checking {
+                                                        self.update_status = "Chưa kiểm tra được. Hãy mở trang bản phát hành.".into();
+                                                    }
+                                                }
+                                                if !self.update_checking && !self.update_status.is_empty() {
+                                                    ui.label(&self.update_status);
+                                                }
+                                                let release_url = self.update_info.as_ref()
+                                                    .filter(|info| info.has_update)
+                                                    .map_or(crate::updater::WINDOWS_RELEASES_URL, |info| info.html_url.as_str());
+                                                ui.hyperlink_to("Mở trang bản phát hành Zalite", release_url);
                                             }
                                             #[cfg(not(target_os = "windows"))]
                                             {

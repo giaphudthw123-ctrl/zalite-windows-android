@@ -4353,7 +4353,21 @@ const GITHUB_REPO: &str = "minhkhang1008/ctdozlite-next";
 
 #[cfg(target_os = "windows")]
 pub(crate) async fn fetch_github_latest_release() -> Result<UpdateCheckResult, String> {
-    Err(format!("Kiểm tra bản Windows trong trình duyệt đã đăng nhập GitHub: {}", crate::updater::WINDOWS_RELEASES_URL))
+    use crate::updater::{windows_release_metadata, WINDOWS_RELEASE_REPO};
+    let current = env!("CARGO_PKG_VERSION");
+    let offline = || "Không đọc được bản phát hành. Bạn có thể mở GitHub để kiểm tra trực tiếp.".to_owned();
+    let client = reqwest::Client::builder()
+        .user_agent(format!("Zalite/{current}"))
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|_| offline())?;
+    let response = client.get(format!("https://api.github.com/repos/{WINDOWS_RELEASE_REPO}/releases?per_page=20"))
+        .header("Accept", "application/vnd.github+json")
+        .send().await.map_err(|_| offline())?;
+    let bytes = crate::media_resources::read_bounded_response(response, 512 * 1024)
+        .await.map_err(|_| offline())?;
+    let releases = serde_json::from_slice(&bytes).map_err(|_| offline())?;
+    windows_release_metadata(&releases, current).map(update_check_result).ok_or_else(offline)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -4456,7 +4470,11 @@ pub(crate) async fn fetch_github_latest_release() -> Result<UpdateCheckResult, S
         }
     }
 
-    Ok(UpdateCheckResult {
+    Ok(update_check_result(meta))
+}
+
+fn update_check_result(meta: crate::updater::GitHubReleaseMetadata) -> UpdateCheckResult {
+    UpdateCheckResult {
         current_version: meta.current_version,
         latest_version: meta.latest_version,
         has_update: meta.has_update,
@@ -4468,7 +4486,7 @@ pub(crate) async fn fetch_github_latest_release() -> Result<UpdateCheckResult, S
         asset_size: meta.asset_size,
         expected_sha256: meta.expected_sha256,
         published_at: meta.published_at,
-    })
+    }
 }
 
 /// Stream-download the release asset from GitHub Releases with real-time progress reporting,

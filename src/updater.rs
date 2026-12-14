@@ -10,6 +10,48 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_RELEASES_URL: &str =
     "https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases";
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WINDOWS_RELEASE_REPO: &str = "giaphudthw123-ctrl/zalite-windows-android";
+
+/// Select the newest published Zalite Windows package, including the preview channel.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_release_metadata(
+    releases: &serde_json::Value,
+    current: &str,
+) -> Option<GitHubReleaseMetadata> {
+    const ZIP: &str = "Zalite-Windows-x64.zip";
+    let (release, version) = releases.as_array()?.iter().filter_map(|release| {
+        if release["draft"].as_bool() != Some(false) {
+            return None;
+        }
+        let version = release["tag_name"].as_str()?.strip_prefix('v')?;
+        let (core, preview) = match version.split_once("-windows-preview.") {
+            Some((core, revision)) => (core, revision.parse::<u64>().ok()?),
+            None => (version, u64::MAX),
+        };
+        let mut numbers = core.split('.').map(str::parse::<u64>);
+        let key = (numbers.next()?.ok()?, numbers.next()?.ok()?, numbers.next()?.ok()?, preview);
+        if numbers.next().is_some() {
+            return None;
+        }
+        let valid_package = release["assets"].as_array()?.iter().any(|asset| {
+            asset["name"].as_str() == Some(ZIP)
+                && asset["browser_download_url"].as_str().is_some_and(|url| {
+                    validate_github_release_asset_url(url, WINDOWS_RELEASE_REPO, version, ZIP).is_ok()
+                })
+        });
+        valid_package.then_some((key, release, version))
+    }).max_by_key(|(key, _, _)| *key).map(|(_, release, version)| (release, version))?;
+
+    let mut metadata = parse_github_release_value(release, current, WINDOWS_RELEASE_REPO, "windows", "x86_64");
+    metadata.html_url = format!("https://github.com/{WINDOWS_RELEASE_REPO}/releases/tag/v{version}");
+    // Windows packages are opened through the browser. The updater never stages an EXE from this feed.
+    metadata.download_url = None;
+    metadata.asset_name = None;
+    metadata.asset_size = 0;
+    metadata.expected_sha256 = None;
+    Some(metadata)
+}
 
 /// Resource limits for one release asset.
 #[derive(Clone, Copy)]
@@ -802,6 +844,29 @@ pub fn new_update_notification(latest_version: &str, current_version: &str) -> (
 #[cfg(test)]
 mod github_api_tests {
     use super::*;
+
+    #[test]
+    fn windows_updates_select_published_windows_packages_without_enabling_install() {
+        let release = |tag: &str, draft: bool, repo: &str| serde_json::json!({
+            "tag_name": tag, "draft": draft, "html_url": "https://example.org/ignored",
+            "assets": [{"name": "Zalite-Windows-x64.zip", "browser_download_url":
+                format!("https://github.com/{repo}/releases/download/{tag}/Zalite-Windows-x64.zip")}]
+        });
+        let entries = serde_json::json!([
+            release("v0.3.8-windows-preview.1", true, WINDOWS_RELEASE_REPO),
+            release("v0.3.7-windows-preview.1", false, "example/other"),
+            release("v0.3.6-android.1", false, WINDOWS_RELEASE_REPO),
+            release("v0.3.6-windows-preview.2", false, WINDOWS_RELEASE_REPO),
+            release("v0.3.6-windows-preview.10", false, WINDOWS_RELEASE_REPO),
+            release("v0.3.5-windows-preview.1", false, WINDOWS_RELEASE_REPO)
+        ]);
+        let update = windows_release_metadata(&entries, "0.3.5").unwrap();
+        assert!(update.has_update);
+        assert_eq!(update.latest_version, "0.3.6-windows-preview.10");
+        assert_eq!(update.html_url, format!("https://github.com/{WINDOWS_RELEASE_REPO}/releases/tag/v0.3.6-windows-preview.10"));
+        assert!(update.download_url.is_none());
+        assert!(!windows_release_metadata(&entries, "0.3.6").unwrap().has_update);
+    }
 
     #[test]
     fn release_asset_url_rejects_other_origins_and_metadata_mismatch() {
