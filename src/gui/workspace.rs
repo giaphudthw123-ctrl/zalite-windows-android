@@ -4213,12 +4213,17 @@ impl ZaloGuiApp {
                                         self.show_toast("Không thể sao chép ảnh");
                                     }
                                 }
-                                BubbleAction::PreviewDoc { url, file_name } => { self.open_doc_preview(url,file_name); }
+                                BubbleAction::PreviewDoc { url, file_name } => {
+                                    let key = doc_preview_ui::attachment_key(&self.user_uin, &thread_id, &m.id, &url);
+                                    self.open_doc_preview(key, url, file_name);
+                                }
                                 BubbleAction::DownloadFile { url, file_name } => {
-                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Download, url, file_name);
+                                    let key = doc_preview_ui::attachment_key(&self.user_uin, &thread_id, &m.id, &url);
+                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Download, key, url, file_name);
                                 }
                                 BubbleAction::RevealFile { url } => {
-                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Reveal, url, String::new());
+                                    let key = doc_preview_ui::attachment_key(&self.user_uin, &thread_id, &m.id, &url);
+                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Reveal, key, url, String::new());
                                 }
                                 BubbleAction::OpenVideo {
                                     url,
@@ -4394,6 +4399,7 @@ impl ZaloGuiApp {
                     }
                     // 3c. Clipboard Image Preview Banner (`Ctrl+V` / `Shift+Insert` screenshot or image file paste)
                     if !self.settings_modal_open && !self.own_profile.open
+                        && self.contact_card_picker.is_none()
                         && is_clipboard_paste_triggered(ctx)
                     {
                         if let Some((path, w, h, col_img)) = read_clipboard_image_to_png() {
@@ -4569,6 +4575,7 @@ impl ZaloGuiApp {
                                 || self.forward_msg.is_some()
                                 || self.message_details.is_some()
                                 || self.settings_modal_open
+                                || self.contact_card_picker.is_some()
                                 || self.schedule_modal_open
                                 || self.phone_modal_open
                                 || self.profile_menu_open
@@ -4954,6 +4961,15 @@ impl ZaloGuiApp {
                                                 }
                                             }
 
+                                            let contact = RichText::new(lucide::CONTACT)
+                                                .font(icons::font_id(17.0)).color(pal.text_secondary);
+                                            if ui.add(egui::Button::new(contact).frame(false).min_size(Vec2::splat(28.0)))
+                                                .on_hover_text("Gửi danh thiếp")
+                                                .clicked()
+                                            {
+                                                self.open_contact_card_picker(&thread_id, &thread_name, is_group);
+                                            }
+
                                             // 4) Screenshot Icon Button (Chụp ảnh màn hình)
                                             let (cam_rect, cam_resp) = ui.allocate_exact_size(
                                                 Vec2::new(28.0, 28.0),
@@ -4986,6 +5002,10 @@ impl ZaloGuiApp {
                                                     self.show_toast("Đang bật chế độ chụp màn hình… Kéo chuột để chọn vùng cần chụp");
                                                 }
                                             }
+
+                                            ui.add_enabled_ui(!is_ime_busy, |ui| {
+                                                self.render_format_menu(ui, composer_id);
+                                            });
 
                                             if ui
                                                 .add(
@@ -5032,21 +5052,22 @@ impl ZaloGuiApp {
                                                     self.settings_modal_open = true;
                                                 }
                                             }
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(lucide::BELL).font(icons::font_id(16.0))
-                                                            .size(16.0)
-                                                            .color(pal.text_secondary),
-                                                    )
-                                                    .frame(false)
-                                                    .min_size(Vec2::splat(28.0)),
-                                                )
-                                                .on_hover_text("Hẹn giờ gửi hoặc nhắc việc")
-                                                .clicked()
-                                            {
-                                                self.schedule_modal_open = true;
-                                            }
+                                            ui.menu_button(RichText::new("···").strong(), |ui| {
+                                                if ui.button("Hẹn giờ gửi hoặc nhắc việc").clicked() {
+                                                    self.schedule_modal_open = true;
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("Quản lý tin nhắn nhanh").clicked() {
+                                                    self.settings_tab = SettingsTab::Messages;
+                                                    self.quick_message_manager_open = true;
+                                                    self.settings_modal_open = true;
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("Mở thư mục tải về").clicked() {
+                                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Reveal, String::new(), String::new(), String::new());
+                                                    ui.close_menu();
+                                                }
+                                            }).response.on_hover_text("Thêm công cụ");
 
                                             let label=if self.settings.keyboard.enabled {"VI · Telex"} else {"EN · Gõ trực tiếp"};
                                             if ui.add(egui::Button::new(RichText::new(label).size(11.5).color(pal.text_primary))

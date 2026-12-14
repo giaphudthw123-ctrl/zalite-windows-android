@@ -979,10 +979,22 @@ pub(super) fn extract_message_link_view(msg: &ChatMessage) -> Option<(String, St
 #[serde(rename_all = "camelCase")]
 struct SharedZaloProfile {
     qr_code_url: String,
+    #[serde(alias = "contactUid")]
     user_id: Option<serde_json::Value>,
 }
 
 fn shared_zalo_profile(msg: &ChatMessage) -> Option<SharedZaloProfile> {
+    if msg.kind == crate::message_model::MessageKind::Contact {
+        if let Some(profile) = msg.link_desc.as_deref().and_then(|desc| serde_json::from_str::<SharedZaloProfile>(desc).ok()) {
+            return (!profile.qr_code_url.trim().is_empty()).then_some(profile);
+        }
+        let value = msg.wire_ref.fields.get("content")?;
+        let profile = match value.as_str() {
+            Some(raw) => serde_json::from_str::<SharedZaloProfile>(raw).ok()?,
+            None => serde_json::from_value::<SharedZaloProfile>(value.clone()).ok()?,
+        };
+        return (!profile.qr_code_url.trim().is_empty()).then_some(profile);
+    }
     let url = reqwest::Url::parse(msg.link_url.as_deref()?).ok()?;
     if !crate::session::is_trusted_zalo_url(url.as_str())
         || !matches!(url.host_str(), Some("zaloapp.com" | "www.zaloapp.com" | "zalo.me" | "www.zalo.me"))
@@ -998,7 +1010,7 @@ fn shared_profile_uid(msg: &ChatMessage, profile: &SharedZaloProfile) -> Option<
     let parsed = content.and_then(serde_json::Value::as_str)
         .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
     let value = profile.user_id.as_ref()
-        .or_else(|| parsed.as_ref().or(content).and_then(|value| value.get("userId")))?;
+        .or_else(|| parsed.as_ref().or(content).and_then(|value| value.get("userId").or_else(|| value.get("contactUid"))))?;
     let id = match value {
         serde_json::Value::String(id) => id.clone(),
         serde_json::Value::Number(id) => id.as_u64()?.to_string(),
@@ -3639,10 +3651,11 @@ pub(super) fn render_chat_bubble(
         video_card_size(max_text_width, texture_size).x
     } else if is_file_card {
         max_text_width.min(420.0)
+    } else if (has_link_card || msg.kind == crate::message_model::MessageKind::Contact)
+        && shared_zalo_profile(msg).is_some() {
+        max_text_width.min(320.0)
     } else if has_link_card {
-        if shared_zalo_profile(msg).is_some() {
-            max_text_width.min(320.0)
-        } else if msg.link_thumb.as_deref().is_some_and(|url| !url.is_empty()) {
+        if msg.link_thumb.as_deref().is_some_and(|url| !url.is_empty()) {
             link_thumbnail_width(max_text_width)
         } else {
             let (cap, url, dom) = extract_message_link_view(msg).unwrap_or_default();
@@ -4385,11 +4398,7 @@ fn message_extra_menu_items(
                 msg.text.trim(),
                 url,
             );
-            let label = if resolved_name.len() > 18 {
-                format!("Lưu \"{}…\"", &resolved_name[..16])
-            } else {
-                format!("Lưu \"{resolved_name}\"")
-            };
+            let label = format!("Lưu \"{}\"", truncate_chars(&resolved_name, 18));
             if menu_item(ui, lucide::PAPERCLIP, &label, pal.text_primary).clicked() {
                 *action = Some(BubbleAction::DownloadFile {
                     url: url.to_string(),
@@ -5090,6 +5099,17 @@ mod quote_navigation_tests {
         assert_eq!(shared_profile_uid(&msg, &profile).as_deref(), Some("9007199254740993"));
         msg.link_url = Some("https://zaloapp.com.example.org/profile".into());
         assert!(shared_zalo_profile(&msg).is_none());
+    }
+
+    #[test]
+    fn native_contact_cards_offer_in_app_actions_without_a_profile_link() {
+        let msg = ChatMessage {
+            kind: crate::message_model::MessageKind::Contact,
+            link_desc: Some(r#"{"contactUid":"9007199254740993","qrCodeUrl":"https://test.zdn.vn/qr.jpg"}"#.into()),
+            ..Default::default()
+        };
+        let profile = shared_zalo_profile(&msg).expect("native card");
+        assert_eq!(shared_profile_uid(&msg, &profile).as_deref(), Some("9007199254740993"));
     }
 
     #[test]

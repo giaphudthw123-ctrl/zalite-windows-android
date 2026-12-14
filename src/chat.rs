@@ -4004,6 +4004,97 @@ pub(crate) async fn send_quote_message_with_mentions(
     }
 }
 
+/// Share a native contact card using the QR and file-forward endpoints.
+pub(crate) async fn send_contact_card(
+    s: &Session,
+    thread: &str,
+    is_group: bool,
+    contact: &str,
+    client_id: u64,
+) -> Result<(Value, String)> {
+    let destination = if is_group {
+        thread.trim_start_matches("group_").trim_start_matches(['g', 'G'])
+    } else {
+        thread
+    };
+    if s.login.is_none() || [destination, contact].iter().any(|id| {
+        id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) || *id == "0"
+    }) {
+        anyhow::bail!("Hội thoại hoặc danh thiếp không hợp lệ");
+    }
+
+    let params = s.encoded_params(&json!({"fids": [contact]}))?;
+    let url = format!("{}/api/friend/mget-qr?{}", s.domains.friend, s.common_params());
+    let raw = s.post_form(&url, format!("params={params}")).await?;
+    let response = s.maybe_decrypt(raw, s.session_key_bytes()).await;
+    let qr = response.pointer("/data/data").or_else(|| response.get("data"))
+        .and_then(|data| data.get(contact))
+        .and_then(Value::as_str)
+        .filter(|url| url.starts_with("https://") && crate::session::is_trusted_zalo_url(url))
+        .ok_or_else(|| anyhow::anyhow!("Zalo không trả về mã QR hợp lệ cho danh thiếp này"))?;
+
+    let (route, body) = contact_card_params(destination, is_group, contact, qr, client_id, &s.imei);
+    let params = s.encoded_params(&body)?;
+    let url = format!("{}{route}?{}", s.domains.file, s.common_params());
+    let raw = s.post_form(&url, format!("params={params}")).await?;
+    let response = s.maybe_decrypt(raw, s.session_key_bytes()).await;
+    if let Some(code) = response.get("error_code").and_then(Value::as_i64).filter(|code| *code != 0) {
+        anyhow::bail!("Zalo từ chối gửi danh thiếp ({code})");
+    }
+    Ok((response, qr.to_owned()))
+}
+
+fn contact_card_params(
+    destination: &str,
+    is_group: bool,
+    contact: &str,
+    qr: &str,
+    client_id: u64,
+    imei: &str,
+) -> (&'static str, Value) {
+    let mut body = json!({
+        "ttl": 0,
+        "msgType": 6,
+        "clientId": client_id.to_string(),
+        "msgInfo": json!({"contactUid": contact, "qrCodeUrl": qr}).to_string(),
+    });
+    let route = if is_group {
+        body["grid"] = json!(destination);
+        body["visibility"] = json!(0);
+        "/api/group/forward"
+    } else {
+        body["toId"] = json!(destination);
+        body["imei"] = json!(imei);
+        "/api/message/forward"
+    };
+    (route, body)
+}
+
+#[cfg(test)]
+mod contact_card_tests {
+    use super::*;
+
+    #[test]
+    fn contact_card_routes_send_to_the_selected_thread_with_nested_card_data() {
+        for is_group in [false, true] {
+            let (route, body) = contact_card_params("42", is_group, "84", "https://test.zdn.vn/qr.jpg", 10, "fixture");
+            assert_eq!(body["msgType"], 6);
+            assert_eq!(body["clientId"], "10");
+            let info: Value = serde_json::from_str(body["msgInfo"].as_str().unwrap()).unwrap();
+            assert_eq!(info, json!({"contactUid": "84", "qrCodeUrl": "https://test.zdn.vn/qr.jpg"}));
+            if is_group {
+                assert_eq!(route, "/api/group/forward");
+                assert_eq!(body["grid"], "42");
+                assert!(body.get("toId").is_none());
+            } else {
+                assert_eq!(route, "/api/message/forward");
+                assert_eq!(body["toId"], "42");
+                assert_eq!(body["imei"], "fixture");
+            }
+        }
+    }
+}
+
 /// Forward a message or sticker to another conversation (`forwardMultiMessage` @ `compact-app-pc.js:14323900`).
 pub async fn forward_message(
     s: &Session,

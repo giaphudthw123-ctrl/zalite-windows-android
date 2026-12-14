@@ -79,6 +79,7 @@ impl ZaloGuiApp {
                 }
             }
             self.doc_preview = Default::default();
+            self.contact_card_picker = None;
             self.message_details = None;
             self.reactions_dialog = None;
             self.forward_msg = None;

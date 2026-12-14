@@ -27,6 +27,7 @@ mod app_lock_ui;
 #[cfg(target_os = "windows")]
 mod capture_guard;
 mod doc_preview_ui;
+mod composer_tools;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
 #[cfg(target_os = "macos")]
@@ -95,6 +96,11 @@ pub enum GuiEvent {
         account: String,
         generation: u64,
         result: Result<String, String>,
+    },
+    ContactCardSent {
+        account: String,
+        thread: String,
+        result: Result<ChatMessage, String>,
     },
     Productivity {
         account: String,
@@ -392,7 +398,7 @@ pub enum GuiEvent {
     },
     FileDownloaded {
         account: String,
-        url: String,
+        key: String,
         result: Result<(String, std::path::PathBuf), String>,
     },
     AttachmentLocationFailed(String),
@@ -616,6 +622,7 @@ struct AppSettings {
     run_in_background_on_close: bool,
     remember_login: bool,
     download_dir: String,
+    downloaded_attachments: doc_preview_ui::DownloadedAttachments,
     // 2. Quyền riêng tư
     show_birthday: String,
     show_online_status: bool,
@@ -699,6 +706,7 @@ impl Default for AppSettings {
             run_in_background_on_close: true,
             remember_login: true,
             download_dir: default_dl,
+            downloaded_attachments: Default::default(),
             show_birthday: "Không hiện".into(),
             show_online_status: true,
             show_seen_status: true,
@@ -833,8 +841,8 @@ pub struct ZaloGuiApp {
     saved_accounts: Vec<crate::account_manager::AccountProfile>,
     productivity: productivity::State,
     doc_preview: doc_preview_ui::State,
-    downloaded_attachments: HashMap<String, std::path::PathBuf>,
     pending_attachment_downloads: HashSet<String>,
+    contact_card_picker: Option<composer_tools::ContactPicker>,
     voice: voice_ui::State,
     video_tools_status: String,
     video_tools_progress: f32,
@@ -1259,8 +1267,8 @@ impl ZaloGuiApp {
             saved_accounts_pending: false,
             saved_accounts: Vec::new(),
             doc_preview: Default::default(),
-            downloaded_attachments: HashMap::new(),
             pending_attachment_downloads: HashSet::new(),
+            contact_card_picker: None,
             voice: Default::default(),
             video_tools_status: "Đang kiểm tra công cụ gọi video…".into(),
             video_tools_progress: 0.0,
@@ -1621,6 +1629,11 @@ impl ZaloGuiApp {
                 GuiEvent::VoicePlaybackFinished { message: _, error } => {
                     if let Some(error) = error {
                         self.show_toast(error);
+                    }
+                }
+                GuiEvent::ContactCardSent { account, thread, result } => {
+                    if self.is_logged_in && account == self.user_uin {
+                        self.finish_contact_card(&thread, result);
                     }
                 }
                 GuiEvent::DocPreview {
@@ -3213,23 +3226,25 @@ impl ZaloGuiApp {
                         self.show_toast(msg);
                     }
                 },
-                GuiEvent::FileDownloaded { account, url, result } => {
-                    if account != self.user_uin || !self.is_logged_in {
-                        continue;
-                    }
-                    self.pending_attachment_downloads.remove(&url);
+                GuiEvent::FileDownloaded { account, key, result } => {
+                    self.pending_attachment_downloads.remove(&key);
+                    let active = account == self.user_uin && self.is_logged_in;
                     match result {
                         Ok((fname, path)) => {
-                            self.downloaded_attachments.insert(url, path);
-                            let msg = format!("Đã lưu {fname}");
-                            self.status_msg = msg.clone();
-                            self.show_toast(msg);
+                            self.settings.downloaded_attachments.remember(key, path);
+                            self.settings.save();
+                            if active {
+                                let msg = format!("Đã lưu {fname}");
+                                self.status_msg = msg.clone();
+                                self.show_toast(msg);
+                            }
                         }
-                        Err(e) => {
+                        Err(e) if active => {
                             let msg = format!("Lỗi lưu tệp: {e}");
                             self.status_msg = msg.clone();
                             self.show_toast(msg);
                         }
+                        Err(_) => {}
                     }
                 }
                 GuiEvent::AttachmentLocationFailed(error) => self.show_toast(error),
@@ -3550,6 +3565,7 @@ impl eframe::App for ZaloGuiApp {
             self.local_end(before_draft);
             self.render_local_window(ctx);
             self.render_doc_preview(ctx);
+            self.render_contact_card_picker(ctx);
         }
 
         // Auto-notification modal for new GitHub Releases (works on both Login & Chat screens)
@@ -4178,8 +4194,8 @@ impl ZaloGuiApp {
 
     fn reset_account_editors(&mut self) {
         self.own_profile.close();
+        self.contact_card_picker = None;
         self.pending_attachment_downloads.clear();
-        self.downloaded_attachments.clear();
         self.lock_hidden_chats();
         self.cancel_quick_message_editor();
         self.quick_message_manager_open = false;

@@ -225,6 +225,12 @@ pub enum WorkerCmd {
         /// Members tagged from the composer (group threads only; ignored for 1-1).
         mentions: Vec<crate::chat::MentionPick>,
     },
+    SendContactCard {
+        account: String,
+        thread: String,
+        is_group: bool,
+        contact: crate::chat::SidebarMember,
+    },
     SendQuote {
         to_id: String,
         text: String,
@@ -470,6 +476,7 @@ pub enum WorkerCmd {
     },
     DownloadFile {
         account: String,
+        key: String,
         url: String,
         file_name: String,
         download_dir: String,
@@ -2482,6 +2489,42 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 }
                             });
                         }
+                        WorkerCmd::SendContactCard { account, thread, is_group, contact } => {
+                            let request = session.lock().await.clone();
+                            let live = session.clone();
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                if !request.login.as_ref().is_some_and(|login| login.uin == account) {
+                                    return;
+                                }
+                                let client_id = crate::chat::next_client_message_id();
+                                let result = crate::chat::send_contact_card(&request, &thread, is_group, &contact.id, client_id)
+                                    .await
+                                    .map(|(response, qr)| ChatMessage {
+                                        kind: crate::message_model::MessageKind::Contact,
+                                        id: {
+                                            let id = extract_msg_id(&response);
+                                            if id.is_empty() { format!("out_{client_id}") } else { id }
+                                        },
+                                        client_message_id: client_id.to_string(),
+                                        sender: "Tôi".into(),
+                                        text: format!("[Danh thiếp] {}", contact.name),
+                                        time: crate::ui::clock(),
+                                        is_outgoing: true,
+                                        ts: (crate::login::unix_now() * 1000) as i64,
+                                        link_title: Some(contact.name),
+                                        link_desc: Some(serde_json::json!({"contactUid": contact.id, "qrCodeUrl": qr}).to_string()),
+                                        link_thumb: contact.avatar,
+                                        ..Default::default()
+                                    })
+                                    .map_err(|error| error.to_string());
+                                if same_active_login(&*live.lock().await, &request) {
+                                    let _ = tx.send(GuiEvent::ContactCardSent { account, thread, result });
+                                    ctx.request_repaint();
+                                }
+                            });
+                        }
                         WorkerCmd::SendMessage {
                             to_id,
                             text,
@@ -4303,6 +4346,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                         }
                         WorkerCmd::DownloadFile {
                             account,
+                            key,
                             url,
                             file_name,
                             download_dir,
@@ -4317,7 +4361,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 } else {
                                     Err("Tài khoản đã thay đổi. Hãy mở lại tệp.".into())
                                 };
-                                let _ = gui_tx_clone.send(GuiEvent::FileDownloaded { account, url, result });
+                                let _ = gui_tx_clone.send(GuiEvent::FileDownloaded { account, key, result });
                                 ctx_clone.request_repaint();
                             });
                         }
@@ -4717,7 +4761,7 @@ async fn download_attachment_with_original_name(
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("Không thể tải tập tin: {e}"))?;
+        .map_err(|e| format!("Không thể tải tập tin: {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("Máy chủ trả về mã HTTP {}", resp.status()));
     }
@@ -4731,6 +4775,8 @@ async fn download_attachment_with_original_name(
     tokio::task::spawn_blocking(move || {
         use std::io::{ErrorKind, Write as _};
 
+        let target_dir = std::path::absolute(target_dir)
+            .map_err(|e| format!("Đường dẫn lưu tệp không hợp lệ: {e}"))?;
         std::fs::create_dir_all(&target_dir)
             .map_err(|e| format!("Không thể tạo thư mục lưu file: {e}"))?;
 

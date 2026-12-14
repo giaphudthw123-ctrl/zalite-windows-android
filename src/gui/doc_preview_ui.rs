@@ -8,9 +8,40 @@ pub(super) struct State {
     pub text: String,
     pub error: Option<String>,
     title: String,
+    key: String,
     url: String,
     account: String,
     open: bool,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct DownloadedAttachments(Vec<(String, std::path::PathBuf)>);
+
+impl DownloadedAttachments {
+    fn path(&self, key: &str) -> Option<&std::path::Path> {
+        self.0
+            .iter()
+            .find(|(id, _)| id == key)
+            .map(|(_, path)| path.as_path())
+    }
+
+    pub(super) fn remember(&mut self, key: String, path: std::path::PathBuf) {
+        self.0.retain(|(id, _)| id != &key);
+        self.0.truncate(511);
+        self.0.insert(0, (key, path));
+    }
+}
+
+pub(super) fn attachment_key(account: &str, thread: &str, message: &str, url: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let identity = if message.is_empty() { url } else { message };
+    let mut hash = Sha256::new();
+    for field in [account, thread, identity] {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,18 +115,20 @@ impl ZaloGuiApp {
         &mut self,
         ctx: &egui::Context,
         action: FileAction,
+        key: String,
         url: String,
         name: String,
     ) {
         match action {
             FileAction::Download => {
-                if url.is_empty() || !self.pending_attachment_downloads.insert(url.clone()) {
+                if url.is_empty() || !self.pending_attachment_downloads.insert(key.clone()) {
                     return;
                 }
                 if WORKER_TX.get().is_some_and(|tx| {
                     tx.send(WorkerCmd::DownloadFile {
                         account: self.user_uin.clone(),
-                        url: url.clone(),
+                        key: key.clone(),
+                        url,
                         file_name: name,
                         download_dir: self.settings.download_dir.clone(),
                     })
@@ -103,12 +136,16 @@ impl ZaloGuiApp {
                 }) {
                     self.show_toast("Đang tải tệp…");
                 } else {
-                    self.pending_attachment_downloads.remove(&url);
+                    self.pending_attachment_downloads.remove(&key);
                     self.show_toast("Chưa thể tải tệp. Hãy thử lại.");
                 }
             }
             FileAction::Reveal => {
-                let saved = self.downloaded_attachments.get(&url).cloned();
+                let saved = self
+                    .settings
+                    .downloaded_attachments
+                    .path(&key)
+                    .map(std::path::Path::to_path_buf);
                 let directory = worker::attachment_download_dir(&self.settings.download_dir);
                 let tx = self.event_tx.clone();
                 let ctx = ctx.clone();
@@ -124,13 +161,14 @@ impl ZaloGuiApp {
         }
     }
 
-    pub(super) fn open_doc_preview(&mut self, url: String, name: String) {
+    pub(super) fn open_doc_preview(&mut self, key: String, url: String, name: String) {
         self.doc_preview.generation =
             NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.doc_preview.loading = true;
         self.doc_preview.text.clear();
         self.doc_preview.error = None;
         self.doc_preview.title = name.clone();
+        self.doc_preview.key = key;
         self.doc_preview.url = url.clone();
         self.doc_preview.open = true;
         self.doc_preview.account = self.user_uin.clone();
@@ -161,13 +199,15 @@ impl ZaloGuiApp {
             return;
         }
         let mut action = None;
-        let available = !self.doc_preview.url.is_empty()
-            && !self
-                .pending_attachment_downloads
-                .contains(&self.doc_preview.url);
+        let pending = self
+            .pending_attachment_downloads
+            .contains(&self.doc_preview.key);
+        let available = !self.doc_preview.url.is_empty() && !pending;
         let downloaded = self
+            .settings
             .downloaded_attachments
-            .contains_key(&self.doc_preview.url);
+            .path(&self.doc_preview.key)
+            .is_some();
         egui::Window::new("Tệp đính kèm")
             .id(Id::new("document_preview"))
             .open(&mut self.doc_preview.open)
@@ -180,10 +220,7 @@ impl ZaloGuiApp {
                     action = file_actions(ui, available);
                     if downloaded {
                         ui.label("Đã tải xuống");
-                    } else if self
-                        .pending_attachment_downloads
-                        .contains(&self.doc_preview.url)
-                    {
+                    } else if pending {
                         ui.label("Đang tải tệp…");
                     }
                     if !self.doc_preview.text.is_empty() && ui.button("Sao chép nội dung").clicked()
@@ -211,6 +248,7 @@ impl ZaloGuiApp {
             self.handle_attachment_action(
                 ctx,
                 action,
+                self.doc_preview.key.clone(),
                 self.doc_preview.url.clone(),
                 self.doc_preview.title.clone(),
             );
@@ -221,6 +259,38 @@ impl ZaloGuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloaded_path_survives_settings_reload_and_signed_url_renewal() {
+        let key = attachment_key(
+            "account-1",
+            "thread-1",
+            "message-1",
+            "https://test.zdn.vn/file?first",
+        );
+        let renewed = attachment_key(
+            "account-1",
+            "thread-1",
+            "message-1",
+            "https://test.zdn.vn/file?renewed",
+        );
+        let another_account = attachment_key(
+            "account-2",
+            "thread-1",
+            "message-1",
+            "https://test.zdn.vn/file?renewed",
+        );
+        let mut settings = AppSettings::default();
+        let path = std::path::PathBuf::from("Hóa học (1).pdf");
+        settings.downloaded_attachments.remember(key, path.clone());
+        let reloaded: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            reloaded.downloaded_attachments.path(&renewed),
+            Some(path.as_path())
+        );
+        assert_eq!(reloaded.downloaded_attachments.path(&another_account), None);
+    }
 
     #[test]
     fn attachment_buttons_route_clicks_and_keep_folder_available_without_download() {
