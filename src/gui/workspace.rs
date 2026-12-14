@@ -4821,6 +4821,7 @@ impl ZaloGuiApp {
                                                 self.sticker_picker_open =
                                                     !self.sticker_picker_open;
                                             }
+                                            self.render_quick_emoji_menu(ui, composer_id);
 
                                             // 2) Compact Photo Upload Icon Button
                                             let (img_rect, img_resp) = ui.allocate_exact_size(
@@ -5485,7 +5486,7 @@ impl ZaloGuiApp {
                                         outgoing.extend(
                                             self.pending_drop_files.drain(..).map(|f| (f.path, false)),
                                         );
-                                        let mut cap = self.input_message.trim().to_string();
+                                        let mut cap = emoji_input::expand_for_send(self.input_message.trim()).into_owned();
                                         self.input_message.clear();
                                         self.dismissed_sticker_suggest_for.clear();
                                         self.composer_sticker_selected = None;
@@ -5503,7 +5504,7 @@ impl ZaloGuiApp {
                                             }
                                         }
                                     } else if (send_clicked || enter_pressed) && can_send {
-                                        let text = self.input_message.trim().to_string();
+                                        let text = emoji_input::expand_for_send(self.input_message.trim()).into_owned();
                                         self.input_message.clear();
                                         self.dismissed_sticker_suggest_for.clear();
                                         self.composer_sticker_selected = None;

@@ -118,6 +118,33 @@ pub fn log_request(
     }
 }
 
+/// Log binary downloads by category, without retaining their URLs or content.
+pub fn log_download(category: &'static str, status: u16, bytes: usize, latency_ms: u128) {
+    let Ok(mut state) = LOGGER.lock() else {
+        return;
+    };
+    if !state.dev_mode {
+        return;
+    }
+    state.counter += 1;
+    let id = state.counter;
+    state.entries.push(LogEntry {
+        id,
+        timestamp: chrono::Utc::now().format("%H:%M:%S").to_string(),
+        method: "GET".into(),
+        url: category.into(),
+        status: Some(status),
+        latency_ms,
+        payload_preview: "0 bytes".into(),
+        decrypted_preview: Some(format!("{bytes} bytes tải xuống")),
+        is_error: status >= 400,
+        error_msg: None,
+    });
+    if state.entries.len() > state.max_entries {
+        state.entries.remove(0);
+    }
+}
+
 pub fn log_error(context: &str, err: &str) {
     if !is_dev_mode() {
         return;

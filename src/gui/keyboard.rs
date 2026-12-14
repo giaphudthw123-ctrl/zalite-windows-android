@@ -61,6 +61,14 @@ impl TextBuffer for ComposerTelexBuffer<'_> {
         cursor.index = self
             .state
             .insert(self.text, cursor.index, &input[..cutoff], source);
+        if limit == usize::MAX && matches!(self.source, InputSource::Keyboard)
+            && input[..cutoff].ends_with(|ch: char| ch == ':' || ch.is_whitespace())
+        {
+            if let Some(next) = super::emoji_input::expand_before_cursor(self.text, cursor.index) {
+                cursor.index = next;
+                self.state.invalidate();
+            }
+        }
     }
 
     fn delete_char_range(&mut self, range: Range<usize>) {
@@ -180,6 +188,13 @@ mod tests {
         assert_eq!(editor.text, "tiến");
         editor.type_keys("g");
         assert_eq!(editor.text, "tiếng");
+    }
+    #[test]
+    fn keyboard_expands_emoji_shortcuts_after_a_pasted_mention() {
+        let mut editor = Editor::new();
+        editor.frame(vec![egui::Event::Paste("@Trí Tâm ".into())], InputSource::Paste);
+        editor.type_keys(":skull: /-strong ");
+        assert_eq!(editor.text, "@Trí Tâm 💀 👍 ");
     }
     #[test]
     fn selection_replacement_and_paste_stay_owned_by_text_edit() {

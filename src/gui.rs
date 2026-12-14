@@ -29,6 +29,7 @@ mod capture_guard;
 mod doc_preview_ui;
 mod schedule_picker;
 mod composer_tools;
+mod emoji_input;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
 #[cfg(target_os = "macos")]

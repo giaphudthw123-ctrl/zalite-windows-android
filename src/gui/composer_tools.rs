@@ -181,6 +181,53 @@ impl ZaloGuiApp {
         .response
         .on_hover_text("Định dạng tin nhắn");
     }
+
+    pub(super) fn render_quick_emoji_menu(&mut self, ui: &mut egui::Ui, composer_id: Id) {
+        ui.menu_button(RichText::new("☺").size(17.0), |ui| {
+            egui::Grid::new("composer_quick_emoji_grid")
+                .spacing(Vec2::splat(4.0))
+                .show(ui, |ui| {
+                    for (index, &(code, emoji)) in emoji_input::EMOJI_SHORTCUTS.iter().enumerate() {
+                        let response = ui.add(
+                            egui::Button::new(RichText::new(emoji).size(17.0))
+                                .min_size(Vec2::splat(29.0)),
+                        );
+                        if response.on_hover_text(code).clicked() {
+                            let mut state = egui::TextEdit::load_state(ui.ctx(), composer_id)
+                                .unwrap_or_default();
+                            let end = egui::text::CCursor::new(self.input_message.chars().count());
+                            let [start, end] = state
+                                .cursor
+                                .char_range()
+                                .unwrap_or_else(|| egui::text::CCursorRange::one(end))
+                                .sorted();
+                            let byte_at = |index| {
+                                self.input_message
+                                    .char_indices()
+                                    .nth(index)
+                                    .map_or(self.input_message.len(), |(byte, _)| byte)
+                            };
+                            let bytes = byte_at(start.index)..byte_at(end.index);
+                            self.input_message.replace_range(bytes, emoji);
+                            let caret =
+                                egui::text::CCursor::new(start.index + emoji.chars().count());
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::one(caret)));
+                            state.store(ui.ctx(), composer_id);
+                            self.telex_state.invalidate();
+                            self.composer_focus_pending = true;
+                            ui.close_menu();
+                        }
+                        if index % 6 == 5 {
+                            ui.end_row();
+                        }
+                    }
+                });
+        })
+        .response
+        .on_hover_text("Emoji nhanh");
+    }
 }
 
 fn wrap_text_format(text: &mut String, start: usize, end: usize, marker: &str) -> usize {

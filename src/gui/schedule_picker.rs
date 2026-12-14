@@ -5,6 +5,24 @@ pub(super) struct ScheduleTime {
     selection: NaiveDateTime,
     month: NaiveDate,
     exact: Option<i64>,
+    delay: Delay,
+}
+
+#[derive(Default)]
+struct Delay {
+    days: u32,
+    hours: u32,
+    minutes: u32,
+    seconds: u32,
+}
+
+impl Delay {
+    fn seconds(&self) -> i64 {
+        i64::from(self.days) * 86_400
+            + i64::from(self.hours) * 3_600
+            + i64::from(self.minutes) * 60
+            + i64::from(self.seconds)
+    }
 }
 
 impl ScheduleTime {
@@ -18,6 +36,7 @@ impl ScheduleTime {
             selection,
             month: selection.date().with_day(1).unwrap(),
             exact: Some(timestamp),
+            delay: Delay::default(),
         }
     }
 
@@ -32,6 +51,44 @@ impl ScheduleTime {
                 .single()
                 .map(|time| time.timestamp())
         })
+    }
+
+    pub(super) fn show_delay(&mut self, ui: &mut egui::Ui, now: i64) {
+        ui.collapsing("Sau một khoảng thời gian", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, value, max) in [
+                    ("ngày", &mut self.delay.days, 3650),
+                    ("giờ", &mut self.delay.hours, 23),
+                    ("phút", &mut self.delay.minutes, 59),
+                    ("giây", &mut self.delay.seconds, 59),
+                ] {
+                    ui.add(
+                        egui::DragValue::new(value)
+                            .range(0..=max)
+                            .suffix(format!(" {label}")),
+                    );
+                }
+                let seconds = self.delay.seconds();
+                if ui
+                    .add_enabled(seconds > 0, egui::Button::new("Áp dụng"))
+                    .clicked()
+                {
+                    let next = Self::at(now + seconds);
+                    self.selection = next.selection;
+                    self.month = next.month;
+                    self.exact = next.exact;
+                }
+            });
+        });
+    }
+
+    pub(super) fn label(&self) -> String {
+        let format = if self.selection.second() == 0 {
+            "%H:%M · %d/%m/%Y"
+        } else {
+            "%H:%M:%S · %d/%m/%Y"
+        };
+        self.selection.format(format).to_string()
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, now: i64) {
@@ -127,6 +184,17 @@ impl ScheduleTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delay_counts_days_hours_minutes_and_seconds() {
+        let delay = Delay {
+            days: 1,
+            hours: 2,
+            minutes: 50,
+            seconds: 19,
+        };
+        assert_eq!(delay.seconds(), 96_619);
+    }
 
     #[test]
     fn thirty_minutes_after_2350_selects_0020_the_next_day() {

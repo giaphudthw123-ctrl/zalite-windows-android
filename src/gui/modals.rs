@@ -4211,9 +4211,10 @@ impl ZaloGuiApp {
                             }
                         });
                         time.show(ui, now_ts);
+                        time.show_delay(ui, now_ts);
                         let target = time.timestamp().filter(|&ts| ts > now_ts);
-                        if let Some(ts) = target {
-                            ui.label(format!("Gửi lúc {}", crate::scheduler::format_schedule_time(ts)));
+                        if target.is_some() {
+                            ui.label(format!("Gửi lúc {}", time.label()));
                         } else {
                             ui.weak("Chọn ngày và giờ sau thời điểm hiện tại.");
                         }
@@ -4307,7 +4308,8 @@ impl ZaloGuiApp {
             }
         }
         if let Some(target_ts) = schedule_at {
-            let text = self.schedule_text.trim().to_string();
+            let draft = self.schedule_text.trim();
+            let text = emoji_input::expand_for_send(draft).into_owned();
             if text.is_empty() {
                 self.show_toast("Vui lòng nhập nội dung tin nhắn trước khi hẹn giờ");
             } else if let Some((tid, tname, is_group)) = cur_thread {
@@ -4341,7 +4343,7 @@ impl ZaloGuiApp {
                         now_ts,
                     ) {
                         Ok(_) => {
-                            if self.input_message.trim() == text {
+                            if self.input_message.trim() == draft {
                                 self.input_message.clear();
                             }
                             open = false;
@@ -7416,8 +7418,8 @@ impl ZaloGuiApp {
                                     .map(|s| s.id == e.id)
                                     .unwrap_or(false),
                                 format!(
-                                    "[{}] {} {} ({}ms)",
-                                    e.timestamp, e.method, st_str, e.latency_ms
+                                    "[{} UTC] {} {} · {}",
+                                    e.timestamp, e.method, st_str, truncate_chars(&e.url, 44)
                                 ),
                             );
                             if row.clicked() {
@@ -7445,7 +7447,7 @@ impl ZaloGuiApp {
                         .id_salt("dev_logs_detail_scroll")
                         .show(ui, |ui| {
                             if let Some(dec) = &e.decrypted_preview {
-                                ui.label("Dữ liệu giải mã (Decrypted Payload):");
+                                ui.label("Phản hồi");
                                 ui.code(dec);
                             } else {
                                 ui.label("Payload:");

@@ -5217,6 +5217,7 @@ async fn load_ticketed_image(
     let (bytes, from_network) = if let Some(bytes) = cached {
         (bytes, false)
     } else {
+        let started = std::time::Instant::now();
         let fetch_url = crate::store::jxl_to_jpg_url(url);
         let response = http
             .get(fetch_url)
@@ -5234,10 +5235,11 @@ async fn load_ticketed_image(
                     MediaError::Offline
                 }
             })?;
-        (
-            crate::media_resources::read_bounded_response(response, PREVIEW_LIMIT).await?,
-            true,
-        )
+        let status = response.status().as_u16();
+        let bytes = crate::media_resources::read_bounded_response(response, PREVIEW_LIMIT).await?;
+        let category = if key.starts_with("hd_") { "Ảnh kích thước đầy đủ" } else { "Ảnh xem trước, avatar hoặc nhãn dán" };
+        crate::logger::log_download(category, status, bytes.len(), started.elapsed().as_millis());
+        (bytes, true)
     };
     if ticket.is_cancelled() {
         return Err(MediaError::Cancelled);
