@@ -173,6 +173,35 @@ mod tests {
         assert!(!is_new_arrival(&message, "", message.ts + 1));
         assert!(is_new_arrival(&message, "", message.ts));
     }
+
+    #[test]
+    fn reopening_with_301_october_messages_retains_history_without_an_unread_badge() {
+        let started = chrono::DateTime::parse_from_rfc3339("2026-12-14T19:00:00+07:00")
+            .unwrap().timestamp_millis();
+        let october = chrono::DateTime::parse_from_rfc3339("2026-10-23T17:20:00+07:00")
+            .unwrap().timestamp_millis();
+        let mut stored = selection_identity(&delta(0));
+        let mut history = selection_identity(&stored);
+        history.messages = (1..=301).map(|n| {
+            let mut message = delta(n).messages.remove(0);
+            message.ts = october + n as i64 * 1_000;
+            message
+        }).collect();
+        crate::chat::merge_thread_into_observing(&mut stored, history, true, |inserted| {
+            assert_eq!(inserted.len(), 301);
+            assert!(!should_queue_unread(false, false));
+            assert_eq!(inserted.iter().filter(|message| is_new_arrival(message, "", started)).count(), 0);
+        });
+        assert_eq!(stored.messages.len(), 301);
+
+        let mut realtime = delta(302);
+        realtime.messages[0].ts = started + 1_000;
+        crate::chat::merge_thread_into_observing(&mut stored, realtime, true, |inserted| {
+            assert_eq!(inserted.iter().filter(|message| is_new_arrival(message, "", started)).count(), 1);
+            assert!(should_queue_unread(true, false));
+            assert!(!should_queue_unread(true, true));
+        });
+    }
     #[test]
     fn burst_preserves_all_messages_and_control_event_order() {
         let (tx, rx) = channel();
