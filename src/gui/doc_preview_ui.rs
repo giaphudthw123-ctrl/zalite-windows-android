@@ -231,6 +231,7 @@ mod tests {
             (false, 1, None),
         ] {
             let ctx = egui::Context::default();
+            setup_custom_fonts(&ctx);
             let mut clicked = None;
             let mut pos = Pos2::ZERO;
             for phase in 0..3 {
