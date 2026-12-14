@@ -334,6 +334,11 @@ pub enum WorkerCmd {
         key: String,
         url: String,
     },
+    #[cfg(target_os = "windows")]
+    CopyChatImage {
+        account: String,
+        url: String,
+    },
     /// Rasterise a colour emoji cluster from the system emoji font. Terminal events are
     /// `MediaImageFinished` carries the same key and cancellation ticket.
     RasterizeEmoji {
@@ -3165,6 +3170,18 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 }
                             });
                         }
+                        #[cfg(target_os = "windows")]
+                        WorkerCmd::CopyChatImage { account, url } => {
+                            let live = session.clone();
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let result = copy_chat_image(live, &account, &url).await;
+                                if tx.send(GuiEvent::ChatImageCopied { account, result }).is_ok() {
+                                    ctx.request_repaint();
+                                }
+                            });
+                        }
                         WorkerCmd::FetchStickerImage { key, url, ticket } => {
                             let session_clone = session.clone();
                             let tx = gui_tx.clone();
@@ -4334,6 +4351,12 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
 /// verified against the release's SHA-256 digest before install.
 const GITHUB_REPO: &str = "minhkhang1008/ctdozlite-next";
 
+#[cfg(target_os = "windows")]
+pub(crate) async fn fetch_github_latest_release() -> Result<UpdateCheckResult, String> {
+    Err(format!("Kiểm tra bản Windows trong trình duyệt đã đăng nhập GitHub: {}", crate::updater::WINDOWS_RELEASES_URL))
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(crate) async fn fetch_github_latest_release() -> Result<UpdateCheckResult, String> {
     let current_ver = env!("CARGO_PKG_VERSION").to_string();
     let client = reqwest::Client::builder()
@@ -5016,6 +5039,44 @@ fn spawn_voice_capture(
         }
     });
     (control, cancelled)
+}
+
+#[cfg(target_os = "windows")]
+async fn copy_chat_image(
+    live: std::sync::Arc<tokio::sync::Mutex<Session>>,
+    account: &str,
+    url: &str,
+) -> Result<(), String> {
+    static COPYING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _copy = COPYING.try_acquire().map_err(|_| "Đang sao chép ảnh khác".to_owned())?;
+    if !url.starts_with("https://") || !crate::session::is_trusted_zalo_url(url) {
+        return Err("Không thể sao chép ảnh từ liên kết này".into());
+    }
+    let request = live.lock().await.clone();
+    if !request.login.as_ref().is_some_and(|login| login.uin == account) {
+        return Err("Tài khoản đã thay đổi".into());
+    }
+    let key = format!("hd_{}", crate::crypto::md5_hex(url));
+    let ticket = super::media_cache::MediaTicket::new();
+    let image = tokio::time::timeout(Duration::from_secs(25), load_ticketed_image(&request.http, &key, url, &ticket))
+        .await
+        .map_err(|_| "Hết thời gian tải ảnh".to_owned())?
+        .map_err(|_| "Không tải được ảnh để sao chép".to_owned())?;
+
+    tokio::task::spawn_blocking(move || {
+        let bytes = crate::clipboard_dib::encode_dib_v5(&image.image).map_err(|error| error.to_string())?;
+        let active = live.blocking_lock();
+        if !same_active_login(&active, &request) {
+            return Err("Tài khoản đã thay đổi".into());
+        }
+        let window = super::tray::native_window().ok_or_else(|| "Không tìm thấy cửa sổ Zalite".to_owned())?;
+        let _clipboard = clipboard_win::Clipboard::new_attempts_for(window, 10)
+            .map_err(|_| "Không mở được clipboard".to_owned())?;
+        clipboard_win::raw::set(clipboard_win::formats::CF_DIBV5, &bytes)
+            .map_err(|_| "Không ghi được ảnh vào clipboard".to_owned())
+    })
+    .await
+    .map_err(|_| "Không thể sao chép ảnh".to_owned())?
 }
 
 /// Limit in-flight decoding as well as downloading; queued tickets hold no image buffers.

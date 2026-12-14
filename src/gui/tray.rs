@@ -44,14 +44,22 @@ pub fn register_restore_context(cc: &eframe::CreationContext<'_>) {
 }
 
 #[cfg(target_os = "windows")]
-fn reveal_native_window() {
+pub(super) fn native_window() -> Option<*mut c_void> {
     let window = RESTORE_WINDOW.load(Ordering::Acquire) as *mut c_void;
     let mut owner = 0;
     if window.is_null() || unsafe { IsWindow(window) } == 0
         || unsafe { GetWindowThreadProcessId(window, &mut owner) } == 0
         || owner != unsafe { GetCurrentProcessId() } {
-        return;
+        return None;
     }
+    Some(window)
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_native_window() {
+    let Some(window) = native_window() else {
+        return;
+    };
     // A hidden winit window may not repaint, so make it visible from the event thread first.
     unsafe {
         ShowWindowAsync(window, 9); // SW_RESTORE

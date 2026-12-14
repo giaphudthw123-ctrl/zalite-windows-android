@@ -193,6 +193,11 @@ pub enum GuiEvent {
         ticket: media_cache::MediaTicket,
         result: Result<media_cache::DecodedMedia, crate::media_resources::MediaError>,
     },
+    #[cfg(target_os = "windows")]
+    ChatImageCopied {
+        account: String,
+        result: Result<(), String>,
+    },
     StickerImageReady {
         key: String,
         image: egui::ColorImage,
@@ -1206,6 +1211,7 @@ impl ZaloGuiApp {
         }
         let now_ts = crate::login::unix_now() as i64;
         for t in threads.iter_mut() {
+            incoming::mark_own_messages(t, &user_uin);
             if let Some(&until) = loaded_settings.muted_threads.get(&t.id) {
                 if until == -1 || until > now_ts {
                     t.presentation.muted = true;
@@ -1735,6 +1741,7 @@ impl ZaloGuiApp {
 
                         let now_ts = crate::login::unix_now() as i64;
                         for mut nt in updates {
+                            incoming::mark_own_messages(&mut nt, &self.user_uin);
                             let settings_muted_until = self
                                 .settings
                                 .muted_threads
@@ -1756,7 +1763,17 @@ impl ZaloGuiApp {
                                     || nt.presentation.muted
                                     || nt.unread.is_muted();
                                 let old_len = existing.messages.len();
-                                crate::chat::merge_thread_into(existing, nt, true);
+                                let last_seen = existing.unread.last_seen_id.clone().unwrap_or_default();
+                                let mut inc_cnt = 0;
+                                let mut newest_incoming = None;
+                                crate::chat::merge_thread_into_observing(existing, nt, true, |inserted| {
+                                    let unread = inserted.iter().filter(|msg| incoming::counts_as_unread(msg, &last_seen));
+                                    inc_cnt = unread.clone().count();
+                                    if self.settings.enable_notifications && !is_thread_muted {
+                                        newest_incoming = unread.max_by_key(|msg| msg.ts)
+                                            .map(|msg| (msg.sender.clone(), msg.text.clone()));
+                                    }
+                                });
                                 if is_thread_muted {
                                     existing.presentation.muted = true;
                                     existing.unread.muted = true;
@@ -1765,27 +1782,7 @@ impl ZaloGuiApp {
                                     }
                                 }
                                 let added = existing.messages.len().saturating_sub(old_len);
-                                if added > 0 {
-                                    let seen =
-                                        existing.unread.last_seen_id.as_deref().unwrap_or("");
-                                    let inc_cnt = existing
-                                        .messages
-                                        .iter()
-                                        .rev()
-                                        .take(added)
-                                        .filter(|m| {
-                                            if m.is_outgoing {
-                                                return false;
-                                            }
-                                            if seen.is_empty() {
-                                                return true;
-                                            }
-                                            matches!(
-                                                crate::unread::compare_ids(&m.id, seen),
-                                                Some(std::cmp::Ordering::Greater) | None
-                                            )
-                                        })
-                                        .count();
+                                if added > 0 || inc_cnt > 0 {
                                     if inc_cnt > 0 {
                                         if !is_thread_muted {
                                             new_incoming_alert = true;
@@ -1795,25 +1792,18 @@ impl ZaloGuiApp {
                                                 .unread_counts
                                                 .entry(existing.id.clone())
                                                 .or_insert(0) += inc_cnt;
-                                            if !is_thread_muted {
-                                                if let Some(last_inc) = existing
-                                                    .messages
-                                                    .iter()
-                                                    .rev()
-                                                    .take(added)
-                                                    .find(|m| !m.is_outgoing)
-                                                {
+                                            if let Some((sender, text)) = newest_incoming {
                                                     let sender_label = if existing.is_group
-                                                        && !last_inc.sender.is_empty()
+                                                        && !sender.is_empty()
                                                     {
                                                         format!(
                                                             "{} · {}",
-                                                            last_inc.sender, existing.name
+                                                            sender, existing.name
                                                         )
                                                     } else {
                                                         existing.name.clone()
                                                     };
-                                                    let preview_raw = last_inc.text.trim();
+                                                    let preview_raw = text.trim();
                                                     let preview_short: String =
                                                         if preview_raw.chars().count() > 96 {
                                                             let s: String = preview_raw
@@ -1828,7 +1818,6 @@ impl ZaloGuiApp {
                                                         };
                                                     // Native OS notification replaces the old
                                                     // self-drawn corner popup.
-                                                    if self.settings.enable_notifications {
                                                         if let Some(tx) = WORKER_TX.get() {
                                                             let _ = tx.send(
                                                                 WorkerCmd::PostNativeNotification {
@@ -1840,12 +1829,10 @@ impl ZaloGuiApp {
                                                                 },
                                                             );
                                                         }
-                                                    }
-                                                }
                                             }
                                         }
                                     }
-                                    if existing.id == self.chat_render_window.0 {
+                                    if added > 0 && existing.id == self.chat_render_window.0 {
                                         self.chat_render_window.1 += added;
                                         self.show_toast(format!("Đã tải thêm {added} tin nhắn cũ"));
                                     }
@@ -1863,18 +1850,7 @@ impl ZaloGuiApp {
                                 let inc_cnt = nt
                                     .messages
                                     .iter()
-                                    .filter(|m| {
-                                        if m.is_outgoing {
-                                            return false;
-                                        }
-                                        if seen.is_empty() {
-                                            return true;
-                                        }
-                                        matches!(
-                                            crate::unread::compare_ids(&m.id, seen),
-                                            Some(std::cmp::Ordering::Greater) | None
-                                        )
-                                    })
+                                    .filter(|m| incoming::counts_as_unread(m, seen))
                                     .count();
                                 if inc_cnt > 0 {
                                     self.unread_counts.insert(nt.id.clone(), inc_cnt);
@@ -1972,7 +1948,7 @@ impl ZaloGuiApp {
                     uin,
                     name,
                     avatar,
-                    threads,
+                    mut threads,
                 } => {
                     self.reset_account_editors();
                     self.reset_media_account();
@@ -1983,6 +1959,9 @@ impl ZaloGuiApp {
                     self.user_uin = uin;
                     self.user_name = name.clone();
                     self.user_avatar = avatar;
+                    for thread in &mut threads {
+                        incoming::mark_own_messages(thread, &self.user_uin);
+                    }
                     self.threads = threads;
                     self.selected_thread_index = 0;
                     self.productivity = Default::default();
@@ -2326,6 +2305,15 @@ impl ZaloGuiApp {
                         }
                     }
                     ctx.request_repaint();
+                }
+                #[cfg(target_os = "windows")]
+                GuiEvent::ChatImageCopied { account, result } => {
+                    if self.is_logged_in && self.user_uin == account {
+                        self.show_toast(match result {
+                            Ok(()) => "Đã sao chép ảnh".to_owned(),
+                            Err(error) => error,
+                        });
+                    }
                 }
                 GuiEvent::MediaImageFinished { key, ticket, result } => {
                     let valid = result.as_ref().is_ok_and(|image| {

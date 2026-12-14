@@ -1,9 +1,42 @@
 //! Checked DIB decoding independent of borrowed Win32 clipboard handles.
 use anyhow::{ensure, Context, Result};
+#[cfg(any(target_os = "windows", test))]
+use eframe::egui;
 
 const MAX_PIXELS: usize = 16 * 1024 * 1024;
 /// Maximum bytes accepted from one borrowed clipboard allocation.
 pub(crate) const MAX_RAW: usize = 80 * 1024 * 1024;
+
+/// Encode native CF_DIBV5 pixels without a file header, in top-down BGRA order.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn encode_dib_v5(image: &egui::ColorImage) -> Result<Vec<u8>> {
+    let [width, height] = image.size;
+    ensure!(
+        (1..=8192).contains(&width)
+            && (1..=8192).contains(&height)
+            && width * height == image.pixels.len()
+            && image.pixels.len() <= MAX_PIXELS,
+        "Kích thước ảnh không hợp lệ"
+    );
+    let mut bytes = vec![0_u8; 124];
+    for (offset, value) in [
+        (0, 124), (4, width as u32), (8, (-(height as i32)) as u32),
+        (16, 3), (20, (image.pixels.len() * 4) as u32),
+        (40, 0x00ff0000), (44, 0x0000ff00), (48, 0x000000ff), (52, 0xff000000),
+        (56, 0x73524742), // LCS_sRGB
+        (108, 4), // LCS_GM_IMAGES
+    ] {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[12..14].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&32_u16.to_le_bytes());
+    bytes.reserve_exact(image.pixels.len() * 4);
+    for pixel in &image.pixels {
+        let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+        bytes.extend_from_slice(&[b, g, r, a]);
+    }
+    Ok(bytes)
+}
 fn word(bytes: &[u8], offset: usize) -> Result<u32> {
     let b = bytes
         .get(offset..offset + 4)
@@ -192,6 +225,14 @@ pub(crate) fn decode_dib(bytes: &[u8]) -> Result<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_clipboard_image_preserves_channels_and_row_order() {
+        let input = [255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0];
+        let image = egui::ColorImage::from_rgba_unmultiplied([2, 2], &input);
+        let encoded = encode_dib_v5(&image).unwrap();
+        assert_eq!(decode_dib(&encoded).unwrap().as_raw(), &input);
+    }
     fn dib(
         header: usize,
         width: i32,

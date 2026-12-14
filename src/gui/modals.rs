@@ -495,11 +495,14 @@ impl ZaloGuiApp {
                         {
                             self.settings_modal_open = true;
                             self.settings_tab = SettingsTab::Update;
-                            self.update_checking = true;
-                            self.update_status =
-                                "⏳ Đang kiểm tra bản cập nhật mới trên GitHub Releases…".into();
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::CheckForUpdates { silent: false });
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                self.update_checking = true;
+                                self.update_status =
+                                    "⏳ Đang kiểm tra bản cập nhật mới trên GitHub Releases…".into();
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::CheckForUpdates { silent: false });
+                                }
                             }
                             close_menu = true;
                         }
@@ -3010,6 +3013,14 @@ impl ZaloGuiApp {
                                                 });
                                         }
                                         SettingsTab::Update => {
+                                            #[cfg(target_os = "windows")]
+                                            {
+                                                ui.label(RichText::new(format!("Zalite v{}", env!("CARGO_PKG_VERSION"))).strong());
+                                                ui.label("Đăng nhập GitHub bằng tài khoản có quyền xem repo để kiểm tra và tải bản Windows mới.");
+                                                ui.hyperlink_to("Mở trang bản phát hành Zalite", crate::updater::WINDOWS_RELEASES_URL);
+                                            }
+                                            #[cfg(not(target_os = "windows"))]
+                                            {
                                             let cur_ver = env!("CARGO_PKG_VERSION");
                                             let info_opt = self.update_info.clone();
                                             let has_update = info_opt
@@ -3422,6 +3433,7 @@ impl ZaloGuiApp {
                                                         });
                                                     }
                                                 });
+                                            }
                                         }
                                             }
                                         });

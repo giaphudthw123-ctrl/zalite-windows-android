@@ -19,7 +19,7 @@ pub struct MediaTicket {
     cancelled: Arc<AtomicBool>,
 }
 impl MediaTicket {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),

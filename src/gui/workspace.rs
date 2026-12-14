@@ -4182,6 +4182,16 @@ impl ZaloGuiApp {
                                         pan: Vec2::ZERO,
                                     });
                                 }
+                                #[cfg(target_os = "windows")]
+                                BubbleAction::CopyImage(url) => {
+                                    if WORKER_TX.get().is_some_and(|tx| tx.send(WorkerCmd::CopyChatImage {
+                                        account: self.user_uin.clone(), url,
+                                    }).is_ok()) {
+                                        self.show_toast("Đang sao chép ảnh…");
+                                    } else {
+                                        self.show_toast("Không thể sao chép ảnh");
+                                    }
+                                }
                                 BubbleAction::PreviewDoc { url, file_name } => { self.open_doc_preview(url,file_name); }
                                 BubbleAction::DownloadFile { url, file_name } => {
                                     self.show_toast(format!(

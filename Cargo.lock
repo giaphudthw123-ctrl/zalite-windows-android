@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "ctdozlite"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1035,6 +1035,7 @@ dependencies = [
  "cbc",
  "chrono",
  "cipher",
+ "clipboard-win",
  "cpal",
  "crossterm",
  "ctdozlite-core",

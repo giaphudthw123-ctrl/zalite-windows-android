@@ -975,6 +975,37 @@ pub(super) fn extract_message_link_view(msg: &ChatMessage) -> Option<(String, St
     Some((caption, url.to_string(), domain))
 }
 
+fn is_shared_zalo_profile(msg: &ChatMessage) -> bool {
+    let Some(url) = msg.link_url.as_deref().and_then(|url| reqwest::Url::parse(url).ok()) else {
+        return false;
+    };
+    if !crate::session::is_trusted_zalo_url(url.as_str())
+        || !matches!(url.host_str(), Some("zaloapp.com" | "www.zaloapp.com" | "zalo.me" | "www.zalo.me"))
+    {
+        return false;
+    }
+    msg.link_desc.as_deref().is_some_and(|description| {
+        serde_json::from_str::<serde_json::Value>(description)
+            .ok()
+            .and_then(|json| json.get("qrCodeUrl").and_then(|value| value.as_str()).map(str::is_empty))
+            == Some(false)
+    })
+}
+
+fn link_thumbnail_width(available: f32, profile: bool) -> f32 {
+    available.max(0.0).min(if profile { 168.0 } else { 480.0 })
+}
+
+fn link_thumbnail_size(available: f32, [width, height]: [usize; 2]) -> Vec2 {
+    if width == 0 || height == 0 {
+        return Vec2::ZERO;
+    }
+    let width = width as f32;
+    let height = height as f32;
+    let scale = (available / width).min(360.0 / height);
+    Vec2::new(width, height) * scale
+}
+
 /// Convert days since 1970-01-01 into `(year, month, day)` (Howard Hinnant's algorithm).
 pub(super) fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let z = days + 719_468;
@@ -3097,7 +3128,8 @@ pub(super) fn render_message_body(
         ui.add_space(4.0);
     }
 
-    // 2. Optional compact thumbnail directly inside the bubble (no nested card box)
+    let shared_profile = is_shared_zalo_profile(msg);
+    // Fit the preview within the bubble without stretching the source image.
     if let Some(thumb_url) = msg.link_thumb.as_deref().filter(|u| !u.is_empty()) {
         let key = format!("thumb_{}", crate::crypto::md5_hex(thumb_url));
         if !sticker_textures.contains_key(&key)
@@ -3113,16 +3145,12 @@ pub(super) fn render_message_body(
             }
         }
         if let Some(tex) = sticker_textures.get(&key) {
-            let [tw, th] = tex.size();
-            let aspect = if tw > 0 && th > 0 {
-                (th as f32 / tw as f32).clamp(0.45, 0.85)
-            } else {
-                0.56
-            };
-            let thumb_w = max_text_width.min(260.0);
-            let img_h = (thumb_w * aspect).min(132.0);
+            let size = link_thumbnail_size(
+                link_thumbnail_width(max_text_width.min(ui.available_width()), shared_profile),
+                tex.size(),
+            );
             let img = egui::Image::new(tex)
-                .fit_to_exact_size(Vec2::new(thumb_w, img_h))
+                .fit_to_exact_size(size)
                 .rounding(Rounding::same(6.0))
                 .sense(Sense::click());
             if ui
@@ -3150,7 +3178,7 @@ pub(super) fn render_message_body(
         .as_deref()
         .map(str::trim)
         .is_some_and(|d| !d.is_empty() && d != url);
-    if !has_thumb && !has_title && !has_desc {
+    if !shared_profile && !has_thumb && !has_title && !has_desc {
         let url_col = if pal.is_dark && msg.is_outgoing { pal.bubble_out_text } else { url_link_color(pal) };
         let hover_id = Id::new(("bare_link_hover", &msg.id, msg.ts));
         let was_hovered = ui
@@ -3181,8 +3209,11 @@ pub(super) fn render_message_body(
         .link_title
         .as_deref()
         .map(str::trim)
-        .filter(|t| !t.is_empty() && *t != domain)
+        .filter(|t| !t.is_empty() && *t != domain && (!shared_profile || *t != url))
         .unwrap_or_else(|| {
+            if shared_profile {
+                return "Hồ sơ Zalo";
+            }
             url.strip_prefix("https://")
                 .or_else(|| url.strip_prefix("http://"))
                 .unwrap_or(&url)
@@ -3209,7 +3240,7 @@ pub(super) fn render_message_body(
         .link_desc
         .as_deref()
         .map(str::trim)
-        .filter(|d| !d.is_empty() && *d != header_title && *d != url && caption.is_empty());
+        .filter(|d| !shared_profile && !d.is_empty() && *d != header_title && *d != url && caption.is_empty());
     if let Some(desc) = desc_opt {
         ui.add_space(2.0);
         let d_resp = ui
@@ -3233,7 +3264,7 @@ pub(super) fn render_message_body(
     ui.add_space(2.5);
     let dom_resp = ui
         .add(
-            egui::Label::new(RichText::new(&domain).size(12.6).color(link_col))
+            egui::Label::new(RichText::new(if shared_profile { "Mở hồ sơ" } else { &domain }).size(12.6).color(link_col))
                 .sense(Sense::click()),
         )
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -3563,13 +3594,11 @@ pub(super) fn render_chat_bubble(
             .map(|texture| texture.size());
         video_card_size(max_text_width, texture_size).x
     } else if is_file_card || has_link_card {
-        let has_loaded_thumb = msg
-            .link_thumb
-            .as_deref()
-            .filter(|u| !u.is_empty())
-            .map(|u| sticker_textures.contains_key(&format!("thumb_{}", crate::crypto::md5_hex(u))))
-            .unwrap_or(false);
-        if has_loaded_thumb {
+        if has_link_card && msg.link_thumb.as_deref().is_some_and(|url| !url.is_empty()) {
+            link_thumbnail_width(max_text_width, is_shared_zalo_profile(msg))
+        } else if is_file_card && msg.link_thumb.as_deref().is_some_and(|url| {
+            !url.is_empty() && sticker_textures.contains_key(&format!("thumb_{}", crate::crypto::md5_hex(url)))
+        }) {
             max_text_width.min(260.0)
         } else {
             let (cap, url, dom) = extract_message_link_view(msg).unwrap_or_default();
@@ -3993,6 +4022,8 @@ pub(super) enum BubbleAction {
         sender: String,
         time: String,
     },
+    #[cfg(target_os = "windows")]
+    CopyImage(String),
     PreviewDoc {
         url: String,
         file_name: String,
@@ -4450,6 +4481,17 @@ pub(super) fn bubble_context_menu(
                 if menu_item(ui, lucide::COPY, copy_label, pal.text_primary).clicked() {
                     ui.ctx().copy_text(message_copy_text(msg));
                     close_menu = true;
+                }
+                #[cfg(target_os = "windows")]
+                if is_zalo_photo_message(msg) {
+                    let image_url = msg.link_url.as_deref().filter(|url| crate::session::is_trusted_zalo_url(url))
+                        .or_else(|| photo_primary_url(msg).filter(|url| crate::session::is_trusted_zalo_url(url)));
+                    if let Some(url) = image_url {
+                        if menu_item(ui, lucide::COPY, "Sao chép ảnh", pal.text_primary).clicked() {
+                            action = Some(BubbleAction::CopyImage(url.to_owned()));
+                            close_menu = true;
+                        }
+                    }
                 }
                 if compact {
                     ui.separator();
@@ -4979,6 +5021,32 @@ mod video_message_tests {
 #[cfg(test)]
 mod quote_navigation_tests {
     use super::*;
+
+    #[test]
+    fn profile_shares_recognize_qr_metadata_only_for_zalo_links() {
+        let description = r#"{"qrCodeUrl":"https://qr-talk.zdn.vn/fixture.jpg"}"#;
+        let mut msg = ChatMessage {
+            text: description.into(),
+            link_title: Some("Người dùng mẫu".into()),
+            link_desc: Some(description.into()),
+            link_url: Some("https://zaloapp.com/fixture-profile".into()),
+            ..Default::default()
+        };
+        assert!(is_shared_zalo_profile(&msg));
+        assert!(extract_message_link_view(&msg).unwrap().0.is_empty());
+        msg.link_url = Some("https://zaloapp.com.example.org/profile".into());
+        assert!(!is_shared_zalo_profile(&msg));
+    }
+
+    #[test]
+    fn link_thumbnails_use_the_bubble_width_and_keep_aspect_ratio() {
+        let wide = link_thumbnail_size(link_thumbnail_width(700.0, false), [640, 360]);
+        assert_eq!(wide, Vec2::new(480.0, 270.0));
+        let narrow = link_thumbnail_size(link_thumbnail_width(160.0, false), [640, 360]);
+        assert_eq!(narrow, Vec2::new(160.0, 90.0));
+        let tall = link_thumbnail_size(link_thumbnail_width(480.0, false), [100, 400]);
+        assert_eq!(tall, Vec2::new(90.0, 360.0));
+    }
 
     #[test]
     fn video_card_width_never_exceeds_the_bubble_allowance() {

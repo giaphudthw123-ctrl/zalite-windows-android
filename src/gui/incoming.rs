@@ -5,6 +5,33 @@ use std::time::Instant;
 const MAX_EVENTS: usize = 64;
 const MAX_MESSAGES: usize = 512;
 
+/// Stored and synced messages may carry the account UID rather than the "0" self marker.
+pub(super) fn mark_own_messages(thread: &mut Thread, own_uid: &str) {
+    if own_uid.is_empty() || own_uid == "0" {
+        return;
+    }
+    let numeric_uid = own_uid.parse::<u64>().ok();
+    for message in &mut thread.messages {
+        if message.is_outgoing {
+            continue;
+        }
+        message.is_outgoing = match &message.wire_ref.sender {
+            Some(serde_json::Value::String(sender)) => sender == own_uid,
+            Some(serde_json::Value::Number(sender)) => numeric_uid.is_some_and(|id| sender.as_u64() == Some(id)),
+            _ => false,
+        };
+    }
+}
+
+pub(super) fn counts_as_unread(message: &ChatMessage, last_seen: &str) -> bool {
+    !message.is_outgoing
+        && (last_seen.is_empty()
+            || matches!(
+                crate::unread::compare_ids(&message.id, last_seen),
+                Some(std::cmp::Ordering::Greater) | None
+            ))
+}
+
 /// Preserve contact-selection semantics without copying its loaded message history.
 pub(super) fn selection_identity(thread: &Thread) -> Thread {
     Thread {
@@ -100,6 +127,31 @@ mod tests {
                 ..Default::default()
             }],
         }
+    }
+
+    #[test]
+    fn only_the_current_account_uid_marks_legacy_messages_outgoing() {
+        let mut thread = delta(1);
+        thread.messages = [serde_json::json!("9007199254740993"), serde_json::json!(9007199254740993_u64), serde_json::json!("someone-else"), serde_json::Value::Null]
+            .into_iter().map(|sender| ChatMessage {
+                wire_ref: crate::message_model::WireMessageRef::from_raw(&serde_json::json!({"uidFrom": sender})),
+                ..Default::default()
+            }).collect();
+        mark_own_messages(&mut thread, "9007199254740993");
+        assert_eq!(thread.messages.iter().map(|m| m.is_outgoing).collect::<Vec<_>>(), [true, true, false, false]);
+    }
+
+    #[test]
+    fn an_out_of_order_self_message_does_not_recount_loaded_incoming_history() {
+        let mut loaded = delta(2);
+        let mut update = delta(1);
+        update.messages[0].wire_ref.sender = Some(serde_json::json!("1234"));
+        mark_own_messages(&mut update, "1234");
+        crate::chat::merge_thread_into_observing(&mut loaded, update, true, |inserted| {
+            assert_eq!(inserted.len(), 1);
+            assert!(!counts_as_unread(&inserted[0], ""));
+        });
+        assert!(!loaded.messages.last().unwrap().is_outgoing);
     }
     #[test]
     fn burst_preserves_all_messages_and_control_event_order() {

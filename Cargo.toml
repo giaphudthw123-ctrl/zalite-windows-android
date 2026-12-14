@@ -1,6 +1,6 @@
 [package]
 name = "ctdozlite"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 authors = ["TIPC1110 <tienichpc1110@gmail.com>"]
 description = "Lightweight, high-performance native Zalo PC client written in Rust (zero Node.js, zero Electron)"
@@ -59,6 +59,7 @@ zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate
 
 # macOS clipboard image paste: same versions winit 0.30 already pulls in (no new crates).
 [target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = "=5.4.1"
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]

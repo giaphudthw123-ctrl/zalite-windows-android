@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+#[cfg(target_os = "windows")]
+pub(crate) const WINDOWS_RELEASES_URL: &str =
+    "https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases";
+
 /// Resource limits for one release asset.
 #[derive(Clone, Copy)]
 pub struct DownloadLimits {

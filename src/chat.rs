@@ -1005,6 +1005,16 @@ pub fn merge_thread_into(
     incoming: Thread,
     incoming_id_is_authoritative: bool,
 ) {
+    merge_thread_into_observing(target, incoming, incoming_id_is_authoritative, |_| {});
+}
+
+/// Observe the newly inserted messages before sorting interleaves them with loaded history.
+pub(crate) fn merge_thread_into_observing(
+    target: &mut Thread,
+    incoming: Thread,
+    incoming_id_is_authoritative: bool,
+    on_inserted: impl FnOnce(&[ChatMessage]),
+) {
     if incoming.presentation.posting_restricted.is_some() {
         target.presentation.posting_restricted = incoming.presentation.posting_restricted;
     }
@@ -1029,6 +1039,7 @@ pub fn merge_thread_into(
         identities.insert(message, index);
     }
 
+    let previous_len = target.messages.len();
     for msg in incoming.messages {
         if msg.text == "sendBubbleMessage" {
             continue;
@@ -1091,6 +1102,7 @@ pub fn merge_thread_into(
         }
     }
 
+    on_inserted(&target.messages[previous_len..]);
     target.messages.retain(|m| m.text != "sendBubbleMessage");
     target.messages.sort_by_key(|m| m.ts);
 
