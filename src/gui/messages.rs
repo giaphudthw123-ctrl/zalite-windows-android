@@ -2993,11 +2993,6 @@ pub(super) fn render_message_body(
             trimmed_text,
             url_str,
         );
-        let title_str = if is_vid {
-            video_display_title(msg.link_title.as_deref(), trimmed_text)
-        } else {
-            resolved_file_name.clone()
-        };
         if is_vid {
             let poster = msg
                 .link_thumb
@@ -3078,7 +3073,7 @@ pub(super) fn render_message_body(
                 if let Some(url) = msg.link_url.as_deref().filter(|url| !url.is_empty()) {
                     return Some(BubbleAction::OpenVideo {
                         url: url.to_string(),
-                        file_name: title_str,
+                        file_name: video_display_title(msg.link_title.as_deref(), trimmed_text),
                         message_id: msg.id.clone(),
                         duration_seconds: message_duration_seconds(msg),
                     });
@@ -3086,63 +3081,52 @@ pub(super) fn render_message_body(
             }
             return None;
         }
-        let sub_str = if is_vid {
-            "Video đính kèm · Bấm để mở"
-        } else {
-            "Tập tin Zalo · Bấm để lưu về máy"
-        };
-        let link_col = if pal.is_dark && outgoing { pal.bubble_out_meta } else if pal.is_dark {
-            Color32::from_rgb(97, 175, 239)
-        } else {
-            pal.primary
-        };
-        let resp = ui
-            .add(
-                egui::Label::new(
-                    RichText::new(&title_str)
-                        .size(13.8)
-                        .color(text_col)
-                        .strong(),
-                )
-                .wrap()
-                .sense(Sense::click()),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(if is_vid {
-                "Bấm để mở video"
-            } else {
-                "Bấm để tải và lưu tập tin với tên gốc"
+        let has_url = !url_str.is_empty();
+        let supports_preview = has_url && crate::doc_preview::supports(&resolved_file_name);
+        let is_pdf = resolved_file_name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"));
+        let mut action = None;
+        egui::Frame::none()
+            .fill(pal.bg_input)
+            .stroke(Stroke::new(0.8_f32, pal.border))
+            .rounding(Rounding::same(8.0))
+            .inner_margin(Margin::same(8.0))
+            .show(ui, |ui| {
+                ui.set_width((max_text_width - 16.0).max(0.0));
+                ui.horizontal_wrapped(|ui| {
+                    let (icon, _) = ui.allocate_exact_size(Vec2::new(34.0, 36.0), Sense::hover());
+                    let icon_bg = if is_pdf { pal.danger.linear_multiply(0.25) } else { pal.bg_selected };
+                    ui.painter().rect_filled(icon, Rounding::same(6.0), icon_bg);
+                    if is_pdf {
+                        ui.painter().text(icon.center(), egui::Align2::CENTER_CENTER, "PDF", FontId::proportional(11.0), pal.danger);
+                    } else {
+                        draw_lucide_icon(ui.painter(), icon.center(), lucide::FILE_TEXT, 17.0, pal.text_primary);
+                    }
+                    ui.label(RichText::new(&resolved_file_name).size(13.8).strong().color(pal.text_primary));
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(selected) = doc_preview_ui::file_actions(ui, has_url) {
+                        action = Some(match selected {
+                            doc_preview_ui::FileAction::Reveal => BubbleAction::RevealFile {
+                                url: url_str.to_owned(),
+                            },
+                            doc_preview_ui::FileAction::Download => BubbleAction::DownloadFile {
+                                url: url_str.to_owned(),
+                                file_name: resolved_file_name.clone(),
+                            },
+                        });
+                    }
+                    if supports_preview && ui.button("Xem trước").clicked() {
+                        action = Some(BubbleAction::PreviewDoc {
+                            url: url_str.to_owned(),
+                            file_name: resolved_file_name.clone(),
+                        });
+                    }
+                });
             });
-        ui.add_space(2.0);
-        let dom_resp = ui
-            .add(
-                egui::Label::new(RichText::new(sub_str).size(12.5).color(link_col))
-                    .sense(Sense::click()),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
-        if !is_vid
-            && crate::doc_preview::supports(&resolved_file_name)
-            && ui.small_button("Xem trước nội dung").clicked()
-            && !url_str.is_empty()
-        {
-            return Some(BubbleAction::PreviewDoc {
-                url: url_str.to_owned(),
-                file_name: resolved_file_name.clone(),
-            });
-        }
-        if resp.clicked() || dom_resp.clicked() {
-            if let Some(url) = msg.link_url.as_deref().filter(|u| !u.is_empty()) {
-                if is_vid && !url.to_ascii_lowercase().contains("/renewmedia") {
-                    open_external_url(url);
-                } else {
-                    return Some(BubbleAction::DownloadFile {
-                        url: url.to_string(),
-                        file_name: resolved_file_name,
-                    });
-                }
-            }
-        }
-        return None;
+        return action;
     }
 
     if !trimmed_text.starts_with("[Đã thu hồi]") {
@@ -3653,15 +3637,13 @@ pub(super) fn render_chat_bubble(
             .and_then(|key| sticker_textures.get(key))
             .map(|texture| texture.size());
         video_card_size(max_text_width, texture_size).x
-    } else if is_file_card || has_link_card {
-        if has_link_card && shared_zalo_profile(msg).is_some() {
+    } else if is_file_card {
+        max_text_width.min(420.0)
+    } else if has_link_card {
+        if shared_zalo_profile(msg).is_some() {
             max_text_width.min(320.0)
-        } else if has_link_card && msg.link_thumb.as_deref().is_some_and(|url| !url.is_empty()) {
+        } else if msg.link_thumb.as_deref().is_some_and(|url| !url.is_empty()) {
             link_thumbnail_width(max_text_width)
-        } else if is_file_card && msg.link_thumb.as_deref().is_some_and(|url| {
-            !url.is_empty() && sticker_textures.contains_key(&format!("thumb_{}", crate::crypto::md5_hex(url)))
-        }) {
-            max_text_width.min(260.0)
         } else {
             let (cap, url, dom) = extract_message_link_view(msg).unwrap_or_default();
             let title = msg
@@ -4097,6 +4079,9 @@ pub(super) enum BubbleAction {
     DownloadFile {
         url: String,
         file_name: String,
+    },
+    RevealFile {
+        url: String,
     },
     OpenVideo {
         url: String,

@@ -4215,16 +4215,10 @@ impl ZaloGuiApp {
                                 }
                                 BubbleAction::PreviewDoc { url, file_name } => { self.open_doc_preview(url,file_name); }
                                 BubbleAction::DownloadFile { url, file_name } => {
-                                    self.show_toast(format!(
-                                        "⏳ Đang tải tập tin \"{file_name}\"…"
-                                    ));
-                                    if let Some(tx) = WORKER_TX.get() {
-                                        let _ = tx.send(WorkerCmd::DownloadFile {
-                                            url,
-                                            file_name,
-                                            download_dir: self.settings.download_dir.clone(),
-                                        });
-                                    }
+                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Download, url, file_name);
+                                }
+                                BubbleAction::RevealFile { url } => {
+                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Reveal, url, String::new());
                                 }
                                 BubbleAction::OpenVideo {
                                     url,

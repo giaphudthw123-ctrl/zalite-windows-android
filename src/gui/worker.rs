@@ -469,6 +469,7 @@ pub enum WorkerCmd {
         proxy_url: String,
     },
     DownloadFile {
+        account: String,
         url: String,
         file_name: String,
         download_dir: String,
@@ -4301,6 +4302,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             });
                         }
                         WorkerCmd::DownloadFile {
+                            account,
                             url,
                             file_name,
                             download_dir,
@@ -4309,15 +4311,13 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             let gui_tx_clone = gui_tx.clone();
                             let ctx_clone = egui_ctx.clone();
                             tokio::spawn(async move {
-                                let client = { session_clone.lock().await.clone().http };
-                                let res = download_attachment_with_original_name(
-                                    &client,
-                                    &url,
-                                    &file_name,
-                                    &download_dir,
-                                )
-                                .await;
-                                let _ = gui_tx_clone.send(GuiEvent::FileDownloaded(res));
+                                let session = session_clone.lock().await.clone();
+                                let result = if session.login.as_ref().is_some_and(|login| login.uin == account) {
+                                    download_attachment_with_original_name(&session.http, &url, &file_name, &download_dir).await
+                                } else {
+                                    Err("Tài khoản đã thay đổi. Hãy mở lại tệp.".into())
+                                };
+                                let _ = gui_tx_clone.send(GuiEvent::FileDownloaded { account, url, result });
                                 ctx_clone.request_repaint();
                             });
                         }
@@ -4682,29 +4682,8 @@ async fn apply_github_release_update(
     }
 }
 
-/// Download a Zalo file attachment (`share.file` / `chat.file` / `/renewMedia`) and save it
-/// inside `download_dir` using the sender's original filename instead of `renewMedia.doc` (#74).
-async fn download_attachment_with_original_name(
-    client: &reqwest::Client,
-    url: &str,
-    file_name: &str,
-    download_dir: &str,
-) -> Result<(String, String), String> {
-    let clean_name = crate::chat::resolve_attachment_file_name(Some(file_name), file_name, url);
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Không thể tải tập tin: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Máy chủ trả về mã HTTP {}", resp.status()));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Lỗi đọc dữ liệu tập tin: {e}"))?;
-
-    let target_dir = if !download_dir.trim().is_empty() {
+pub(super) fn attachment_download_dir(download_dir: &str) -> std::path::PathBuf {
+    if !download_dir.trim().is_empty() {
         std::path::PathBuf::from(download_dir.trim())
     } else {
         std::env::var("USERPROFILE")
@@ -4722,9 +4701,36 @@ async fn download_attachment_with_original_name(
                 })
             })
             .unwrap_or_else(|| std::path::PathBuf::from("Downloads"))
-    };
+    }
+}
+
+/// Download a Zalo file attachment (`share.file` / `chat.file` / `/renewMedia`) and save it
+/// inside `download_dir` using the sender's original filename instead of `renewMedia.doc` (#74).
+async fn download_attachment_with_original_name(
+    client: &reqwest::Client,
+    url: &str,
+    file_name: &str,
+    download_dir: &str,
+) -> Result<(String, std::path::PathBuf), String> {
+    let clean_name = crate::chat::resolve_attachment_file_name(Some(file_name), file_name, url);
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Không thể tải tập tin: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Máy chủ trả về mã HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Lỗi đọc dữ liệu tập tin: {e}"))?;
+
+    let target_dir = attachment_download_dir(download_dir);
 
     tokio::task::spawn_blocking(move || {
+        use std::io::{ErrorKind, Write as _};
+
         std::fs::create_dir_all(&target_dir)
             .map_err(|e| format!("Không thể tạo thư mục lưu file: {e}"))?;
 
@@ -4735,20 +4741,26 @@ async fn download_attachment_with_original_name(
             _ => (clean_name.as_str(), None),
         };
 
-        let mut dest_path = target_dir.join(&clean_name);
-        let mut final_name = clean_name.clone();
-        let mut suffix_idx = 1_u32;
-        while dest_path.exists() {
-            final_name = match ext {
-                Some(e) => format!("{stem} ({suffix_idx}).{e}"),
-                None => format!("{stem} ({suffix_idx})"),
+        for suffix in 0.. {
+            let final_name = match (suffix, ext) {
+                (0, _) => clean_name.clone(),
+                (_, Some(ext)) => format!("{stem} ({suffix}).{ext}"),
+                (_, None) => format!("{stem} ({suffix})"),
             };
-            dest_path = target_dir.join(&final_name);
-            suffix_idx += 1;
+            let path = target_dir.join(&final_name);
+            let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("Không thể tạo tệp: {error}")),
+            };
+            if let Err(error) = file.write_all(&bytes) {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(format!("Không thể ghi tệp: {error}"));
+            }
+            return Ok((final_name, path));
         }
-
-        std::fs::write(&dest_path, &bytes).map_err(|e| format!("Không thể ghi tập tin: {e}"))?;
-        Ok((final_name, dest_path.display().to_string()))
+        unreachable!("unbounded filename suffixes")
     })
     .await
     .map_err(|e| format!("Lỗi tác vụ lưu file: {e}"))?

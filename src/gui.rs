@@ -390,7 +390,12 @@ pub enum GuiEvent {
         account: String,
         result: Result<Vec<crate::account_manager::AccountProfile>, String>,
     },
-    FileDownloaded(Result<(String, String), String>),
+    FileDownloaded {
+        account: String,
+        url: String,
+        result: Result<(String, std::path::PathBuf), String>,
+    },
+    AttachmentLocationFailed(String),
     LoggedOut,
     HistoryReachedStart(String),
     AccountSwitched {
@@ -828,6 +833,8 @@ pub struct ZaloGuiApp {
     saved_accounts: Vec<crate::account_manager::AccountProfile>,
     productivity: productivity::State,
     doc_preview: doc_preview_ui::State,
+    downloaded_attachments: HashMap<String, std::path::PathBuf>,
+    pending_attachment_downloads: HashSet<String>,
     voice: voice_ui::State,
     video_tools_status: String,
     video_tools_progress: f32,
@@ -1252,6 +1259,8 @@ impl ZaloGuiApp {
             saved_accounts_pending: false,
             saved_accounts: Vec::new(),
             doc_preview: Default::default(),
+            downloaded_attachments: HashMap::new(),
+            pending_attachment_downloads: HashSet::new(),
             voice: Default::default(),
             video_tools_status: "Đang kiểm tra công cụ gọi video…".into(),
             video_tools_progress: 0.0,
@@ -1621,7 +1630,10 @@ impl ZaloGuiApp {
                 } => {
                     if account == self.user_uin && generation == self.doc_preview.generation {
                         self.doc_preview.loading = false;
-                        self.doc_preview.text = result.unwrap_or_else(|e| e);
+                        match result {
+                            Ok(text) => self.doc_preview.text = text,
+                            Err(error) => self.doc_preview.error = Some(error),
+                        }
                     }
                 }
                 GuiEvent::Productivity { account, update } => self.local_update(account, update),
@@ -3201,18 +3213,26 @@ impl ZaloGuiApp {
                         self.show_toast(msg);
                     }
                 },
-                GuiEvent::FileDownloaded(res) => match res {
-                    Ok((fname, path)) => {
-                        let msg = format!("✅ Đã lưu tập tin \"{fname}\" tại {path}");
-                        self.status_msg = msg.clone();
-                        self.show_toast(msg);
+                GuiEvent::FileDownloaded { account, url, result } => {
+                    if account != self.user_uin || !self.is_logged_in {
+                        continue;
                     }
-                    Err(e) => {
-                        let msg = format!("⚠️ Lỗi lưu tập tin: {e}");
-                        self.status_msg = msg.clone();
-                        self.show_toast(msg);
+                    self.pending_attachment_downloads.remove(&url);
+                    match result {
+                        Ok((fname, path)) => {
+                            self.downloaded_attachments.insert(url, path);
+                            let msg = format!("Đã lưu {fname}");
+                            self.status_msg = msg.clone();
+                            self.show_toast(msg);
+                        }
+                        Err(e) => {
+                            let msg = format!("Lỗi lưu tệp: {e}");
+                            self.status_msg = msg.clone();
+                            self.show_toast(msg);
+                        }
                     }
-                },
+                }
+                GuiEvent::AttachmentLocationFailed(error) => self.show_toast(error),
             }
             if incoming::frame_budget_exhausted(event_frame_start) {
                 ctx.request_repaint();
@@ -4158,6 +4178,8 @@ impl ZaloGuiApp {
 
     fn reset_account_editors(&mut self) {
         self.own_profile.close();
+        self.pending_attachment_downloads.clear();
+        self.downloaded_attachments.clear();
         self.lock_hidden_chats();
         self.cancel_quick_message_editor();
         self.quick_message_manager_open = false;
