@@ -80,6 +80,10 @@ impl ZaloGuiApp {
             }
             self.doc_preview = Default::default();
             self.contact_card_picker = None;
+            self.schedule_modal_open = false;
+            self.schedule_time = None;
+            self.schedule_editing_id = None;
+            self.schedule_text.clear();
             self.message_details = None;
             self.reactions_dialog = None;
             self.forward_msg = None;

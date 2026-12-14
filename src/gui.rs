@@ -27,6 +27,7 @@ mod app_lock_ui;
 #[cfg(target_os = "windows")]
 mod capture_guard;
 mod doc_preview_ui;
+mod schedule_picker;
 mod composer_tools;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
@@ -1063,7 +1064,8 @@ pub struct ZaloGuiApp {
     contacts_sub_tab: ContactsSubTab,
     contacts_search_query: String,
     schedule_modal_open: bool,
-    schedule_custom_input: String,
+    schedule_time: Option<schedule_picker::ScheduleTime>,
+    schedule_text: String,
     schedule_editing_id: Option<i64>,
     scheduled_items: Vec<crate::scheduler::ScheduledMessage>,
     phone_sync_progress: f32,
@@ -1453,7 +1455,8 @@ impl ZaloGuiApp {
             contacts_sub_tab: ContactsSubTab::Friends,
             contacts_search_query: String::new(),
             schedule_modal_open: false,
-            schedule_custom_input: String::new(),
+            schedule_time: None,
+            schedule_text: String::new(),
             schedule_editing_id: None,
             scheduled_items: crate::scheduler::list_pending_scheduled("zalo_history.db", None)
                 .unwrap_or_default(),
@@ -4195,6 +4198,10 @@ impl ZaloGuiApp {
     fn reset_account_editors(&mut self) {
         self.own_profile.close();
         self.contact_card_picker = None;
+        self.schedule_modal_open = false;
+        self.schedule_time = None;
+        self.schedule_editing_id = None;
+        self.schedule_text.clear();
         self.pending_attachment_downloads.clear();
         self.lock_hidden_chats();
         self.cancel_quick_message_editor();

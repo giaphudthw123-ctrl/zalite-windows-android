@@ -4038,15 +4038,22 @@ impl ZaloGuiApp {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.schedule_modal_open = false;
             self.schedule_editing_id = None;
+            self.schedule_time = None;
+            self.schedule_text.clear();
             return;
         }
 
         let mut open = true;
-        let cur_thread = self
-            .threads
-            .get(self.selected_thread_index)
-            .map(|t| (t.id.clone(), t.name.clone(), t.is_group));
+        let cur_thread = self.schedule_editing_id
+            .and_then(|id| self.scheduled_items.iter().find(|item| item.id == id))
+            .map(|item| (item.thread_id.clone(), item.thread_name.clone(), item.is_group))
+            .or_else(|| self.threads.get(self.selected_thread_index)
+                .map(|thread| (thread.id.clone(), thread.name.clone(), thread.is_group)));
         let now_ts = crate::login::unix_now() as i64;
+        let mut time = self.schedule_time.take().unwrap_or_else(|| {
+            self.schedule_text = self.input_message.clone();
+            schedule_picker::ScheduleTime::at(now_ts)
+        });
         let mut schedule_at: Option<i64> = None;
         let mut action_send_now: Option<crate::scheduler::ScheduledMessage> = None;
         let mut action_cancel: Option<i64> = None;
@@ -4055,7 +4062,7 @@ impl ZaloGuiApp {
         let screen = ctx.screen_rect();
         let mut backdrop_clicked_pos: Option<Pos2> = None;
         egui::Area::new(Id::new("schedule_modal_backdrop"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -4069,9 +4076,9 @@ impl ZaloGuiApp {
                 }
             });
 
-        let card_w = (screen.width() - 48.0).clamp(380.0, 520.0);
+        let card_w = (screen.width() - 32.0).clamp(285.0, 520.0);
         let card_area = egui::Area::new(Id::new("schedule_modal_card"))
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Frame::none()
@@ -4132,39 +4139,7 @@ impl ZaloGuiApp {
                         ui.separator();
                         ui.add_space(8.0);
 
-                        // Notice Banner: Client-side scheduling only (no remote server)
-                        let (warn_bg, warn_border, warn_fg) = if pal.is_dark {
-                            (
-                                Color32::from_rgb(52, 41, 22),
-                                Color32::from_rgb(245, 158, 11),
-                                Color32::from_rgb(254, 243, 199),
-                            )
-                        } else {
-                            (
-                                Color32::from_rgb(255, 251, 235),
-                                Color32::from_rgb(217, 119, 6),
-                                Color32::from_rgb(146, 64, 14),
-                            )
-                        };
-                        egui::Frame::none()
-                            .fill(warn_bg)
-                            .stroke(Stroke::new(1.2_f32, warn_border))
-                            .rounding(Rounding::same(8.0))
-                            .inner_margin(Margin::symmetric(12.0, 9.0))
-                            .show(ui, |ui| {
-                                ui.set_width(inner_w - 24.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(
-                                            "⚠ Lưu ý: Hiện tại ứng dụng không sử dụng máy chủ trung gian, nên chức năng hẹn giờ gửi tin nhắn chỉ khả dụng khi đang chạy ctdozlite.",
-                                        )
-                                        .size(12.5)
-                                        .color(warn_fg)
-                                        .strong(),
-                                    )
-                                    .wrap(),
-                                );
-                            });
+                        ui.weak("Tin nhắn sẽ gửi khi Zalite đang chạy.");
                         ui.add_space(8.0);
 
                         // 2. Target Conversation Badge
@@ -4212,7 +4187,7 @@ impl ZaloGuiApp {
                             .inner_margin(Margin::symmetric(10.0, 8.0))
                             .show(ui, |ui| {
                                 ui.add(
-                                    egui::TextEdit::multiline(&mut self.input_message)
+                                    egui::TextEdit::multiline(&mut self.schedule_text)
                                         .desired_rows(3)
                                         .frame(false)
                                         .desired_width(inner_w - 20.0)
@@ -4222,97 +4197,32 @@ impl ZaloGuiApp {
                                 );
                             });
 
-                        // 4. Quick Time Presets (Balanced 4-column grid)
                         ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Chọn mốc thời gian nhanh:")
-                                .size(12.2)
-                                .color(pal.text_secondary)
-                                .strong(),
-                        );
-                        ui.add_space(5.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let btn_w = (inner_w - 18.0) / 4.0;
-                            for (preset, short_lbl) in [
-                                (crate::scheduler::SchedulePreset::In15Minutes, "⚡ +15 phút"),
-                                (crate::scheduler::SchedulePreset::In1Hour, "⏱ +1 giờ"),
-                                (
-                                    crate::scheduler::SchedulePreset::Today18h,
-                                    "🌆 Tối nay 18:00",
-                                ),
-                                (
-                                    crate::scheduler::SchedulePreset::Tomorrow08h,
-                                    "🌅 Mai 08:00",
-                                ),
-                            ] {
-                                let btn = egui::Button::new(
-                                    RichText::new(short_lbl)
-                                        .size(12.0)
-                                        .color(pal.text_primary)
-                                        .strong(),
-                                )
-                                .fill(pal.bg_input)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(8.0))
-                                .min_size(Vec2::new(btn_w, 32.0));
-                                if ui
-                                    .add(btn)
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(preset.label())
-                                    .clicked()
-                                {
-                                    schedule_at = Some(preset.resolve_unix_ts(now_ts));
+                        ui.strong("Thời điểm gửi");
+                        ui.horizontal_wrapped(|ui| {
+                            for (minutes, label) in [(15, "+15 phút"), (30, "+30 phút"), (60, "+1 giờ")] {
+                                if ui.button(label).clicked() {
+                                    time = schedule_picker::ScheduleTime::after(now_ts, minutes);
                                 }
                             }
+                            if ui.button("Mai 08:00").clicked() {
+                                let preset = crate::scheduler::SchedulePreset::Tomorrow08h;
+                                time = schedule_picker::ScheduleTime::at(preset.resolve_unix_ts(now_ts));
+                            }
                         });
-
-                        // 5. Custom Time Input + Primary Schedule Button
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Hoặc nhập giờ tùy chỉnh:")
-                                .size(12.2)
-                                .color(pal.text_secondary)
-                                .strong(),
-                        );
-                        ui.add_space(5.0);
-                        ui.horizontal(|ui| {
-                            let action_btn_w = 114.0_f32;
-                            let custom_w = (inner_w - action_btn_w - 8.0).max(160.0);
-                            let te_resp = ui.add_sized(
-                                [custom_w, 34.0],
-                                egui::TextEdit::singleline(&mut self.schedule_custom_input)
-                                    .hint_text("VD: +30m, 18:30, 25/12/2026 09:00")
-                                    .margin(Margin::symmetric(10.0, 7.0)),
-                            );
-                            let enter_custom = te_resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(Key::Enter));
-                            let sub_btn = egui::Button::new(
-                                RichText::new(if self.schedule_editing_id.is_some() {
-                                    "Cập nhật lịch"
-                                } else {
-                                    "🕒 Đặt lịch"
-                                })
-                                .size(12.5)
-                                .color(pal.accent_ink())
-                                .strong(),
-                            )
-                            .fill(pal.primary)
-                            .rounding(Rounding::same(8.0))
-                            .min_size(Vec2::new(action_btn_w, 34.0));
-                            if ui
-                                .add(sub_btn)
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                                || enter_custom
-                            {
-                                match crate::scheduler::parse_custom_schedule_input(
-                                    &self.schedule_custom_input,
-                                    now_ts,
-                                ) {
-                                    Ok(ts) => schedule_at = Some(ts),
-                                    Err(e) => self.show_toast(format!("⚠️ {e}")),
-                                }
+                        time.show(ui, now_ts);
+                        let target = time.timestamp().filter(|&ts| ts > now_ts);
+                        if let Some(ts) = target {
+                            ui.label(format!("Gửi lúc {}", crate::scheduler::format_schedule_time(ts)));
+                        } else {
+                            ui.weak("Chọn ngày và giờ sau thời điểm hiện tại.");
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let label = if self.schedule_editing_id.is_some() { "Cập nhật lịch" } else { "Đặt lịch" };
+                            let button = egui::Button::new(RichText::new(label).color(pal.accent_ink()).strong())
+                                .fill(pal.primary).min_size(Vec2::new(110.0, 32.0));
+                            if ui.add_enabled(target.is_some() && !self.schedule_text.trim().is_empty() && cur_thread.is_some(), button).clicked() {
+                                schedule_at = target;
                             }
                         });
 
@@ -4397,11 +4307,11 @@ impl ZaloGuiApp {
             }
         }
         if let Some(target_ts) = schedule_at {
-            let text = self.input_message.trim().to_string();
+            let text = self.schedule_text.trim().to_string();
             if text.is_empty() {
                 self.show_toast("Vui lòng nhập nội dung tin nhắn trước khi hẹn giờ");
             } else if let Some((tid, tname, is_group)) = cur_thread {
-                if let Some(edit_id) = self.schedule_editing_id.take() {
+                if let Some(edit_id) = self.schedule_editing_id {
                     match crate::scheduler::update_scheduled_message(
                         "zalo_history.db",
                         edit_id,
@@ -4409,7 +4319,7 @@ impl ZaloGuiApp {
                         target_ts,
                     ) {
                         Ok(_) => {
-                            self.input_message.clear();
+                            open = false;
                             self.refresh_scheduled_items();
                             self.show_toast(format!(
                                 "✅ Đã cập nhật lịch gửi lúc {}",
@@ -4431,7 +4341,10 @@ impl ZaloGuiApp {
                         now_ts,
                     ) {
                         Ok(_) => {
-                            self.input_message.clear();
+                            if self.input_message.trim() == text {
+                                self.input_message.clear();
+                            }
+                            open = false;
                             self.refresh_scheduled_items();
                             self.show_toast(format!(
                                 "✅ Đã hẹn giờ gửi tới {tname} lúc {}",
@@ -4451,9 +4364,9 @@ impl ZaloGuiApp {
             self.show_toast("Đã hủy tin nhắn hẹn giờ");
         }
         if let Some(item) = action_edit {
-            self.input_message = item.text;
+            self.schedule_text = item.text;
             self.schedule_editing_id = Some(item.id);
-            self.schedule_custom_input = crate::scheduler::format_schedule_time(item.deliver_at);
+            time = schedule_picker::ScheduleTime::at(item.deliver_at);
         }
         if let Some(item) = action_send_now {
             let _ = crate::scheduler::cancel_scheduled_message("zalo_history.db", item.id);
@@ -4471,7 +4384,9 @@ impl ZaloGuiApp {
         if !open {
             self.schedule_modal_open = false;
             self.schedule_editing_id = None;
+            self.schedule_text.clear();
         }
+        self.schedule_time = open.then_some(time);
     }
 
     pub(super) fn render_call_overlay(&mut self, ctx: &egui::Context, pal: &ThemePalette) {

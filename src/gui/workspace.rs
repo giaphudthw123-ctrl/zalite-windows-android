@@ -3436,7 +3436,11 @@ impl ZaloGuiApp {
                     let gif_mode = gif_query.is_some()
                         && self.gif_dismissed_for.as_deref() != Some(self.input_message.as_str());
                     self.update_gif_search(ctx, gif_mode, gif_query.as_deref());
-                    let active_mention_info = if self.settings.suggest_mentions && gif_query.is_none() {
+                    let active_mention_info = if self.settings.suggest_mentions
+                        && gif_query.is_none()
+                        && !self.schedule_modal_open
+                        && self.contact_card_picker.is_none()
+                    {
                         extract_active_mention_query(&self.input_message)
                             .map(|(pos, q)| (pos, q.to_string()))
                     } else {
@@ -4400,6 +4404,7 @@ impl ZaloGuiApp {
                     // 3c. Clipboard Image Preview Banner (`Ctrl+V` / `Shift+Insert` screenshot or image file paste)
                     if !self.settings_modal_open && !self.own_profile.open
                         && self.contact_card_picker.is_none()
+                        && !self.schedule_modal_open
                         && is_clipboard_paste_triggered(ctx)
                     {
                         if let Some((path, w, h, col_img)) = read_clipboard_image_to_png() {
@@ -5601,7 +5606,7 @@ impl ZaloGuiApp {
                         }
                     }
                     let mut click_chosen_mention = None;
-                    if !quick_message_mode && !mention_candidates.is_empty() {
+                    if !self.schedule_modal_open && !quick_message_mode && !mention_candidates.is_empty() {
                         if let Some(chosen) = self.render_mention_suggestion_popover(
                             ctx,
                             composer_frame.response.rect,
