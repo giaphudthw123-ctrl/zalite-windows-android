@@ -7,7 +7,7 @@ không dùng cho Windows.
 
 Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
 
-**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.4-windows-preview.1/Zalite-Windows-x64.zip)**
+**[Tải Zalite 0.3.5 cho Windows x64](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.5-windows-preview.1/Zalite-Windows-x64.zip)**
 
 Thoát phiên bản cũ bằng **Ctrl+Q** trước; nút X có thể chỉ ẩn app xuống nền.
 
@@ -17,14 +17,15 @@ Thoát phiên bản cũ bằng **Ctrl+Q** trước; nút X có thể chỉ ẩn 
 
 Máy cần Windows 10/11 x64 và driver hỗ trợ OpenGL 2.0+.
 Gói ZIP kèm giấy phép, hướng dẫn, `BUILD_INFO.json` và `SHA256SUMS.txt`.
-[Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.4-windows-preview.1)
+[Trang bản phát hành](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.5-windows-preview.1)
 cũng có file chạy trực tiếp tên `zalite.exe`.
 
-Bản 0.3.4 có Catppuccin Mocha, icon theo chức năng và neon tĩnh tùy chỉnh tại
-**Cài đặt → Giao diện → Ánh sáng neon**. Bản thử nghiệm chưa ký số; chưa nghiệm
-thu hiệu năng trên máy người dùng, Windows DPI hoặc đăng nhập thật.
-Windows:429test qua/3bỏ qua, build và `--version` đạt. Probe cửa sổ trên runner
-chưa đạt do thiếu OpenGL. [Bằng chứng](verification/2026-12-13-minimal-cyberpunk-ui.md).
+Bản 0.3.5 có Telex trong ô chat, Tab để chèn nhanh mẫu đầu tiên, dán ảnh vào
+mẫu tin và chỉnh sửa hồ sơ. Bản thử nghiệm chưa ký số. Còn chờ nghiệm thu
+hiệu năng trên máy người dùng, Windows DPI và đăng nhập thật.
+Test thư viện Windows, build và `--version` đã qua. Kiểm tra đóng và mở lại
+cửa sổ trên runner thất bại.
+[Lượt kiểm thử Windows](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/49181414451).
 Không tắt bảo vệ Windows để chạy tệp không xác minh được nguồn.
 
 Các link Actions vẫn dùng để xem log build; tải ứng dụng từ Releases không

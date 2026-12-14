@@ -14,22 +14,21 @@ trong Rust/egui, chưa tích hợp mã GPL của Zalux.
 
 Repo hiện là **riêng tư**: đăng nhập GitHub bằng tài khoản có quyền xem repo trước khi bấm link tải. Nếu thấy trang 404, kiểm tra lại tài khoản đang đăng nhập.
 
-**[Tải Zalite-Windows-x64.zip — gói đầy đủ](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.4-windows-preview.1/Zalite-Windows-x64.zip)**
+**[Tải Zalite 0.3.5 cho Windows x64](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/download/v0.3.5-windows-preview.1/Zalite-Windows-x64.zip)**
 
 Thoát bản cũ bằng **Ctrl+Q**. Tải ZIP → nhấp phải **Extract All / Giải nén tất cả** → mở **zalite.exe**.
 Đây là ứng dụng chạy trực tiếp, chưa phải bộ cài Setup/MSI.
 
-Build 0.3.4 có giao diện Minimalist Cyberpunk trên Catppuccin Mocha, icon theo
-chức năng, chữ tiếng Việt tách font icon và khung nhập gọn. Trong **Cài đặt →
-Giao diện → Ánh sáng neon**, chọn RGB/HEX, chỉnh độ sáng hoặc bật/tắt rồi **Áp dụng**.
-Neon tĩnh, không hiệu ứng chuyển màu liên tục. Giữ phần gộp cập nhật realtime
-của 0.3.3. Review độc lập qua ba vòng: **8,0 → 8,8 → 9,1/10**.
-[Bằng chứng kiểm thử và giới hạn](docs/verification/2026-12-13-minimal-cyberpunk-ui.md).
-Windows: **429 test qua, 3 bỏ qua**; build và `--version` đạt. Probe cửa sổ
-trên runner chưa đạt do thiếu OpenGL; chưa nghiệm thu Windows DPI/CPU/RAM.
-Máy chạy GUI cần driver hỗ trợ **OpenGL 2.0+**.
+Bản 0.3.5 thêm Telex trong ô chat, Tab để chèn mẫu tin nhắn nhanh đầu tiên,
+dán ảnh từ clipboard vào mẫu tin và chỉnh sửa hồ sơ. Đổi phím chuyển VI/EN tại
+**Cài đặt → Bàn phím**. Vẫn có thể chỉnh màu và độ sáng neon tại **Cài đặt →
+Giao diện → Ánh sáng neon**.
 
-1. Bấm **Tải Zalite-Windows-x64.zip** ở trên, chờ tải xong.
+Test thư viện Windows, build và `--version` đã qua. Kiểm tra đóng và mở lại
+cửa sổ trên runner thất bại. Máy chạy GUI cần driver hỗ trợ **OpenGL 2.0+**.
+[Lượt kiểm thử Windows](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/49181414451).
+
+1. Tải ZIP theo link ở trên.
 2. Nhấp phải file ZIP → **Extract All / Giải nén tất cả**, rồi mở `zalite.exe` trong thư mục vừa giải nén.
 3. Release có `SHA256SUMS.txt` và `BUILD_INFO.json` để đối chiếu tệp và commit nguồn.
    Có thể kiểm tra EXE sau khi giải nén bằng PowerShell:
