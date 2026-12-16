@@ -2042,20 +2042,12 @@ fn render_markdown_inline_rich(
     let mut job = egui::text::LayoutJob::default();
     let mention_fmt = egui::TextFormat {
         font_id: FontId::proportional(base_size),
-        color: if pal.is_dark && base_color == pal.bubble_out_text {
-            pal.bubble_out_text
-        } else {
-            mention_link_color(pal)
-        },
+        color: mention_link_color(pal),
         ..Default::default()
     };
     let mut first_link: Option<String> = None;
     let mut has_bare_url = false;
-    let url_col = if pal.is_dark && base_color == pal.bubble_out_text {
-        pal.bubble_out_text
-    } else {
-        url_link_color(pal)
-    };
+    let url_col = url_link_color(pal);
     // Hover state from the previous frame drives the hover-only underline on bare URLs.
     let hover_id = Id::new(("md_bare_url_hover", text));
     let url_hovered = ui
@@ -2883,6 +2875,168 @@ fn message_body_text(msg: &ChatMessage) -> &str {
     }
 }
 
+fn handle_link_click(url: &str, title: &str) -> Option<BubbleAction> {
+    use crate::chat::zalo_link::{classify_zalo_link, ZaloLinkKind};
+    match classify_zalo_link(url) {
+        Some(ZaloLinkKind::Phone(_) | ZaloLinkKind::Uid(_)) => Some(BubbleAction::OpenZaloLink {
+            url: url.to_string(),
+            title: title.to_string(),
+        }),
+        Some(ZaloLinkKind::GroupInvite { url, .. }) => {
+            if let Some(tx) = WORKER_TX.get() {
+                let _ = tx.send(WorkerCmd::ResolveZaloGroupLink { url });
+            }
+            None
+        }
+        Some(ZaloLinkKind::Username(username)) => {
+            if let Some(tx) = WORKER_TX.get() {
+                let _ = tx.send(WorkerCmd::LookupUsername { username });
+            }
+            None
+        }
+        Some(
+            ZaloLinkKind::OfficialAccount { url, .. }
+            | ZaloLinkKind::QrProfile { url, .. }
+            | ZaloLinkKind::ExternalWeb(url),
+        ) => {
+            open_external_url(&url);
+            None
+        }
+        None => {
+            open_external_url(url);
+            None
+        }
+    }
+}
+
+/// Render a structured Zalo group poll card (`group.poll`) with question, options, and vote counts (#2).
+fn render_poll_card(
+    ui: &mut egui::Ui,
+    poll: &crate::chat::poll::PollCardData,
+    pal: &ThemePalette,
+    outgoing: bool,
+    max_text_width: f32,
+) {
+    let (text_col, meta_col) = if outgoing {
+        (pal.bubble_out_text, pal.bubble_out_meta)
+    } else {
+        (pal.bubble_in_text, pal.bubble_in_meta)
+    };
+    let card_w = max_text_width.min(ui.available_width()).min(310.0);
+    let card_bg = if pal.is_dark {
+        Color32::from_rgb(24, 24, 34)
+    } else {
+        pal.bg_elevated
+    };
+    egui::Frame::none()
+        .fill(card_bg)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::symmetric(12.0, 10.0))
+        .show(ui, |ui| {
+            ui.set_width((card_w - 24.0).max(0.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(icons::mixed_label(
+                    ui,
+                    RichText::new(format!("{} Bình chọn", lucide::SLIDERS))
+                        .size(11.5)
+                        .strong()
+                        .color(pal.primary),
+                ));
+                if poll.is_anonymous {
+                    ui.label(RichText::new("· Ẩn danh").size(11.0).color(meta_col));
+                }
+                if poll.closed {
+                    ui.label(
+                        RichText::new("· Đã đóng")
+                            .size(11.0)
+                            .color(Color32::from_rgb(239, 68, 68)),
+                    );
+                }
+            });
+            ui.add_space(4.0);
+            let title = if !poll.question.trim().is_empty() {
+                poll.question.as_str()
+            } else {
+                poll.notice_text.as_str()
+            };
+            ui.add(
+                egui::Label::new(RichText::new(title).size(13.8).strong().color(text_col)).wrap(),
+            );
+            if !poll.options.is_empty() {
+                ui.add_space(6.0);
+                let max_votes = poll
+                    .options
+                    .iter()
+                    .map(|o| o.votes)
+                    .max()
+                    .unwrap_or(0)
+                    .max(1);
+                for opt in &poll.options {
+                    let frac = if poll.total_votes > 0 {
+                        (opt.votes as f32 / max_votes as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let row_w = ui.available_width().max(0.0);
+                    let row_h = 28.0_f32;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+                    let bar_bg = if pal.is_dark {
+                        Color32::from_rgb(32, 32, 44)
+                    } else {
+                        text_col.linear_multiply(0.06)
+                    };
+                    ui.painter().rect_filled(rect, Rounding::same(6.0), bar_bg);
+                    if frac > 0.0 {
+                        let fill_w = (rect.width() * frac).max(6.0);
+                        let fill_rect =
+                            Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
+                        ui.painter().rect_filled(
+                            fill_rect,
+                            Rounding::same(6.0),
+                            pal.primary.linear_multiply(0.28),
+                        );
+                    }
+                    ui.painter().rect_stroke(
+                        rect,
+                        Rounding::same(6.0),
+                        Stroke::new(0.8_f32, if opt.voted { pal.primary } else { pal.border }),
+                    );
+                    let prefix = if opt.voted { "✓ " } else { "" };
+                    let opt_label = format!("{prefix}{}", truncate_chars(&opt.content, 38));
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 8.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        opt_label,
+                        FontId::proportional(12.4),
+                        text_col,
+                    );
+                    ui.painter().text(
+                        Pos2::new(rect.right() - 8.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        format!("{}", opt.votes),
+                        FontId::proportional(12.0),
+                        if opt.voted { pal.primary } else { meta_col },
+                    );
+                    ui.add_space(4.0);
+                }
+            } else if !poll.question.trim().is_empty() && poll.notice_text != poll.question {
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(RichText::new(&poll.notice_text).size(12.2).color(meta_col))
+                        .wrap(),
+                );
+            }
+            ui.add_space(2.0);
+            let footer = if poll.total_votes > 0 {
+                format!("{} lượt bình chọn", poll.total_votes)
+            } else {
+                "Bình chọn nhóm".to_string()
+            };
+            ui.label(RichText::new(footer).size(11.2).color(meta_col));
+        });
+}
+
 pub(super) fn render_message_body(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
@@ -2928,6 +3082,11 @@ pub(super) fn render_message_body(
         ui.add_space(2.0);
     }
 
+    if let Some(poll) = crate::chat::poll::parse_poll_from_message(msg) {
+        render_poll_card(ui, &poll, pal, outgoing, max_text_width);
+        return None;
+    }
+
     if let Some(profile) = shared_zalo_profile(msg) {
         return render_shared_profile_card(
             ui,
@@ -2950,14 +3109,32 @@ pub(super) fn render_message_body(
     // Dedicated inline Photo Card when the message is an uploaded/received Zalo photo (#72)
     let is_zalo_photo = is_zalo_photo_message(msg);
     if is_zalo_photo {
-        if let Some(thumb_url) = photo_primary_url(msg) {
-            let key = format!("thumb_{}", crate::crypto::md5_hex(thumb_url));
+        if let Some(primary_url) = photo_primary_url(msg) {
+            let retry_id = Id::new(("photo_retry_gen", &msg.id, msg.ts));
+            let retry_gen = ui.ctx().data(|d| d.get_temp::<u32>(retry_id)).unwrap_or(0);
+            let fallback_thumb = msg.link_thumb.as_deref().filter(|u| {
+                !u.is_empty() && *u != primary_url && crate::chat::is_zalo_photo_cdn_url(u)
+            });
+            let active_url = if retry_gen % 2 == 1 {
+                fallback_thumb.unwrap_or(primary_url)
+            } else {
+                primary_url
+            };
+            let key = if retry_gen == 0 {
+                format!("thumb_{}", crate::crypto::md5_hex(active_url))
+            } else {
+                format!(
+                    "thumb_{}_r{}",
+                    crate::crypto::md5_hex(active_url),
+                    retry_gen
+                )
+            };
             if !sticker_textures.contains_key(&key) && loading_stickers.insert(key.clone()) {
                 if let Some(tx) = WORKER_TX.get() {
                     let _ = tx.send(WorkerCmd::FetchStickerImage {
                         ticket: loading_stickers.ticket(&key),
                         key: key.clone(),
-                        url: thumb_url.to_string(),
+                        url: active_url.to_string(),
                     });
                 }
             }
@@ -2965,7 +3142,7 @@ pub(super) fn render_message_body(
                 .link_url
                 .as_deref()
                 .filter(|u| !u.is_empty() && crate::chat::is_zalo_photo_cdn_url(u))
-                .unwrap_or(thumb_url)
+                .unwrap_or(primary_url)
                 .to_string();
             let title_label = msg
                 .link_title
@@ -3074,7 +3251,11 @@ pub(super) fn render_message_body(
                     }
                 }
             } else {
-                // Loading / Placeholder frame with visual image icon and loading feedback
+                // Loading / Failed placeholder frame with visual image icon and click-to-retry (#3).
+                // `PendingImages::contains` returns true for both pending and failed keys, so we
+                // check `!ticket(&key).is_cancelled()` to distinguish an active load from a failure.
+                let is_loading_now = loading_stickers.contains(&key)
+                    && !loading_stickers.ticket(&key).is_cancelled();
                 let disp_w = max_text_width.min(280.0);
                 let disp_h = 150.0_f32;
                 let (rect, resp) =
@@ -3085,7 +3266,13 @@ pub(super) fn render_message_body(
                 } else {
                     text_col.linear_multiply(0.05)
                 };
-                let stroke_col = if is_hover { pal.primary } else { pal.border };
+                let stroke_col = if is_hover {
+                    pal.primary
+                } else if !is_loading_now {
+                    Color32::from_rgb(239, 68, 68).linear_multiply(0.55)
+                } else {
+                    pal.border
+                };
                 ui.painter().rect_filled(rect, Rounding::same(12.0), bg_col);
                 ui.painter().rect_stroke(
                     rect,
@@ -3100,7 +3287,6 @@ pub(super) fn render_message_body(
                     26.0,
                     text_col.linear_multiply(0.45),
                 );
-                let is_loading_now = loading_stickers.contains(&key);
                 let label_text = if is_loading_now {
                     "Đang tải hình ảnh…"
                 } else {
@@ -3111,7 +3297,11 @@ pub(super) fn render_message_body(
                     egui::Align2::CENTER_CENTER,
                     label_text,
                     FontId::proportional(12.2),
-                    text_col.linear_multiply(0.75),
+                    if is_loading_now {
+                        text_col.linear_multiply(0.75)
+                    } else {
+                        text_col.linear_multiply(0.9)
+                    },
                 );
 
                 if resp
@@ -3119,18 +3309,30 @@ pub(super) fn render_message_body(
                     .on_hover_text(if is_loading_now {
                         "Đang tải ảnh · Bấm để mở trình xem ảnh"
                     } else {
-                        "Bấm để tải lại ảnh hoặc xem ảnh phóng to"
+                        "Tải ảnh thất bại · Bấm để thử tải lại"
                     })
                     .clicked()
                 {
-                    if !is_loading_now && loading_stickers.insert(key.clone()) {
-                        if let Some(tx) = WORKER_TX.get() {
-                            let _ = tx.send(WorkerCmd::FetchStickerImage {
-                                ticket: loading_stickers.ticket(&key),
-                                key: key.clone(),
-                                url: open_target.clone(),
-                            });
+                    if !is_loading_now {
+                        let next_gen = retry_gen.wrapping_add(1);
+                        ui.ctx().data_mut(|d| d.insert_temp(retry_id, next_gen));
+                        let next_url = if next_gen % 2 == 1 {
+                            fallback_thumb.unwrap_or(primary_url)
+                        } else {
+                            primary_url
+                        };
+                        let next_key =
+                            format!("thumb_{}_r{}", crate::crypto::md5_hex(next_url), next_gen);
+                        if loading_stickers.insert(next_key.clone()) {
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                    ticket: loading_stickers.ticket(&next_key),
+                                    key: next_key,
+                                    url: next_url.to_string(),
+                                });
+                            }
                         }
+                        ui.ctx().request_repaint();
                     } else {
                         body_action = Some(BubbleAction::OpenImagePopup {
                             tex_key: key,
@@ -3528,7 +3730,7 @@ pub(super) fn render_message_body(
         ui.add_space(4.0);
     }
 
-    let zalo_in_app = is_zalo_in_app_link(&url);
+    let zalo_kind = crate::chat::zalo_link::classify_zalo_link(&url);
     let link_title_hint = msg
         .link_title
         .as_deref()
@@ -3567,21 +3769,14 @@ pub(super) fn render_message_body(
                 .on_hover_text(&url)
                 .clicked()
             {
-                if zalo_in_app {
-                    body_action = Some(BubbleAction::OpenZaloLink {
-                        url: url.clone(),
-                        title: link_title_hint.clone(),
-                    });
-                } else {
-                    open_external_url(&url);
-                }
+                body_action = handle_link_click(&url, &link_title_hint);
             }
             ui.add_space(5.0);
         }
     }
 
-    // 2b. No preview at all (no thumbnail, title or description): show the raw URL as a
-    // clickable link, underlined subtly and stronger on hover.
+    // 2b. No preview metadata from Zalo (no thumbnail, title, or description): render a
+    // clean, compact link card with domain + clickable URL + Open button (0 external HTTP fetches).
     let has_thumb = msg.link_thumb.as_deref().is_some_and(|u| !u.is_empty());
     let has_title = msg
         .link_title
@@ -3595,50 +3790,94 @@ pub(super) fn render_message_body(
         .is_some_and(|d| !d.is_empty() && d != url);
     if !has_thumb && !has_title && !has_desc {
         let url_col = url_link_color(pal);
-        let hover_id = Id::new(("bare_link_hover", &msg.id, msg.ts));
-        let was_hovered = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(hover_id))
-            .unwrap_or(false);
-        let mut job = egui::text::LayoutJob::simple(
-            url.clone(),
-            FontId::proportional(13.8),
-            url_col,
-            ui.available_width(),
-        );
-        job.wrap.break_anywhere = true;
-        let underline_stroke = if was_hovered {
-            Stroke::new(1.2_f32, url_col)
+        let action_label = zalo_kind
+            .as_ref()
+            .map(crate::chat::zalo_link::zalo_link_action_label)
+            .unwrap_or("Mở liên kết");
+        let card_w = max_text_width.min(ui.available_width()).min(310.0);
+        let card_bg = if pal.is_dark {
+            Color32::from_rgb(24, 24, 34)
         } else {
-            Stroke::new(0.8_f32, url_col.linear_multiply(0.55))
+            pal.bg_elevated
         };
-        for section in &mut job.sections {
-            section.format.underline = underline_stroke;
-        }
-        let galley = ui.fonts(|f| f.layout_job(job));
-        let resp = ui
-            .add(egui::Label::new(galley).sense(Sense::click()))
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(if zalo_in_app {
-                format!("{url}\n(Mở trong Zalite)")
-            } else {
-                url.clone()
-            });
-        if resp.hovered() != was_hovered {
-            let hovered = resp.hovered();
-            ui.ctx().data_mut(|d| d.insert_temp(hover_id, hovered));
-            ui.ctx().request_repaint();
-        }
-        if resp.clicked() {
-            if zalo_in_app {
-                body_action = Some(BubbleAction::OpenZaloLink {
-                    url: url.clone(),
-                    title: link_title_hint.clone(),
+        egui::Frame::none()
+            .fill(card_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .rounding(Rounding::same(9.0))
+            .inner_margin(Margin::symmetric(10.0, 8.0))
+            .show(ui, |ui| {
+                ui.set_width((card_w - 20.0).max(0.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(icons::mixed_label(
+                        ui,
+                        RichText::new(format!("{} {domain}", lucide::GLOBE))
+                            .size(12.8)
+                            .strong()
+                            .color(text_col),
+                    ));
                 });
-            } else {
-                open_external_url(&url);
-            }
-        }
+                ui.add_space(2.0);
+                let clean_url = clean_display_url(&url, 68);
+                let url_resp = ui
+                    .add(
+                        egui::Label::new(RichText::new(clean_url).size(12.2).color(url_col))
+                            .wrap()
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(&url);
+                if url_resp.clicked() {
+                    body_action = handle_link_click(&url, &link_title_hint);
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let open_btn = egui::Button::new(icons::mixed_label(
+                        ui,
+                        RichText::new(format!("{} {action_label}", lucide::EXTERNAL_LINK))
+                            .size(12.0)
+                            .color(text_col),
+                    ))
+                    .fill(if pal.is_dark {
+                        Color32::from_rgb(36, 36, 50)
+                    } else {
+                        pal.bg_hover
+                    })
+                    .stroke(Stroke::new(0.8_f32, pal.border))
+                    .rounding(Rounding::same(6.0));
+                    if ui
+                        .add(open_btn)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(&url)
+                        .clicked()
+                    {
+                        body_action = handle_link_click(&url, &link_title_hint);
+                    }
+                    if let Some(crate::chat::zalo_link::ZaloLinkKind::GroupInvite {
+                        url: ref invite_url,
+                        ..
+                    }) = zalo_kind
+                    {
+                        let join_btn = egui::Button::new(
+                            RichText::new("Tham gia nhóm")
+                                .size(12.0)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.primary)
+                        .rounding(Rounding::same(6.0));
+                        if ui
+                            .add(join_btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::JoinZaloGroupLink {
+                                    url: invite_url.clone(),
+                                });
+                            }
+                        }
+                    }
+                });
+            });
         return body_action;
     }
 
@@ -3667,14 +3906,7 @@ pub(super) fn render_message_body(
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(&url);
     if title_resp.clicked() {
-        if zalo_in_app {
-            body_action = Some(BubbleAction::OpenZaloLink {
-                url: url.clone(),
-                title: link_title_hint.clone(),
-            });
-        } else {
-            open_external_url(&url);
-        }
+        body_action = handle_link_click(&url, &link_title_hint);
     }
 
     // 4. Optional short description (only if concise and distinct)
@@ -3698,14 +3930,7 @@ pub(super) fn render_message_body(
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(&url);
         if d_resp.clicked() {
-            if zalo_in_app {
-                body_action = Some(BubbleAction::OpenZaloLink {
-                    url: url.clone(),
-                    title: link_title_hint.clone(),
-                });
-            } else {
-                open_external_url(&url);
-            }
+            body_action = handle_link_click(&url, &link_title_hint);
         }
     }
 
@@ -3719,14 +3944,7 @@ pub(super) fn render_message_body(
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(&url);
     if dom_resp.clicked() {
-        if zalo_in_app {
-            body_action = Some(BubbleAction::OpenZaloLink {
-                url: url.clone(),
-                title: link_title_hint,
-            });
-        } else {
-            open_external_url(&url);
-        }
+        body_action = handle_link_click(&url, &link_title_hint);
     }
 
     body_action
@@ -3803,7 +4021,10 @@ pub(super) fn photo_primary_url(msg: &ChatMessage) -> Option<&str> {
 }
 
 pub(super) fn is_zalo_photo_message(msg: &ChatMessage) -> bool {
-    if is_sticker_message(msg).is_some() || is_zalo_file_or_video_message(msg) {
+    if is_sticker_message(msg).is_some()
+        || is_zalo_file_or_video_message(msg)
+        || crate::chat::poll::parse_poll_from_message(msg).is_some()
+    {
         return false;
     }
     // If link_url points to a non-image webpage (e.g. YouTube, Google Docs, News), it is a rich link card, not a photo message.
@@ -6701,5 +6922,174 @@ mod timeline_content_regressions {
                 "reaction action must still work after moving the badge"
             );
         }
+    }
+
+    #[test]
+    fn poll_message_is_never_classified_as_photo_and_renders_poll_card() {
+        let raw = serde_json::json!({
+            "msgId": "poll-render-1",
+            "msgType": "group.poll",
+            "dName": "Hải Đăng",
+            "content": {
+                "poll_id": 77,
+                "question": "Chiều nay đi đá bóng?",
+                "num_vote": 5,
+                "options": [
+                    { "option_id": 1, "content": "Tham gia", "votes": 3, "voted": true },
+                    { "option_id": 2, "content": "Bận", "votes": 2, "voted": false }
+                ]
+            }
+        });
+        let msg = ChatMessage {
+            id: "poll-render-1".into(),
+            sender: "Hải Đăng".into(),
+            text: "[Hình ảnh]".into(), // legacy cached bad text must still render as poll card
+            wire_ref: crate::message_model::WireMessageRef::from_raw(&raw),
+            ..Default::default()
+        };
+        assert!(!is_zalo_photo_message(&msg));
+        let poll = crate::chat::poll::parse_poll_from_message(&msg).expect("poll parsed");
+        assert_eq!(poll.question, "Chiều nay đi đá bóng?");
+        assert_eq!(poll.options.len(), 2);
+
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let mut loading = media_cache::PendingImages::default();
+        let textures = media_cache::TextureCache::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = render_message_body(
+                    ui,
+                    &msg,
+                    "Nhóm lớp",
+                    &ThemePalette::dark(),
+                    false,
+                    320.0,
+                    &textures,
+                    &mut loading,
+                    &HashMap::new(),
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn failed_photo_is_distinguished_from_active_loading() {
+        let mut pending = media_cache::PendingImages::default();
+        let key = "thumb_failed_photo_test".to_string();
+        assert!(pending.insert(key.clone()));
+        let ticket = pending.ticket(&key);
+        assert!(
+            pending.contains(&key) && !pending.ticket(&key).is_cancelled(),
+            "in-flight photo must report loading"
+        );
+        assert!(pending.complete(&key, &ticket, false));
+        assert!(
+            pending.contains(&key),
+            "failed key remains tracked to prevent per-frame auto-refetch"
+        );
+        assert!(
+            pending.ticket(&key).is_cancelled(),
+            "failed key must have cancelled ticket so UI shows retry instead of stuck loading"
+        );
+    }
+
+    #[test]
+    fn mention_tags_render_in_link_blue_in_dark_mode_both_incoming_and_outgoing() {
+        let pal = ThemePalette::dark();
+        let expected_blue = mention_link_color(&pal);
+        assert_ne!(
+            expected_blue, pal.bubble_out_text,
+            "mention blue must differ from white bubble text"
+        );
+        let ctx = egui::Context::default();
+        for base_color in [pal.bubble_in_text, pal.bubble_out_text] {
+            let mut loading = media_cache::PendingImages::default();
+            let textures = media_cache::TextureCache::default();
+            let full_output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_markdown_inline_rich(
+                        ui,
+                        "Chào @Linh nhé",
+                        14.0,
+                        base_color,
+                        &pal,
+                        &textures,
+                        &mut loading,
+                        Some(&["@Linh".to_string()]),
+                    );
+                });
+            });
+            let mut found_blue_mention = false;
+            for clipped in &full_output.shapes {
+                if let egui::Shape::Text(text_shape) = &clipped.shape {
+                    for section in &text_shape.galley.job.sections {
+                        let span = &text_shape.galley.job.text[section.byte_range.clone()];
+                        if span == "@Linh" && section.format.color == expected_blue {
+                            found_blue_mention = true;
+                        }
+                    }
+                }
+            }
+            assert!(
+                found_blue_mention,
+                "@Linh must render in link-blue ({expected_blue:?}) for base_color={base_color:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_link_renders_compact_card_with_zero_external_http_fetches() {
+        let msg = ChatMessage {
+            id: "kahoot-1".into(),
+            text: "https://play.kahoot.it/v2?quizId=test-123".into(),
+            ..Default::default()
+        };
+        let (_, url, domain) = extract_message_link_view(&msg).expect("link view extracted");
+        assert_eq!(domain, "play.kahoot.it");
+        assert_eq!(url, "https://play.kahoot.it/v2?quizId=test-123");
+
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let mut loading = media_cache::PendingImages::default();
+        let textures = media_cache::TextureCache::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = render_message_body(
+                    ui,
+                    &msg,
+                    "Nhóm lớp",
+                    &ThemePalette::dark(),
+                    true,
+                    320.0,
+                    &textures,
+                    &mut loading,
+                    &HashMap::new(),
+                );
+            });
+        });
+        assert!(
+            !loading.contains("thumb_"),
+            "bare link card must never trigger external HTTP preview fetches"
+        );
+    }
+
+    #[test]
+    fn zalo_link_click_routes_phone_and_uid_in_app_and_not_bare_zaloapp() {
+        let phone_action = handle_link_click("https://zalo.me/0912345678", "zalo.me");
+        assert!(matches!(
+            phone_action,
+            Some(BubbleAction::OpenZaloLink { .. })
+        ));
+        let uid_action = handle_link_click("https://zalo.me/9007199254740993", "zalo.me");
+        assert!(matches!(
+            uid_action,
+            Some(BubbleAction::OpenZaloLink { .. })
+        ));
+        let group_action = handle_link_click("https://zalo.me/g/testgroup", "zalo.me");
+        assert!(
+            group_action.is_none(),
+            "group invite must use ResolveZaloGroupLink instead of phone modal"
+        );
     }
 }

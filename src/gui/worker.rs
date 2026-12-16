@@ -371,6 +371,15 @@ pub enum WorkerCmd {
     LookupPhone {
         phone: String,
     },
+    LookupUsername {
+        username: String,
+    },
+    ResolveZaloGroupLink {
+        url: String,
+    },
+    JoinZaloGroupLink {
+        url: String,
+    },
     StartCall {
         partner_id: String,
         partner_name: String,
@@ -3868,6 +3877,96 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 ctx_clone.request_repaint();
                             });
                         }
+                        WorkerCmd::LookupUsername { username } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                match crate::chat::find_user_by_username(&s, &username).await {
+                                    Ok(profile) => {
+                                        let _ = gui_tx_clone
+                                            .send(GuiEvent::PhoneLookupSuccess(profile));
+                                    }
+                                    Err(e) => {
+                                        crate::logger::log_error(
+                                            "gui::lookup_username",
+                                            &e.to_string(),
+                                        );
+                                        let _ = gui_tx_clone
+                                            .send(GuiEvent::PhoneLookupFailed(e.to_string()));
+                                    }
+                                }
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::ResolveZaloGroupLink { url } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                match crate::chat::get_group_link_info(&s, &url).await {
+                                    Ok(info) => {
+                                        let summary = if info.total_member > 0 {
+                                            format!(
+                                                "Nhóm Zalo: {} ({} thành viên)",
+                                                info.name, info.total_member
+                                            )
+                                        } else {
+                                            format!("Nhóm Zalo: {}", info.name)
+                                        };
+                                        let _ = gui_tx_clone.send(GuiEvent::StatusUpdate(summary));
+                                    }
+                                    Err(e) => {
+                                        crate::logger::log_error(
+                                            "gui::resolve_zalo_group_link",
+                                            &e.to_string(),
+                                        );
+                                        let _ = gui_tx_clone.send(GuiEvent::StatusUpdate(format!(
+                                            "Không xem được thông tin nhóm: {e}"
+                                        )));
+                                    }
+                                }
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::JoinZaloGroupLink { url } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                match crate::chat::join_group_link(&s, &url).await {
+                                    Ok(crate::chat::GroupJoinOutcome::Joined) => {
+                                        let _ = gui_tx_clone.send(GuiEvent::StatusUpdate(
+                                            "Đã tham gia nhóm Zalo".to_string(),
+                                        ));
+                                    }
+                                    Ok(crate::chat::GroupJoinOutcome::AlreadyMember) => {
+                                        let _ = gui_tx_clone.send(GuiEvent::StatusUpdate(
+                                            "Bạn đã là thành viên của nhóm này".to_string(),
+                                        ));
+                                    }
+                                    Ok(crate::chat::GroupJoinOutcome::PendingApproval) => {
+                                        let _ = gui_tx_clone.send(GuiEvent::StatusUpdate(
+                                            "Đã gửi yêu cầu tham gia nhóm (đang chờ duyệt)"
+                                                .to_string(),
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        crate::logger::log_error(
+                                            "gui::join_zalo_group_link",
+                                            &e.to_string(),
+                                        );
+                                        let _ = gui_tx_clone.send(GuiEvent::StatusUpdate(format!(
+                                            "Không thể tham gia nhóm: {e}"
+                                        )));
+                                    }
+                                }
+                                ctx_clone.request_repaint();
+                            });
+                        }
                         WorkerCmd::LoginPassword { phone, pass } => {
                             let session_clone = session.clone();
                             let poll_clone = poll_state.clone();
@@ -5264,30 +5363,62 @@ async fn load_ticketed_image(
     let (bytes, from_network) = if let Some(bytes) = cached {
         (bytes, false)
     } else {
-        let started = std::time::Instant::now();
-        let fetch_url = crate::store::jxl_to_jpg_url(url);
-        let response = http
-            .get(fetch_url)
-            .header("Accept", "image/png,image/jpeg,image/gif,*/*;q=0.8")
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    MediaError::Timeout
-                } else {
-                    MediaError::Offline
-                }
-            })?;
-        let status = response.status().as_u16();
-        let bytes = crate::media_resources::read_bounded_response(response, PREVIEW_LIMIT).await?;
+        let converted = crate::store::jxl_to_jpg_url(url);
+        let mut candidates = vec![converted.clone()];
+        if converted != url {
+            candidates.push(url.to_string());
+        }
         let category = if key.starts_with("hd_") {
             "Ảnh kích thước đầy đủ"
         } else {
             "Ảnh xem trước, avatar hoặc nhãn dán"
         };
-        crate::logger::log_download(category, status, bytes.len(), started.elapsed().as_millis());
-        (bytes, true)
+        let mut last_err = MediaError::Offline;
+        let mut fetched: Option<Vec<u8>> = None;
+        for fetch_url in &candidates {
+            if ticket.is_cancelled() {
+                return Err(MediaError::Cancelled);
+            }
+            let started = std::time::Instant::now();
+            let mut req = http
+                .get(fetch_url)
+                .header("Accept", "image/png,image/jpeg,image/gif,*/*;q=0.8")
+                .timeout(Duration::from_secs(15));
+            if crate::session::is_trusted_zalo_url(fetch_url) {
+                req = req.header("Referer", crate::endpoints::ZPROTO_PUBLIC_ORIGIN);
+            }
+            let response = match req.send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    last_err = if e.is_timeout() {
+                        MediaError::Timeout
+                    } else {
+                        MediaError::Offline
+                    };
+                    continue;
+                }
+            };
+            let status = response.status().as_u16();
+            match crate::media_resources::read_bounded_response(response, PREVIEW_LIMIT).await {
+                Ok(b) => {
+                    crate::logger::log_download(
+                        category,
+                        status,
+                        b.len(),
+                        started.elapsed().as_millis(),
+                    );
+                    fetched = Some(b);
+                    break;
+                }
+                Err(err) => {
+                    last_err = err;
+                }
+            }
+        }
+        match fetched {
+            Some(b) => (b, true),
+            None => return Err(last_err),
+        }
     };
     if ticket.is_cancelled() {
         return Err(MediaError::Cancelled);
