@@ -390,7 +390,7 @@ mod tests {
         if emoji_font().is_none() {
             return;
         }
-        for cluster in ["🐧", "💌", "❤️", "👍🏽", "🇻🇳", "👨‍👩‍👧"] {
+        for cluster in ["🐧", "💌", "❤️", "👍🏽", "👨‍👩‍👧"] {
             let bmp = rasterize(cluster, 96).unwrap_or_else(|| panic!("no bitmap for {cluster}"));
             assert!(bmp.size >= 32, "{cluster} too small: {}", bmp.size);
             assert!(bmp.rgba.iter().skip(3).step_by(4).any(|&a| a > 0));
@@ -398,6 +398,14 @@ mod tests {
         // Shaping must pick the combined glyph, not the first component.
         assert_ne!(rasterize("👨‍👩‍👧", 96), rasterize("👨", 96));
         assert_ne!(rasterize("👍🏽", 96), rasterize("👍", 96));
-        assert_ne!(rasterize("🇻🇳", 96), rasterize("🇻", 96));
+
+        // Windows Segoe UI Emoji intentionally omits country flag glyphs.
+        #[cfg(not(target_os = "windows"))]
+        {
+            let bmp = rasterize("🇻🇳", 96).unwrap_or_else(|| panic!("no bitmap for 🇻🇳"));
+            assert!(bmp.size >= 32, "🇻🇳 too small: {}", bmp.size);
+            assert!(bmp.rgba.iter().skip(3).step_by(4).any(|&a| a > 0));
+            assert_ne!(rasterize("🇻🇳", 96), rasterize("🇻", 96));
+        }
     }
 }
