@@ -2927,7 +2927,7 @@ fn render_poll_card(
     } else {
         (pal.bubble_in_text, pal.bubble_in_meta)
     };
-    let card_w = max_text_width.min(310.0).max(240.0);
+    let card_w = max_text_width.clamp(240.0, 310.0);
     let inner_w = (card_w - 24.0).max(216.0);
     let card_bg = if pal.is_dark {
         Color32::from_rgb(24, 24, 34)
