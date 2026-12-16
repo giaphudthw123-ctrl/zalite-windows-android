@@ -1225,7 +1225,13 @@ impl ZaloGuiApp {
     ) -> Self {
         #[cfg(target_os = "windows")]
         tray::register_restore_context(cc);
-        Self::new_with_ctx(&cc.egui_ctx, session, dev_mode, initial_threads, start_worker)
+        Self::new_with_ctx(
+            &cc.egui_ctx,
+            session,
+            dev_mode,
+            initial_threads,
+            start_worker,
+        )
     }
 
     #[cfg(test)]
@@ -4831,8 +4837,14 @@ mod tests {
         // Dark theme keeps black bubbles while primary decoration is #CBA6F7.
         let pal = super::ThemePalette::dark().with_neon(green.neon);
         assert_eq!(pal.primary, super::Color32::from_rgb(0xcb, 0xa6, 0xf7));
-        assert_eq!(pal.bg_chat_canvas, super::Color32::from_rgb(0x06, 0x06, 0x08));
-        assert_eq!(pal.bubble_out_bg, super::Color32::from_rgb(0x14, 0x14, 0x1b));
+        assert_eq!(
+            pal.bg_chat_canvas,
+            super::Color32::from_rgb(0x06, 0x06, 0x08)
+        );
+        assert_eq!(
+            pal.bubble_out_bg,
+            super::Color32::from_rgb(0x14, 0x14, 0x1b)
+        );
         assert_eq!(pal.bubble_in_bg, super::Color32::from_rgb(0x10, 0x10, 0x15));
 
         // Legacy v1 setting with a user-chosen non-green custom color (Sapphire) is preserved.
@@ -4869,8 +4881,8 @@ mod tests {
         let mut avatar_keys = Vec::new();
         for i in 0..12 {
             let ava_url = format!("https://s120-ava-talk.zadn.vn/switch_bench_{i}.jpg");
-            let file_key = crate::chat::avatar_file_key(Some(&ava_url))
-                .unwrap_or_else(|| ava_url.clone());
+            let file_key =
+                crate::chat::avatar_file_key(Some(&ava_url)).unwrap_or_else(|| ava_url.clone());
             let tex_key = format!("ava_{}", crate::crypto::md5_hex(&file_key));
             let tex = ctx.load_texture(
                 &tex_key,
@@ -5300,8 +5312,8 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
         app.threads.clear();
         for (i, (tid, name, is_group, hidden)) in thread_specs.into_iter().enumerate() {
             let ava_url = format!("https://s120-ava-talk.zadn.vn/synthetic_{i}.jpg");
-            let file_key = crate::chat::avatar_file_key(Some(&ava_url))
-                .unwrap_or_else(|| ava_url.clone());
+            let file_key =
+                crate::chat::avatar_file_key(Some(&ava_url)).unwrap_or_else(|| ava_url.clone());
             let tex_key = format!("ava_{}", crate::crypto::md5_hex(&file_key));
             let col = palette_colors[i % palette_colors.len()];
             let img = egui::ColorImage::new([48, 48], col);
@@ -5324,7 +5336,7 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
                 ChatMessage {
                     id: format!("{tid}-m1"),
                     sender: app.user_name.clone(),
-                    text: "Đã nhận được tài liệu rồi nhé!".into(),
+                    text: "Đã gửi tài liệu cho @Linh rồi nhé!".into(),
                     is_outgoing: true,
                     time: "09:32".into(),
                     ts: 1760000005000 + (i as i64) * 10000,
@@ -5357,7 +5369,7 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
                 messages.push(ChatMessage {
                     id: "qa-zalo-link-1".into(),
                     sender: "Linh".into(),
-                    text: "Tham gia nhóm tại https://zalo.me/g/testgroup nhé @Linh".into(),
+                    text: "https://zalo.me/g/testgroup".into(),
                     is_outgoing: false,
                     time: "15:06".into(),
                     ts: 1760000040000,
@@ -5369,10 +5381,11 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
                 // Media-heavy thread for #7 avatar eviction testing
                 for m in 0..16 {
                     let photo_key = format!("msg_qa_photo_{m}");
-                    let photo_img = egui::ColorImage::new([256, 256], Color32::from_rgb(40, 42, 60));
-                    let photo_tex = cc
-                        .egui_ctx
-                        .load_texture(&photo_key, photo_img, TextureOptions::LINEAR);
+                    let photo_img =
+                        egui::ColorImage::new([256, 256], Color32::from_rgb(40, 42, 60));
+                    let photo_tex =
+                        cc.egui_ctx
+                            .load_texture(&photo_key, photo_img, TextureOptions::LINEAR);
                     app.sticker_textures.insert(photo_key, photo_tex);
                     messages.push(ChatMessage {
                         id: format!("qa-media-{m}"),
@@ -5385,6 +5398,77 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
                         ..Default::default()
                     });
                 }
+            }
+            if i == 2 {
+                // Core 0.3.10 visual QA thread: #2 poll card, #3 failed/retryable photo, #4 parsed msgTypes.
+                let poll_raw = serde_json::json!({
+                    "msgId": "qa-poll-1",
+                    "msgType": "group.poll",
+                    "dName": "Lê Hoàng Anh",
+                    "content": {
+                        "poll_id": 3101,
+                        "question": "Chiều thứ 7 đi liên hoan ở đâu?",
+                        "num_vote": 7,
+                        "is_anonymous": false,
+                        "closed": false,
+                        "options": [
+                            { "option_id": 1, "content": "Lẩu nướng", "votes": 5, "voted": true },
+                            { "option_id": 2, "content": "Cà phê sách", "votes": 2, "voted": false }
+                        ]
+                    }
+                });
+                let failed_photo_url = "https://f45-zpg-r.zdn.vn/jxl/synthetic_failed_0310.jxl";
+                let failed_key = format!("thumb_{}", crate::crypto::md5_hex(failed_photo_url));
+                if app.loading_stickers.insert(failed_key.clone()) {
+                    let ticket = app.loading_stickers.ticket(&failed_key);
+                    app.loading_stickers.complete(&failed_key, &ticket, false);
+                }
+                messages = vec![
+                    ChatMessage {
+                        id: "qa-msgtype-todo".into(),
+                        sender: "Lê Hoàng Anh".into(),
+                        text: "Nộp báo cáo thực hành Hóa 11 trước 20h".into(),
+                        is_outgoing: false,
+                        time: "14:01".into(),
+                        ts: 1760000201000,
+                        delivery: crate::message_model::DeliveryState::Read,
+                        ..Default::default()
+                    },
+                    ChatMessage {
+                        id: "qa-msgtype-loc".into(),
+                        sender: "Lê Hoàng Anh".into(),
+                        text: "Thư viện Khoa học Tổng hợp, Quận 1".into(),
+                        kind: crate::message_model::MessageKind::Location,
+                        is_outgoing: false,
+                        time: "14:02".into(),
+                        ts: 1760000202000,
+                        delivery: crate::message_model::DeliveryState::Read,
+                        ..Default::default()
+                    },
+                    ChatMessage {
+                        id: "qa-poll-1".into(),
+                        sender: "Lê Hoàng Anh".into(),
+                        text: "[Hình ảnh]".into(), // proves legacy bad cached text still renders as poll card
+                        kind: crate::message_model::MessageKind::System,
+                        wire_ref: crate::message_model::WireMessageRef::from_raw(&poll_raw),
+                        is_outgoing: false,
+                        time: "14:05".into(),
+                        ts: 1760000205000,
+                        delivery: crate::message_model::DeliveryState::Read,
+                        ..Default::default()
+                    },
+                    ChatMessage {
+                        id: "qa-failed-photo-1".into(),
+                        sender: app.user_name.clone(),
+                        text: "[Hình ảnh]".into(),
+                        link_url: Some(failed_photo_url.into()),
+                        is_outgoing: true,
+                        time: "14:06".into(),
+                        ts: 1760000206000,
+                        delivery: crate::message_model::DeliveryState::Read,
+                        ..Default::default()
+                    },
+                ];
             }
             let mut thread = Thread {
                 id: tid.into(),
@@ -5411,7 +5495,11 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
             }
             app.threads.push(thread);
         }
-        app.selected_thread_index = 0;
+        app.selected_thread_index = if std::env::args().any(|arg| arg == "--qa-0310-core") {
+            2
+        } else {
+            0
+        };
     }
     if std::env::args().any(|arg| arg == "--settings-account") {
         app.settings_modal_open = true;

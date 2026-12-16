@@ -83,11 +83,9 @@ impl PendingImages {
     pub(super) fn contains(&self, key: &str) -> bool {
         self.pending.contains_key(key) || self.failed.contains(key)
     }
-    #[allow(dead_code)]
     pub(super) fn is_pending(&self, key: &str) -> bool {
         self.pending.contains_key(key)
     }
-    #[allow(dead_code)]
     pub(super) fn retry(&mut self, key: String) -> bool {
         self.failed.remove(&key);
         self.insert(key)

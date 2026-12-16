@@ -3252,10 +3252,9 @@ pub(super) fn render_message_body(
                 }
             } else {
                 // Loading / Failed placeholder frame with visual image icon and click-to-retry (#3).
-                // `PendingImages::contains` returns true for both pending and failed keys, so we
-                // check `!ticket(&key).is_cancelled()` to distinguish an active load from a failure.
-                let is_loading_now = loading_stickers.contains(&key)
-                    && !loading_stickers.ticket(&key).is_cancelled();
+                // Use `is_pending` rather than `contains` so failed keys leave the loading state
+                // and expose click-to-retry.
+                let is_loading_now = loading_stickers.is_pending(&key);
                 let disp_w = max_text_width.min(280.0);
                 let disp_h = 150.0_f32;
                 let (rect, resp) =
@@ -3323,7 +3322,7 @@ pub(super) fn render_message_body(
                         };
                         let next_key =
                             format!("thumb_{}_r{}", crate::crypto::md5_hex(next_url), next_gen);
-                        if loading_stickers.insert(next_key.clone()) {
+                        if loading_stickers.retry(next_key.clone()) {
                             if let Some(tx) = WORKER_TX.get() {
                                 let _ = tx.send(WorkerCmd::FetchStickerImage {
                                     ticket: loading_stickers.ticket(&next_key),

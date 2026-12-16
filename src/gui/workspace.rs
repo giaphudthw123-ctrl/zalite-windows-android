@@ -6427,61 +6427,69 @@ impl ZaloGuiApp {
         }
     }
 
-    /// Routes a `zalo.me` / `zaloapp.com` link inside Zalite instead of the external browser.
+    /// Routes a `zalo.me` / `zaloapp.com` link inside Zalite or the external browser.
     ///
-    /// Phone-number links dispatch `WorkerCmd::LookupPhone`, long numeric UIDs open a direct
-    /// chat, a matching 1:1 thread is selected by title, and anything else falls back to the
-    /// phone lookup modal with the link copied to the clipboard.
+    /// Group invites (`/g/`) resolve via `WorkerCmd::ResolveZaloGroupLink`, phone links dispatch
+    /// `WorkerCmd::LookupPhone`, username links dispatch `WorkerCmd::LookupUsername`, numeric UIDs
+    /// open a direct chat, and OA / QR / bare `zaloapp.com` links open externally (never triggering
+    /// the phone-search error modal).
     pub(super) fn open_zalo_link_in_app(
         &mut self,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
         url: String,
         title: String,
     ) {
-        let seg = reqwest::Url::parse(&url)
-            .ok()
-            .and_then(|u| {
-                u.path_segments()
-                    .and_then(|mut s| s.next().map(str::to_owned))
-            })
-            .unwrap_or_default();
-        let digits_only = !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit());
-        if digits_only
-            && (9..=12).contains(&seg.len())
-            && (seg.starts_with('0') || seg.starts_with("84"))
-        {
-            self.phone_modal_open = true;
-            self.phone_modal_input = seg.clone();
-            self.phone_lookup_loading = true;
-            self.phone_lookup_result = None;
-            self.phone_lookup_error = None;
-            if let Some(tx) = WORKER_TX.get() {
-                let _ = tx.send(WorkerCmd::LookupPhone { phone: seg });
+        use crate::chat::zalo_link::{classify_zalo_link, ZaloLinkKind};
+        match classify_zalo_link(&url) {
+            Some(ZaloLinkKind::GroupInvite { url: link_url, .. }) => {
+                if let Some(tx) = WORKER_TX.get() {
+                    let _ = tx.send(WorkerCmd::ResolveZaloGroupLink { url: link_url });
+                }
+                self.show_toast("Đang tải thông tin nhóm Zalo…");
             }
-            self.show_toast("Đang tra cứu hồ sơ Zalo trong ứng dụng…");
-        } else if digits_only && seg.len() > 12 {
-            self.open_direct_chat(seg, title, None, String::new());
-        } else if let Some(idx) = self
-            .threads
-            .iter()
-            .position(|t| !t.is_group && !title.is_empty() && t.name.eq_ignore_ascii_case(&title))
-        {
-            self.selected_thread_index = idx;
-            self.contacts_view_open = false;
-            self.show_toast(format!("Đã mở hội thoại với {title}"));
-        } else {
-            ctx.copy_text(url.clone());
-            self.phone_modal_open = true;
-            self.phone_modal_input = if !seg.is_empty() && seg != "g" && seg != "qr" {
-                seg
-            } else {
-                String::new()
-            };
-            self.phone_lookup_loading = false;
-            self.phone_lookup_result = None;
-            self.phone_lookup_error = Some(format!(
-                "Liên kết Zalo đã sao chép ({url}). Nhập SĐT để tìm và nhắn tin trong Zalite."
-            ));
+            Some(ZaloLinkKind::Phone(phone)) => {
+                self.phone_modal_open = true;
+                self.phone_modal_input = phone.clone();
+                self.phone_lookup_loading = true;
+                self.phone_lookup_result = None;
+                self.phone_lookup_error = None;
+                if let Some(tx) = WORKER_TX.get() {
+                    let _ = tx.send(WorkerCmd::LookupPhone { phone });
+                }
+                self.show_toast("Đang tra cứu hồ sơ Zalo trong ứng dụng…");
+            }
+            Some(ZaloLinkKind::Uid(uid)) => {
+                self.open_direct_chat(uid, title, None, String::new());
+            }
+            Some(ZaloLinkKind::Username(username)) => {
+                if let Some(idx) = self.threads.iter().position(|t| {
+                    !t.is_group && !title.is_empty() && t.name.eq_ignore_ascii_case(&title)
+                }) {
+                    self.selected_thread_index = idx;
+                    self.contacts_view_open = false;
+                    self.show_toast(format!("Đã mở hội thoại với {title}"));
+                } else {
+                    self.phone_modal_open = true;
+                    self.phone_modal_input = username.clone();
+                    self.phone_lookup_loading = true;
+                    self.phone_lookup_result = None;
+                    self.phone_lookup_error = None;
+                    if let Some(tx) = WORKER_TX.get() {
+                        let _ = tx.send(WorkerCmd::LookupUsername { username });
+                    }
+                    self.show_toast("Đang tra cứu tài khoản Zalo theo tên người dùng…");
+                }
+            }
+            Some(
+                ZaloLinkKind::OfficialAccount { url: target, .. }
+                | ZaloLinkKind::QrProfile { url: target, .. }
+                | ZaloLinkKind::ExternalWeb(target),
+            ) => {
+                open_external_url(&target);
+            }
+            None => {
+                open_external_url(&url);
+            }
         }
     }
 }
