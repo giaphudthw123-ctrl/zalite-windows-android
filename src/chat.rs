@@ -7,6 +7,11 @@ use serde_json::{json, Value};
 
 use crate::session::{obj, Session};
 
+#[path = "poll.rs"]
+pub mod poll;
+#[path = "zalo_link.rs"]
+pub mod zalo_link;
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ChatMessage {
     #[serde(default)]
@@ -5588,6 +5593,43 @@ fn extract_content_text(v: &Value) -> Option<String> {
                     }
                 }
             }
+            if let Some(params_val) = o.get("params").and_then(|v| match v {
+                Value::Object(_) => Some(v.clone()),
+                Value::String(s) if s.trim().starts_with('{') => {
+                    serde_json::from_str::<Value>(s.trim()).ok()
+                }
+                _ => None,
+            }) {
+                // `chat.todo` carries text at `params.item.content`; `chat.ecard` uses `previewTxt`;
+                // `chat.webcontent` / `chat.list.action` carry text in `pcItem`/`zinstant`/`bundle_data`;
+                // `chat.location.new` carries `address`/`name`.
+                let nested_pointers = [
+                    "/item/content",
+                    "/item/title",
+                    "/pcItem/title",
+                    "/pcItem/description",
+                    "/zinstant/title",
+                    "/zinstant/description",
+                    "/bundle_data/title",
+                    "/bundle_data/description",
+                    "/previewTxt",
+                    "/address",
+                    "/name",
+                    "/title",
+                    "/description",
+                    "/content",
+                    "/text",
+                    "/msg",
+                ];
+                for ptr in nested_pointers {
+                    if let Some(s) = params_val.pointer(ptr).and_then(Value::as_str) {
+                        let t = s.trim();
+                        if !t.is_empty() && t != "sendBubbleMessage" {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+            }
             if let Some(Value::String(s)) = o.get("fileName").or_else(|| o.get("name")) {
                 if !s.trim().is_empty() {
                     return Some(format!("[Tập tin] {s}"));
@@ -5611,13 +5653,22 @@ fn normalize_msg_type(it: &Value) -> String {
         Some(Value::String(s)) => s.to_ascii_lowercase(),
         Some(Value::Number(n)) => match n.as_i64() {
             Some(1) => "chat.text".into(),
-            Some(2) => "chat.photo".into(),
+            Some(2 | 11) => "chat.photo".into(),
             Some(3) => "chat.voice".into(),
-            Some(4) => "chat.video".into(),
-            Some(5) => "chat.sticker".into(),
+            Some(4 | 18) => "chat.video".into(),
+            Some(5 | 13) => "chat.sticker".into(),
+            Some(6) => "chat.contact".into(),
+            Some(7) => "chat.gif".into(),
+            Some(15 | 21) => "chat.list.action".into(),
+            Some(17) => "chat.location.new".into(),
             Some(19) => "chat.file".into(),
+            Some(20 | 31) => "chat.undo".into(),
             Some(24) => "chat.location".into(),
-            Some(31) => "chat.undo".into(),
+            Some(25) => "chat.ecard".into(),
+            Some(26) => "group.poll".into(),
+            Some(40) => "chat.link".into(),
+            Some(52) => "chat.webcontent".into(),
+            Some(53) => "chat.webcontent.v2".into(),
             _ => n.to_string(),
         },
         _ => String::new(),
@@ -5692,7 +5743,7 @@ pub fn is_zalo_photo_cdn_url(url: &str) -> bool {
     }
     // Direct image file extensions anywhere
     if [
-        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".ico", ".jfif", ".tiff",
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".ico", ".jfif", ".tiff", ".jxl",
     ]
     .iter()
     .any(|ext| path_part.ends_with(ext))
@@ -5707,6 +5758,7 @@ pub fn is_zalo_photo_cdn_url(url: &str) -> bool {
         || u.contains("res-zalo")
         || ((u.contains("zdn.vn") || u.contains("zadn.vn"))
             && (path_part.contains("/jpg/")
+                || path_part.contains("/jxl/")
                 || path_part.contains("/png/")
                 || path_part.contains("/webp/")
                 || path_part.contains("/gif/")
@@ -5859,26 +5911,41 @@ fn extract_link_info(
             (None, None, None, None, None)
         }
         Value::Object(o) => {
-            let href = o
-                .get("href")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|h| {
-                    !h.is_empty() && (h.starts_with("http://") || h.starts_with("https://"))
+            let pick_http_url = |keys: &[&str]| -> Option<String> {
+                keys.iter().find_map(|k| {
+                    o.get(*k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|h| {
+                            !h.is_empty() && (h.starts_with("http://") || h.starts_with("https://"))
+                        })
+                        .map(str::to_string)
                 })
-                .map(str::to_string);
+            };
+            // Match upstream `ctdozlite` (`src/chat.rs:8778-8802`) URL priority.
+            let href = pick_http_url(&[
+                "href",
+                "normalUrl",
+                "hdUrl",
+                "oriUrl",
+                "url",
+                "videoUrl",
+                "playUrl",
+                "thumb",
+                "hd",
+            ]);
             let Some(url) = href else {
                 return (None, None, None, None, None);
             };
-            let thumb = o
-                .get("thumb")
-                .or_else(|| o.get("hd"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|t| {
-                    !t.is_empty() && (t.starts_with("http://") || t.starts_with("https://"))
-                })
-                .map(str::to_string);
+            let thumb = pick_http_url(&[
+                "thumb",
+                "hd",
+                "thumbUrl",
+                "video_thumb",
+                "image",
+                "banner",
+                "cover",
+            ]);
             let mut title = o
                 .get("fileName")
                 .or_else(|| o.get("name"))
@@ -5887,7 +5954,7 @@ fn extract_link_info(
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(str::to_string);
-            let desc = o
+            let mut desc = o
                 .get("description")
                 .or_else(|| o.get("caption"))
                 .and_then(Value::as_str)
@@ -5909,6 +5976,16 @@ fn extract_link_info(
                         title = p_json
                             .get("fileName")
                             .or_else(|| p_json.get("mediaTitle"))
+                            .or_else(|| p_json.get("title"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                    }
+                    if desc.is_none() {
+                        desc = p_json
+                            .get("previewTxt")
+                            .or_else(|| p_json.get("description"))
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
@@ -5991,19 +6068,23 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
         .and_then(extract_content_text)
         .unwrap_or_default();
 
+    let is_poll_msg = matches!(msg_type.as_str(), "group.poll" | "26");
     let is_voice_msg = matches!(msg_type.as_str(), "chat.voice" | "voice" | "3");
     if is_voice_msg {
         link_src = Some("Thoại Zalo".into());
     }
-    let is_video_msg = matches!(msg_type.as_str(), "chat.video" | "video" | "4")
-        || link_url.as_deref().is_some_and(is_zalo_video_cdn_url);
-    let is_photo_msg = !is_voice_msg
+    let is_video_msg = !is_poll_msg
+        && (matches!(msg_type.as_str(), "chat.video" | "video" | "4" | "18")
+            || link_url.as_deref().is_some_and(is_zalo_video_cdn_url));
+    let is_photo_msg = !is_poll_msg
+        && !is_voice_msg
         && !is_video_msg
-        && (matches!(msg_type.as_str(), "chat.photo" | "photo" | "2")
+        && (matches!(msg_type.as_str(), "chat.photo" | "photo" | "2" | "11")
             || link_src.as_deref() == Some("Hình ảnh Zalo")
             || link_url.as_deref().is_some_and(is_zalo_photo_cdn_url)
             || link_thumb.as_deref().is_some_and(is_zalo_photo_cdn_url));
-    let is_file_msg = !is_voice_msg
+    let is_file_msg = !is_poll_msg
+        && !is_voice_msg
         && !is_video_msg
         && (matches!(
             msg_type.as_str(),
@@ -6013,7 +6094,21 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
                 .as_deref()
                 .is_some_and(|u| u.to_ascii_lowercase().contains("/renewmedia")));
 
-    if is_video_msg && sticker_meta.is_none() {
+    if is_poll_msg {
+        let fallback_actor = it
+            .get("dName")
+            .or_else(|| it.get("displayName"))
+            .or_else(|| it.get("fromName"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(poll_data) =
+            raw_content_val.and_then(|v| poll::parse_poll_payload(v, fallback_actor))
+        {
+            content = poll_data.notice_text;
+        } else if content.trim().is_empty() {
+            content = "[Bình chọn]".to_string();
+        }
+    } else if is_video_msg && sticker_meta.is_none() {
         link_src = Some("Video Zalo".to_string());
         let resolved_name = resolve_attachment_file_name(
             link_title.as_deref(),
@@ -6070,7 +6165,7 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
             }
         }
     }
-    let is_undo_type = matches!(msg_type.as_str(), "chat.undo" | "undo" | "31");
+    let is_undo_type = matches!(msg_type.as_str(), "chat.undo" | "undo" | "20" | "31");
     if is_undo_type {
         content = "[Tin nhắn đã thu hồi]".to_string();
         sticker_meta = None;
@@ -6100,24 +6195,40 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
 
     if content.is_empty() {
         content = match msg_type.as_str() {
-            "chat.sticker" | "sticker" | "5" => "[Nhãn dán]".to_string(),
-            "chat.photo" | "photo" | "2" => "[Hình ảnh]".to_string(),
+            "group.poll" | "26" => "[Bình chọn]".to_string(),
+            "chat.sticker" | "sticker" | "5" | "13" => "[Nhãn dán]".to_string(),
+            "chat.photo" | "photo" | "2" | "11" => "[Hình ảnh]".to_string(),
+            "chat.gif" | "gif" | "7" => "[GIF]".to_string(),
             "chat.voice" | "voice" | "3" => "[Tin nhắn thoại]".to_string(),
-            "chat.video" | "video" | "4" => "[Video]".to_string(),
+            "chat.video" | "video" | "4" | "18" => "[Video]".to_string(),
             "chat.file" | "file" | "19" => "[Tập tin]".to_string(),
-            "chat.location" | "location" | "24" => "[Vị trí]".to_string(),
-            "chat.contact" | "contact" => "[Danh thiếp]".to_string(),
-            "chat.undo" | "undo" | "31" => "[Tin nhắn đã thu hồi]".to_string(),
+            "chat.location.new" | "chat.location" | "location" | "17" | "24" => {
+                "[Vị trí]".to_string()
+            }
+            "chat.contact" | "contact" | "6" => "[Danh thiếp]".to_string(),
+            "chat.undo" | "undo" | "20" | "31" => "[Tin nhắn đã thu hồi]".to_string(),
+            "chat.todo" => "[Nhắc hẹn / Công việc]".to_string(),
+            "chat.ecard" | "25" => "[Thiệp]".to_string(),
+            "chat.link" | "share.link" | "40" => "[Liên kết]".to_string(),
             "chat.recommended" | "share.file" => "[Chia sẻ]".to_string(),
+            "chat.webcontent" | "chat.webcontent.v2" | "chat.list.action" | "15" | "21" | "52"
+            | "53" => "[Nội dung chia sẻ]".to_string(),
             _ => {
                 let obj = it.get("content").or_else(|| it.get("message"));
                 if let Some(o) = obj {
+                    let has_non_empty_media_url = o
+                        .get("href")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                        || o.get("thumb")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
                     if o.get("catId").is_some()
                         || o.get("stickerId").is_some()
                         || o.get("id").is_some()
                     {
                         "[Nhãn dán]".to_string()
-                    } else if o.get("href").is_some() || o.get("thumb").is_some() {
+                    } else if has_non_empty_media_url {
                         "[Hình ảnh]".to_string()
                     } else if o.is_object() {
                         "[Tin nhắn]".to_string()
@@ -6309,10 +6420,26 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
         .unwrap_or_default();
     let kind = if is_undo_type {
         crate::message_model::MessageKind::Recall
+    } else if is_poll_msg {
+        crate::message_model::MessageKind::System
     } else if is_voice_msg {
         crate::message_model::MessageKind::Voice
-    } else if matches!(msg_type.as_str(), "chat.contact" | "contact") {
+    } else if matches!(msg_type.as_str(), "chat.contact" | "contact" | "6") {
         crate::message_model::MessageKind::Contact
+    } else if matches!(
+        msg_type.as_str(),
+        "chat.location.new" | "chat.location" | "location" | "17" | "24"
+    ) {
+        crate::message_model::MessageKind::Location
+    } else if matches!(msg_type.as_str(), "chat.gif" | "gif" | "7") {
+        crate::message_model::MessageKind::Gif
+    } else if matches!(
+        msg_type.as_str(),
+        "chat.webcontent" | "chat.webcontent.v2" | "chat.list.action" | "15" | "21" | "52" | "53"
+    ) {
+        crate::message_model::MessageKind::WebContent
+    } else if matches!(msg_type.as_str(), "chat.link" | "share.link" | "40") {
+        crate::message_model::MessageKind::Link
     } else {
         Default::default()
     };
@@ -7180,6 +7307,188 @@ pub async fn find_user_by_phone(s: &Session, raw_phone: &str) -> Result<PhoneLoo
         friendship,
     })
 }
+
+/// Preview metadata returned by `GET {group}/api/group/link/ginfo` (`zca-js` `getGroupLinkInfo.ts:39-60`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupLinkInfo {
+    pub group_id: String,
+    pub name: String,
+    pub desc: String,
+    pub avatar_url: Option<String>,
+    pub total_member: u64,
+}
+
+/// Outcome of `GET {group}/api/group/link/join` (`zca-js` `joinGroupLink.ts:6-30`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupJoinOutcome {
+    Joined,
+    AlreadyMember,
+    PendingApproval,
+}
+
+/// Inspect a `zalo.me/g/<code>` group invite link via `GET {group}/api/group/link/ginfo`.
+pub async fn get_group_link_info(s: &Session, link: &str) -> Result<GroupLinkInfo> {
+    if s.login.is_none() {
+        anyhow::bail!("chưa đăng nhập");
+    }
+    let clean_link = link.trim();
+    if clean_link.is_empty() {
+        anyhow::bail!("Liên kết nhóm không hợp lệ");
+    }
+    let body = obj(&[
+        ("link", json!(clean_link)),
+        ("avatar_size", json!(120)),
+        ("member_avatar_size", json!(120)),
+        ("mpage", json!(1)),
+    ]);
+    let enc = s.encoded_params(&body)?;
+    let host = if !s.domains.group.is_empty() {
+        s.domains.group.trim_end_matches('/')
+    } else {
+        crate::endpoints::service("group")
+            .ok_or_else(|| anyhow::anyhow!("Thiếu máy chủ nhóm trong endpoints.rs"))?
+    };
+    let url = format!(
+        "{host}/api/group/link/ginfo?{}&params={enc}",
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let dec = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    if let Some(code) = dec.get("error_code").and_then(Value::as_i64) {
+        if code != 0 {
+            let err_msg = dec
+                .get("error_message")
+                .and_then(Value::as_str)
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or("Không thể xem thông tin nhóm từ liên kết này");
+            anyhow::bail!("{err_msg} (mã {code})");
+        }
+    }
+    let data = dec.get("data").unwrap_or(&dec);
+    let group_id = pick_str(data, &["groupId", "group_id", "id"]).unwrap_or_default();
+    let name =
+        pick_str(data, &["name", "groupName", "title"]).unwrap_or_else(|| "Nhóm Zalo".to_string());
+    let desc = pick_str(data, &["desc", "description"]).unwrap_or_default();
+    let avatar_url = pick_str(data, &["fullAvt", "avt", "avatar"]);
+    let total_member = data
+        .get("totalMember")
+        .or_else(|| data.get("total_member"))
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+        .unwrap_or(0);
+    Ok(GroupLinkInfo {
+        group_id,
+        name,
+        desc,
+        avatar_url,
+        total_member,
+    })
+}
+
+/// Join a group from a `zalo.me/g/<code>` invite link via `GET {group}/api/group/link/join`.
+pub async fn join_group_link(s: &Session, link: &str) -> Result<GroupJoinOutcome> {
+    if s.login.is_none() {
+        anyhow::bail!("chưa đăng nhập");
+    }
+    let clean_link = link.trim();
+    if clean_link.is_empty() {
+        anyhow::bail!("Liên kết nhóm không hợp lệ");
+    }
+    let body = obj(&[("link", json!(clean_link)), ("clientLang", json!("vi"))]);
+    let enc = s.encoded_params(&body)?;
+    let host = if !s.domains.group.is_empty() {
+        s.domains.group.trim_end_matches('/')
+    } else {
+        crate::endpoints::service("group")
+            .ok_or_else(|| anyhow::anyhow!("Thiếu máy chủ nhóm trong endpoints.rs"))?
+    };
+    let url = format!(
+        "{host}/api/group/link/join?{}&params={enc}",
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let dec = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    if let Some(code) = dec.get("error_code").and_then(Value::as_i64) {
+        match code {
+            0 => return Ok(GroupJoinOutcome::Joined),
+            178 => return Ok(GroupJoinOutcome::AlreadyMember),
+            240 => return Ok(GroupJoinOutcome::PendingApproval),
+            _ => {
+                let err_msg = dec
+                    .get("error_message")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or("Không thể tham gia nhóm từ liên kết này");
+                anyhow::bail!("{err_msg} (mã {code})");
+            }
+        }
+    }
+    Ok(GroupJoinOutcome::Joined)
+}
+
+/// Look up a Zalo user by username via `GET {friend}/api/friend/search/by-user-name`
+/// (`zca-js` `findUserByUsername.ts:8-30`).
+pub async fn find_user_by_username(s: &Session, raw_username: &str) -> Result<PhoneLookupResult> {
+    if s.login.is_none() {
+        anyhow::bail!("chưa đăng nhập");
+    }
+    let username = raw_username.trim().trim_start_matches('@');
+    if username.len() < 3 {
+        anyhow::bail!("Tên người dùng Zalo không hợp lệ");
+    }
+    let body = obj(&[("user_name", json!(username)), ("avatar_size", json!(240))]);
+    let enc = s.encoded_params(&body)?;
+    let host = if !s.domains.friend.is_empty() {
+        s.domains.friend.trim_end_matches('/')
+    } else {
+        crate::endpoints::service("friend")
+            .ok_or_else(|| anyhow::anyhow!("Thiếu máy chủ bạn bè trong endpoints.rs"))?
+    };
+    let url = format!(
+        "{host}/api/friend/search/by-user-name?{}&params={enc}",
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let dec = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    if let Some(code) = dec.get("error_code").and_then(Value::as_i64) {
+        if code != 0 {
+            let err_msg = dec
+                .get("error_message")
+                .and_then(Value::as_str)
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or("Không tìm thấy tài khoản Zalo với tên người dùng này");
+            anyhow::bail!("{err_msg} (mã {code})");
+        }
+    }
+    let data = dec.get("data").unwrap_or(&dec);
+    let Some(uid) = pick_str(data, &["uid", "userId", "id", "globalId"]) else {
+        anyhow::bail!("Không tìm thấy tài khoản Zalo với tên người dùng này");
+    };
+    let display_name = pick_str(
+        data,
+        &["display_name", "displayName", "zalo_name", "zaloName"],
+    )
+    .unwrap_or_else(|| username.to_string());
+    let zalo_name = pick_str(
+        data,
+        &["zalo_name", "zaloName", "display_name", "displayName"],
+    )
+    .unwrap_or_else(|| display_name.clone());
+    let avatar = pick_str(data, &["avatar", "avt"]).unwrap_or_default();
+    let status = pick_str(data, &["status"]).unwrap_or_default();
+    let friendship = check_friendship_status(s, &uid)
+        .await
+        .unwrap_or(FriendshipStatus::Unknown);
+    Ok(PhoneLookupResult {
+        user_id: uid,
+        display_name,
+        zalo_name,
+        phone: String::new(),
+        avatar,
+        status,
+        friendship,
+    })
+}
+
 /// Board topic type for a pinned chat message (`MSG_TOPIC` = 2 in Zalo's topic enum:
 /// `TEXT_TOPIC=0`, `LINK_TOPIC=1`, `MSG_TOPIC=2`, `POLL_TOPIC=3`, `REMINDER_TOPIC=4`).
 pub const MSG_TOPIC: i32 = 2;
@@ -9299,6 +9608,118 @@ mod tests {
         assert_eq!(threads[2].messages[0].text, "Tin nhan trong nhom");
         assert_eq!(threads[2].messages[0].sender, "Nguyen Van B");
         assert!(!threads[2].messages[0].is_outgoing);
+    }
+
+    #[test]
+    fn test_parse_group_poll_does_not_become_photo_placeholder() {
+        let raw = json!({
+            "msgId": "poll_0310_1",
+            "msgType": "group.poll",
+            "uidFrom": "1001",
+            "dName": "An",
+            "ts": 1_700_000_001_000_i64,
+            "content": {
+                "action": "create",
+                "href": "",
+                "thumb": "",
+                "title": "",
+                "description": "",
+                "params": r#"{"pollId":42,"question":"Đi ăn tối nay?","dName":"An","msg":{"vi":"%1$s đã tạo bình chọn: %2$s"}}"#
+            }
+        });
+        let msg = parse_chat_message(&raw).expect("group.poll should parse");
+        assert_eq!(msg.kind, crate::message_model::MessageKind::System);
+        assert_eq!(msg.text, "An đã tạo bình chọn: Đi ăn tối nay?");
+        assert_ne!(msg.text, "[Hình ảnh]");
+        let parsed = poll::parse_poll_from_message(&msg).expect("poll metadata preserved");
+        assert_eq!(parsed.poll_id.as_deref(), Some("42"));
+        assert_eq!(parsed.question, "Đi ăn tối nay?");
+    }
+
+    #[test]
+    fn test_parse_photo_from_normal_url_and_jxl_cdn() {
+        let raw = json!({
+            "msgId": "photo_0310_1",
+            "msgType": "chat.photo",
+            "uidFrom": "1002",
+            "ts": 1_700_000_002_000_i64,
+            "content": {
+                "normalUrl": "https://f45-zpg-r.zdn.vn/jxl/photo123.jxl?jxlstatus=1",
+                "thumbUrl": "https://f45-zpg-r.zdn.vn/jpg/thumb123.jpg"
+            }
+        });
+        let msg = parse_chat_message(&raw).expect("photo with normalUrl should parse");
+        assert_eq!(
+            msg.link_url.as_deref(),
+            Some("https://f45-zpg-r.zdn.vn/jxl/photo123.jxl?jxlstatus=1")
+        );
+        assert_eq!(
+            msg.link_thumb.as_deref(),
+            Some("https://f45-zpg-r.zdn.vn/jpg/thumb123.jpg")
+        );
+        assert!(is_zalo_photo_cdn_url(
+            "https://f45-zpg-r.zdn.vn/jxl/photo123.jxl?jxlstatus=1"
+        ));
+    }
+
+    #[test]
+    fn test_parse_remaining_message_types_todo_ecard_location_webcontent() {
+        let todo = json!({
+            "msgId": "todo_1",
+            "msgType": "chat.todo",
+            "uidFrom": "1003",
+            "ts": 1_700_000_003_000_i64,
+            "content": { "params": r#"{"item":{"content":"Nộp bài tập trước 20h"}}"# }
+        });
+        assert_eq!(
+            parse_chat_message(&todo).unwrap().text,
+            "Nộp bài tập trước 20h"
+        );
+
+        let ecard = json!({
+            "msgId": "ecard_1",
+            "msgType": "chat.ecard",
+            "uidFrom": "1003",
+            "ts": 1_700_000_004_000_i64,
+            "content": { "params": r#"{"previewTxt":"Chúc mừng sinh nhật!"}"# }
+        });
+        assert_eq!(
+            parse_chat_message(&ecard).unwrap().text,
+            "Chúc mừng sinh nhật!"
+        );
+
+        let loc = json!({
+            "msgId": "loc_1",
+            "msgType": "chat.location.new",
+            "uidFrom": "1003",
+            "ts": 1_700_000_005_000_i64,
+            "content": { "params": r#"{"address":"Quận 1, TP.HCM"}"# }
+        });
+        let loc_msg = parse_chat_message(&loc).unwrap();
+        assert_eq!(loc_msg.text, "Quận 1, TP.HCM");
+        assert_eq!(loc_msg.kind, crate::message_model::MessageKind::Location);
+
+        let web = json!({
+            "msgId": "web_1",
+            "msgType": 53,
+            "uidFrom": "1003",
+            "ts": 1_700_000_006_000_i64,
+            "content": { "params": r#"{"pcItem":{"title":"Thông báo lịch thi"}}"# }
+        });
+        let web_msg = parse_chat_message(&web).unwrap();
+        assert_eq!(web_msg.text, "Thông báo lịch thi");
+        assert_eq!(web_msg.kind, crate::message_model::MessageKind::WebContent);
+
+        let gif = json!({
+            "msgId": "gif_1",
+            "msgType": 7,
+            "uidFrom": "1003",
+            "ts": 1_700_000_007_000_i64,
+            "content": {}
+        });
+        let gif_msg = parse_chat_message(&gif).unwrap();
+        assert_eq!(gif_msg.text, "[GIF]");
+        assert_eq!(gif_msg.kind, crate::message_model::MessageKind::Gif);
     }
 
     #[test]
