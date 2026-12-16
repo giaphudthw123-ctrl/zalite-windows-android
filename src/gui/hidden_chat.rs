@@ -275,66 +275,189 @@ impl ZaloGuiApp {
         if !self.hidden_chat.dialog {
             return;
         }
+        let pal = self.cached_palette;
         let setup = !self.has_hidden_pin();
+        let mut mask_pin = self.settings.mask_hidden_pin;
+        let mut mask_changed = false;
         let state = &mut self.hidden_chat;
         let mut open = true;
+        let mut cancelled = false;
         let mut submitted = None;
+
+        // Subtle modal backdrop so the PIN dialog has clear focus and contrast.
+        egui::Area::new(Id::new("hidden_chat_pin_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(ctx.screen_rect().min)
+            .show(ctx, |ui| {
+                let rect = ctx.screen_rect();
+                ui.allocate_rect(rect, Sense::click());
+                ui.painter()
+                    .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(130));
+            });
+
         egui::Window::new(if setup {
             "Đặt mã PIN hội thoại ẩn"
         } else {
-            "Hội thoại ẩn"
+            "Mở khóa hội thoại ẩn"
         })
         .id(Id::new("hidden_chat_pin"))
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .default_width(360.0)
+        .min_width(360.0)
+        .max_width(360.0)
         .collapsible(false)
         .resizable(false)
         .order(egui::Order::Foreground)
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(pal.bg_elevated)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .rounding(Rounding::same(12.0))
+                .inner_margin(Margin::same(20.0)),
+        )
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.label("Mã PIN gồm 4 chữ số.");
+            ui.visuals_mut().override_text_color = Some(pal.text_primary);
+            ui.set_width(320.0);
+
+            ui.horizontal(|ui| {
+                ui.label(icons::mixed_label(
+                    ui,
+                    RichText::new(lucide::LOCK).size(18.0).color(pal.primary),
+                ));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(if setup {
+                        "Tạo mã PIN gồm 4 chữ số để bảo vệ hội thoại ẩn."
+                    } else {
+                        "Nhập mã PIN 4 chữ số để xem danh sách hội thoại ẩn."
+                    })
+                    .size(12.6)
+                    .color(pal.text_secondary),
+                );
+            });
+            ui.add_space(12.0);
+
+            ui.label(
+                RichText::new("Mã PIN (4 chữ số)")
+                    .size(12.2)
+                    .color(pal.text_primary)
+                    .strong(),
+            );
+            ui.add_space(4.0);
             let entry = ui.add_enabled(
                 !state.pending,
                 egui::TextEdit::singleline(&mut state.pin)
-                    .password(true)
+                    .id(Id::new("hidden_chat_pin_input"))
+                    .password(mask_pin)
                     .char_limit(4)
-                    .hint_text("Mã PIN"),
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Nhập 4 chữ số, ví dụ 1234"),
             );
-            let mut enter = entry.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            state.pin.retain(|c| c.is_ascii_digit());
+
+            let enter_pressed = ui.input(|input| input.key_pressed(Key::Enter));
+            let mut enter = (entry.has_focus() || entry.lost_focus()) && enter_pressed;
+
             if setup {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Xác nhận mã PIN")
+                        .size(12.2)
+                        .color(pal.text_primary)
+                        .strong(),
+                );
+                ui.add_space(4.0);
                 let confirmation = ui.add_enabled(
                     !state.pending,
                     egui::TextEdit::singleline(&mut state.confirm)
-                        .password(true)
+                        .id(Id::new("hidden_chat_pin_confirm"))
+                        .password(mask_pin)
                         .char_limit(4)
-                        .hint_text("Xác nhận mã PIN"),
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Nhập lại 4 chữ số"),
                 );
-                enter =
-                    confirmation.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                state.confirm.retain(|c| c.is_ascii_digit());
+                enter = enter
+                    || ((confirmation.has_focus() || confirmation.lost_focus()) && enter_pressed);
             }
+
+            ui.add_space(10.0);
+            if ui
+                .checkbox(&mut mask_pin, "Ẩn chữ số mã PIN (••••)")
+                .on_hover_text("Mặc định hiển thị 4 chữ số để dễ kiểm tra; bật để che thành ••••")
+                .changed()
+            {
+                mask_changed = true;
+            }
+
             if let Some(error) = state.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                ui.add_space(8.0);
+                ui.colored_label(pal.danger, error);
             }
-            let label = if setup {
+
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            let label = if state.pending {
+                "Đang xử lý…"
+            } else if setup {
                 "Lưu mã PIN"
             } else {
                 "Mở danh sách ẩn"
             };
-            if ui
-                .add_enabled(!state.pending, egui::Button::new(label))
-                .clicked()
-                || (enter && !state.pending)
-            {
-                if !valid_pin(&state.pin) {
-                    state.error = Some("Nhập đúng 4 chữ số.");
-                } else if setup && state.pin.as_str() != state.confirm.as_str() {
-                    state.error = Some("Hai mã PIN chưa khớp.");
-                } else {
-                    submitted = Some(Zeroizing::new(std::mem::take(&mut state.pin)));
-                    state.confirm.zeroize();
-                }
-            }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let primary_btn = egui::Button::new(
+                        RichText::new(label)
+                            .size(12.5)
+                            .color(pal.accent_ink())
+                            .strong(),
+                    )
+                    .fill(pal.primary)
+                    .rounding(Rounding::same(8.0))
+                    .min_size(Vec2::new(124.0, 32.0));
+                    if ui
+                        .add_enabled(!state.pending, primary_btn)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                        || (enter && !state.pending)
+                    {
+                        if !valid_pin(&state.pin) {
+                            state.error = Some("Nhập đúng 4 chữ số.");
+                        } else if setup && state.pin.as_str() != state.confirm.as_str() {
+                            state.error = Some("Hai mã PIN chưa khớp.");
+                        } else {
+                            submitted = Some(Zeroizing::new(std::mem::take(&mut state.pin)));
+                            state.confirm.zeroize();
+                        }
+                    }
+
+                    let cancel_btn = egui::Button::new(
+                        RichText::new("Hủy").size(12.2).color(pal.text_secondary),
+                    )
+                    .fill(pal.bg_input)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .min_size(Vec2::new(72.0, 32.0));
+                    if ui
+                        .add_enabled(!state.pending, cancel_btn)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        cancelled = true;
+                    }
+                });
+            });
         });
-        if !open || ctx.input(|input| input.key_pressed(Key::Escape)) {
-            state.lock();
+
+        if mask_changed {
+            self.settings.mask_hidden_pin = mask_pin;
+            self.settings.save();
+        }
+        if !open || cancelled || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.hidden_chat.lock();
         } else if let Some(pin) = submitted {
             self.submit_hidden_pin(ctx, pin);
         }
@@ -360,5 +483,14 @@ mod tests {
         assert!(!verifier.verify_hidden_chat("1043").unwrap());
         assert!(verifier.verify("1042").is_err());
         assert!(!valid_pin("١٠٤٢"));
+    }
+
+    #[test]
+    fn hidden_pin_is_unmasked_by_default() {
+        let defaults = AppSettings::default();
+        assert!(
+            !defaults.mask_hidden_pin,
+            "first 4 PIN digits must not be masked by default"
+        );
     }
 }

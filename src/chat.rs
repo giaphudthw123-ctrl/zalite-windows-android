@@ -1055,19 +1055,19 @@ pub(crate) fn merge_thread_into_observing(
             {
                 existing_msg.id = msg.id.clone();
             }
-            if msg.ts > 0 && existing_msg.ts != msg.ts {
+            let is_recall = msg.kind == crate::message_model::MessageKind::Recall
+                || msg.text.trim() == "[Tin nhắn đã thu hồi]";
+            if (!is_recall || existing_msg.ts == 0) && msg.ts > 0 && existing_msg.ts != msg.ts {
                 existing_msg.ts = msg.ts;
                 existing_msg.time = msg.time;
             }
-            if msg.text.trim() == "[Tin nhắn đã thu hồi]" {
-                if !existing_msg.text.starts_with("[Đã thu hồi]") {
-                    if existing_msg.text.trim().is_empty() {
-                        existing_msg.text = "[Tin nhắn đã thu hồi]".to_string();
-                    } else {
-                        existing_msg.text = format!("[Đã thu hồi] {}", existing_msg.text);
-                    }
+            if is_recall && !existing_msg.text.starts_with("[Đã thu hồi]") {
+                if existing_msg.text.trim().is_empty() {
+                    existing_msg.text = "[Tin nhắn đã thu hồi]".to_string();
+                } else {
+                    existing_msg.text = format!("[Đã thu hồi] {}", existing_msg.text);
                 }
-                // Anti-recall: Retain sticker, link_url, link_thumb so user can still view recalled photos & media!
+                // Anti-recall: Retain sticker, link_url, link_thumb so user can still see recalled photos & media!
             }
             if existing_msg.sticker_id.is_none() && msg.sticker_id.is_some() {
                 existing_msg.sticker_id = msg.sticker_id;
@@ -4013,21 +4013,31 @@ pub(crate) async fn send_contact_card(
     client_id: u64,
 ) -> Result<(Value, String)> {
     let destination = if is_group {
-        thread.trim_start_matches("group_").trim_start_matches(['g', 'G'])
+        thread
+            .trim_start_matches("group_")
+            .trim_start_matches(['g', 'G'])
     } else {
         thread
     };
-    if s.login.is_none() || [destination, contact].iter().any(|id| {
-        id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) || *id == "0"
-    }) {
+    if s.login.is_none()
+        || [destination, contact]
+            .iter()
+            .any(|id| id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) || *id == "0")
+    {
         anyhow::bail!("Hội thoại hoặc danh thiếp không hợp lệ");
     }
 
     let params = s.encoded_params(&json!({"fids": [contact]}))?;
-    let url = format!("{}/api/friend/mget-qr?{}", s.domains.friend, s.common_params());
+    let url = format!(
+        "{}/api/friend/mget-qr?{}",
+        s.domains.friend,
+        s.common_params()
+    );
     let raw = s.post_form(&url, format!("params={params}")).await?;
     let response = s.maybe_decrypt(raw, s.session_key_bytes()).await;
-    let qr = response.pointer("/data/data").or_else(|| response.get("data"))
+    let qr = response
+        .pointer("/data/data")
+        .or_else(|| response.get("data"))
         .and_then(|data| data.get(contact))
         .and_then(Value::as_str)
         .filter(|url| url.starts_with("https://") && crate::session::is_trusted_zalo_url(url))
@@ -4038,7 +4048,11 @@ pub(crate) async fn send_contact_card(
     let url = format!("{}{route}?{}", s.domains.file, s.common_params());
     let raw = s.post_form(&url, format!("params={params}")).await?;
     let response = s.maybe_decrypt(raw, s.session_key_bytes()).await;
-    if let Some(code) = response.get("error_code").and_then(Value::as_i64).filter(|code| *code != 0) {
+    if let Some(code) = response
+        .get("error_code")
+        .and_then(Value::as_i64)
+        .filter(|code| *code != 0)
+    {
         anyhow::bail!("Zalo từ chối gửi danh thiếp ({code})");
     }
     Ok((response, qr.to_owned()))
@@ -4077,11 +4091,21 @@ mod contact_card_tests {
     #[test]
     fn contact_card_routes_send_to_the_selected_thread_with_nested_card_data() {
         for is_group in [false, true] {
-            let (route, body) = contact_card_params("42", is_group, "84", "https://test.zdn.vn/qr.jpg", 10, "fixture");
+            let (route, body) = contact_card_params(
+                "42",
+                is_group,
+                "84",
+                "https://test.zdn.vn/qr.jpg",
+                10,
+                "fixture",
+            );
             assert_eq!(body["msgType"], 6);
             assert_eq!(body["clientId"], "10");
             let info: Value = serde_json::from_str(body["msgInfo"].as_str().unwrap()).unwrap();
-            assert_eq!(info, json!({"contactUid": "84", "qrCodeUrl": "https://test.zdn.vn/qr.jpg"}));
+            assert_eq!(
+                info,
+                json!({"contactUid": "84", "qrCodeUrl": "https://test.zdn.vn/qr.jpg"})
+            );
             if is_group {
                 assert_eq!(route, "/api/group/forward");
                 assert_eq!(body["grid"], "42");
@@ -6107,23 +6131,32 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
         };
     }
 
-    let undo_target_id = if is_undo_type {
-        raw_content_val.and_then(|rv| match rv {
-            Value::Object(_) => pick_str(rv, &["globalMsgId", "msgId", "cliMsgId"]),
-            Value::String(s) if s.trim().starts_with('{') => {
-                serde_json::from_str::<Value>(s.trim())
-                    .ok()
-                    .and_then(|parsed| pick_str(&parsed, &["globalMsgId", "msgId", "cliMsgId"]))
-            }
-            _ => None,
-        })
+    let (undo_target_id, undo_target_cli_id) = if is_undo_type {
+        let extract = |val: &Value| {
+            (
+                pick_str(val, &["globalMsgId", "msgId", "cliMsgId"]),
+                pick_str(val, &["cliMsgId", "clientId"]),
+            )
+        };
+        raw_content_val
+            .and_then(|rv| match rv {
+                Value::Object(_) => Some(extract(rv)),
+                Value::String(s) if s.trim().starts_with('{') => {
+                    serde_json::from_str::<Value>(s.trim())
+                        .ok()
+                        .map(|parsed| extract(&parsed))
+                }
+                _ => None,
+            })
+            .unwrap_or((None, None))
     } else {
-        None
+        (None, None)
     };
 
     // Preserve the persisted canonical ID contract until a schema-aware migration
     // can replace legacy cliMsgId keys without duplicating cached messages.
     let msg_id = undo_target_id
+        .clone()
         .or_else(|| {
             ["msgId", "cliMsgId", "globalMsgId", "lastMsgId", "id"]
                 .iter()
@@ -6258,18 +6291,36 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
             }
         }
     }
+    let mut wire_ref = crate::message_model::WireMessageRef::from_raw(it);
+    if is_undo_type {
+        if let Some(ref target_id) = undo_target_id {
+            wire_ref.server_id = Some(Value::String(target_id.clone()));
+        }
+        if let Some(ref target_cli) = undo_target_cli_id {
+            wire_ref.client_id = Some(Value::String(target_cli.clone()));
+        }
+    }
+    let client_message_id = undo_target_cli_id
+        .or_else(|| {
+            ["cliMsgId", "clientId", "client_message_id"]
+                .iter()
+                .find_map(|key| wire_identity(it.get(*key)))
+        })
+        .unwrap_or_default();
+    let kind = if is_undo_type {
+        crate::message_model::MessageKind::Recall
+    } else if is_voice_msg {
+        crate::message_model::MessageKind::Voice
+    } else if matches!(msg_type.as_str(), "chat.contact" | "contact") {
+        crate::message_model::MessageKind::Contact
+    } else {
+        Default::default()
+    };
     Some(ChatMessage {
-        kind: if is_voice_msg {
-            crate::message_model::MessageKind::Voice
-        } else {
-            Default::default()
-        },
+        kind,
         id: msg_id,
-        client_message_id: ["cliMsgId", "clientId", "client_message_id"]
-            .iter()
-            .find_map(|key| wire_identity(it.get(*key)))
-            .unwrap_or_default(),
-        wire_ref: crate::message_model::WireMessageRef::from_raw(it),
+        client_message_id,
+        wire_ref,
         sender: display_sender,
         text: content,
         time,
@@ -6567,17 +6618,18 @@ pub fn merge_previews(threads: &mut Vec<Thread>, resp: &Value) {
                     {
                         existing.id = parsed.id;
                     }
-                    if parsed.ts > 0 && existing.ts != parsed.ts {
+                    let is_recall = parsed.kind == crate::message_model::MessageKind::Recall
+                        || parsed.text.trim() == "[Tin nhắn đã thu hồi]";
+                    if (!is_recall || existing.ts == 0) && parsed.ts > 0 && existing.ts != parsed.ts
+                    {
                         existing.ts = parsed.ts;
                         existing.time = parsed.time;
                     }
-                    if parsed.text.trim() == "[Tin nhắn đã thu hồi]" {
-                        if !existing.text.starts_with("[Đã thu hồi]") {
-                            if existing.text.trim().is_empty() {
-                                existing.text = "[Tin nhắn đã thu hồi]".to_string();
-                            } else {
-                                existing.text = format!("[Đã thu hồi] {}", existing.text);
-                            }
+                    if is_recall && !existing.text.starts_with("[Đã thu hồi]") {
+                        if existing.text.trim().is_empty() {
+                            existing.text = "[Tin nhắn đã thu hồi]".to_string();
+                        } else {
+                            existing.text = format!("[Đã thu hồi] {}", existing.text);
                         }
                     }
                     if existing.sticker_id.is_none() && parsed.sticker_id.is_some() {
@@ -8789,6 +8841,97 @@ mod tests {
             Some("https://res-zalo.zadn.vn/thumb.jpg")
         );
         assert_eq!(m.sticker_id, Some(123));
+        assert_eq!(m.ts, 1000, "recall must preserve original timestamp");
+        assert_eq!(m.time, "10:00", "recall must preserve original time");
+    }
+
+    #[test]
+    fn recall_packet_with_own_msg_id_and_newer_ts_updates_in_place_without_reordering() {
+        let orig_raw = json!({
+            "msgId": "1001",
+            "cliMsgId": "cli_1001",
+            "uidFrom": "friend_1",
+            "dName": "Friend",
+            "content": "Tin nhắn ban đầu",
+            "ts": 1_700_000_001_000_i64,
+            "msgType": "webchat"
+        });
+        let later_raw = json!({
+            "msgId": "1002",
+            "cliMsgId": "cli_1002",
+            "uidFrom": "friend_1",
+            "dName": "Friend",
+            "content": "Tin nhắn sau đó",
+            "ts": 1_700_000_060_000_i64,
+            "msgType": "webchat"
+        });
+        let undo_raw = json!({
+            "msgId": "9999",
+            "cliMsgId": "cli_9999",
+            "uidFrom": "friend_1",
+            "dName": "Friend",
+            "msgType": "chat.undo",
+            "ts": 1_700_000_120_000_i64,
+            "content": {
+                "globalMsgId": "1001",
+                "cliMsgId": "cli_1001"
+            }
+        });
+        let orig = parse_chat_message(&orig_raw).unwrap();
+        let later = parse_chat_message(&later_raw).unwrap();
+        let undo = parse_chat_message(&undo_raw).unwrap();
+        assert_eq!(undo.kind, crate::message_model::MessageKind::Recall);
+        assert_eq!(undo.id, "1001");
+
+        let mut target = Thread {
+            id: "t1".into(),
+            name: "Test".into(),
+            messages: vec![orig.clone(), later.clone()],
+            ..Default::default()
+        };
+        let incoming = Thread {
+            id: "t1".into(),
+            name: "Test".into(),
+            messages: vec![undo],
+            ..Default::default()
+        };
+        merge_thread_into(&mut target, incoming, true);
+        assert_eq!(
+            target.messages.len(),
+            2,
+            "must not append duplicate recalled msg"
+        );
+        assert_eq!(
+            target.messages[0].id, "1001",
+            "recalled msg must stay at index 0"
+        );
+        assert_eq!(
+            target.messages[0].ts, orig.ts,
+            "recalled msg must keep original ts"
+        );
+        assert_eq!(target.messages[0].text, "[Đã thu hồi] Tin nhắn ban đầu");
+        assert_eq!(
+            target.messages[1].id, "1002",
+            "later msg must stay at index 1"
+        );
+    }
+
+    #[test]
+    fn parse_chat_message_sets_contact_kind_for_chat_contact() {
+        let raw = json!({
+            "msgId": "2001",
+            "uidFrom": "friend_1",
+            "dName": "Đăng",
+            "msgType": "chat.contact",
+            "ts": 1_700_000_200_000_i64,
+            "content": {
+                "title": "Quỳnh Quỳnh",
+                "description": "{\"userId\":\"123456789\"}",
+                "thumb": "https://s120-ava-talk.zadn.vn/a.jpg"
+            }
+        });
+        let parsed = parse_chat_message(&raw).unwrap();
+        assert_eq!(parsed.kind, crate::message_model::MessageKind::Contact);
     }
 
     #[test]

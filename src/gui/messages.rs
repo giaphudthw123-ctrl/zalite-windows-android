@@ -263,17 +263,24 @@ pub(super) fn render_call_card_widget(
         );
         ui.add_space(6.0);
 
-        let btn_label = if card_width < 140.0 { "Gọi lại".to_string() } else if card.is_video {
+        let btn_label = if card_width < 140.0 {
+            "Gọi lại".to_string()
+        } else if card.is_video {
             format!("{}  Gọi video lại", lucide::VIDEO)
         } else {
             format!("{}  Gọi lại", lucide::PHONE)
         };
-        let call_btn = egui::Button::new(
-            icons::mixed_label(ui, RichText::new(btn_label)
+        let call_btn = egui::Button::new(icons::mixed_label(
+            ui,
+            RichText::new(btn_label)
                 .size(12.5)
-                .color(if pal.is_dark { pal.bubble_out_text } else { Color32::WHITE })
-                .strong()),
-        )
+                .color(if pal.is_dark {
+                    pal.bubble_out_text
+                } else {
+                    Color32::WHITE
+                })
+                .strong(),
+        ))
         .fill(pal.primary)
         .stroke(Stroke::new(1.0_f32, pal.primary_hover))
         .rounding(Rounding::same(7.0))
@@ -680,7 +687,12 @@ pub(super) fn read_clipboard_image_to_png(
     match read_clipboard_image()? {
         ClipboardImage::Pixels(rgba) => finalize_clipboard_rgba_image(rgba),
         ClipboardImage::File(path) => {
-            let rgba = decode_clipboard_image(image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?)?;
+            let rgba = decode_clipboard_image(
+                image::ImageReader::open(&path)
+                    .ok()?
+                    .with_guessed_format()
+                    .ok()?,
+            )?;
             let (width, height) = rgba.dimensions();
             let thumb = if width > 240 || height > 240 {
                 image::imageops::thumbnail(&rgba, 240, 240)
@@ -688,9 +700,15 @@ pub(super) fn read_clipboard_image_to_png(
                 rgba
             };
             let (tw, th) = thumb.dimensions();
-            Some((path, width, height, egui::ColorImage::from_rgba_unmultiplied(
-                [tw as usize, th as usize], thumb.as_raw(),
-            )))
+            Some((
+                path,
+                width,
+                height,
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [tw as usize, th as usize],
+                    thumb.as_raw(),
+                ),
+            ))
         }
     }
 }
@@ -711,13 +729,13 @@ fn decode_clipboard_image<R: std::io::BufRead + std::io::Seek>(
     limits.max_alloc = Some(100_000_000);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    (u64::from(image.width()) * u64::from(image.height()) <= 25_000_000)
-        .then(|| image.into_rgba8())
+    (u64::from(image.width()) * u64::from(image.height()) <= 25_000_000).then(|| image.into_rgba8())
 }
 
 fn decode_clipboard_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format().ok()?;
+        .with_guessed_format()
+        .ok()?;
     decode_clipboard_image(reader)
 }
 
@@ -975,49 +993,103 @@ pub(super) fn extract_message_link_view(msg: &ChatMessage) -> Option<(String, St
     Some((caption, url.to_string(), domain))
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct SharedZaloProfile {
     qr_code_url: String,
-    #[serde(alias = "contactUid")]
+    #[serde(alias = "contactUid", alias = "uid")]
     user_id: Option<serde_json::Value>,
+    #[serde(alias = "phoneNumber")]
+    phone: Option<String>,
+}
+
+pub(super) fn is_zalo_in_app_link(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    crate::session::is_trusted_zalo_url(parsed.as_str())
+        && matches!(
+            parsed.host_str(),
+            Some("zaloapp.com" | "www.zaloapp.com" | "zalo.me" | "www.zalo.me")
+        )
 }
 
 fn shared_zalo_profile(msg: &ChatMessage) -> Option<SharedZaloProfile> {
     if msg.kind == crate::message_model::MessageKind::Contact {
-        if let Some(profile) = msg.link_desc.as_deref().and_then(|desc| serde_json::from_str::<SharedZaloProfile>(desc).ok()) {
-            return (!profile.qr_code_url.trim().is_empty()).then_some(profile);
+        if let Some(profile) = msg
+            .link_desc
+            .as_deref()
+            .and_then(|desc| serde_json::from_str::<SharedZaloProfile>(desc).ok())
+        {
+            return Some(profile);
         }
-        let value = msg.wire_ref.fields.get("content")?;
-        let profile = match value.as_str() {
-            Some(raw) => serde_json::from_str::<SharedZaloProfile>(raw).ok()?,
-            None => serde_json::from_value::<SharedZaloProfile>(value.clone()).ok()?,
-        };
-        return (!profile.qr_code_url.trim().is_empty()).then_some(profile);
+        if let Some(value) = msg.wire_ref.fields.get("content") {
+            let parsed = match value.as_str() {
+                Some(raw) => serde_json::from_str::<SharedZaloProfile>(raw).ok(),
+                None => serde_json::from_value::<SharedZaloProfile>(value.clone()).ok(),
+            };
+            if let Some(profile) = parsed {
+                return Some(profile);
+            }
+        }
+        return Some(SharedZaloProfile::default());
     }
     let url = reqwest::Url::parse(msg.link_url.as_deref()?).ok()?;
-    if !crate::session::is_trusted_zalo_url(url.as_str())
-        || !matches!(url.host_str(), Some("zaloapp.com" | "www.zaloapp.com" | "zalo.me" | "www.zalo.me"))
-    {
+    if !is_zalo_in_app_link(url.as_str()) {
         return None;
     }
-    let profile: SharedZaloProfile = serde_json::from_str(msg.link_desc.as_deref()?).ok()?;
-    (!profile.qr_code_url.trim().is_empty()).then_some(profile)
+    if let Some(profile) = msg
+        .link_desc
+        .as_deref()
+        .and_then(|desc| serde_json::from_str::<SharedZaloProfile>(desc).ok())
+    {
+        if !profile.qr_code_url.trim().is_empty()
+            || profile.user_id.is_some()
+            || profile
+                .phone
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+        {
+            return Some(profile);
+        }
+    }
+    None
 }
 
 fn shared_profile_uid(msg: &ChatMessage, profile: &SharedZaloProfile) -> Option<String> {
     let content = msg.wire_ref.fields.get("content");
-    let parsed = content.and_then(serde_json::Value::as_str)
+    let parsed = content
+        .and_then(serde_json::Value::as_str)
         .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
-    let value = profile.user_id.as_ref()
-        .or_else(|| parsed.as_ref().or(content).and_then(|value| value.get("userId").or_else(|| value.get("contactUid"))))?;
-    let id = match value {
-        serde_json::Value::String(id) => id.clone(),
-        serde_json::Value::Number(id) => id.as_u64()?.to_string(),
-        _ => return None,
-    };
-    (id.bytes().all(|byte| byte.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|id| id > 0))
-        .then_some(id)
+    let desc_json = msg
+        .link_desc
+        .as_deref()
+        .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok());
+    fn pick_uid(v: &serde_json::Value) -> Option<&serde_json::Value> {
+        v.get("userId")
+            .or_else(|| v.get("contactUid"))
+            .or_else(|| v.get("uid"))
+            .or_else(|| v.get("id"))
+    }
+    let value = profile
+        .user_id
+        .as_ref()
+        .or_else(|| desc_json.as_ref().and_then(pick_uid))
+        .or_else(|| parsed.as_ref().or(content).and_then(pick_uid));
+    if let Some(value) = value {
+        let id = match value {
+            serde_json::Value::String(id) => id.trim().to_string(),
+            serde_json::Value::Number(id) => id.as_u64().map(|n| n.to_string()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        if !id.is_empty()
+            && id.bytes().all(|byte| byte.is_ascii_digit())
+            && id.parse::<u64>().is_ok_and(|id| id > 0)
+        {
+            return Some(id);
+        }
+    }
+    None
 }
 
 fn render_shared_profile_card(
@@ -1028,37 +1100,141 @@ fn render_shared_profile_card(
     textures: &media_cache::TextureCache,
     pending: &mut media_cache::PendingImages,
 ) -> Option<BubbleAction> {
-    let avatar = msg.link_thumb.as_deref().filter(|url| {
-        url.starts_with("https://") && crate::session::is_trusted_zalo_url(url)
-    });
-    let title = msg.link_title.as_deref().map(str::trim)
+    let avatar = msg
+        .link_thumb
+        .as_deref()
+        .filter(|url| url.starts_with("https://") && crate::session::is_trusted_zalo_url(url));
+    let title = msg
+        .link_title
+        .as_deref()
+        .map(str::trim)
         .filter(|name| !name.is_empty() && Some(*name) != msg.link_url.as_deref())
         .unwrap_or("Hồ sơ Zalo");
     let user_id = shared_profile_uid(msg, &profile);
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-        paint_user_avatar(ui.painter(), rect.center(), 21.0, title, false, avatar, textures, pending);
-        ui.vertical(|ui| {
-            ui.label(RichText::new(truncate_chars(title, 85)).color(pal.text_primary).strong());
-            ui.label(RichText::new("Hồ sơ Zalo").color(pal.text_secondary).size(11.5));
-        });
+    let qr = profile.qr_code_url.trim();
+    let trusted_qr = qr.starts_with("https://") && crate::session::is_trusted_zalo_url(qr);
+    // A shared phone number is the most reliable in-app route (`WorkerCmd::LookupPhone`), so it
+    // takes precedence over `link_url`, which may be a group/QR link that cannot be resolved.
+    let phone_url = profile.phone.as_deref().and_then(|raw| {
+        let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+        (9..=12)
+            .contains(&digits.len())
+            .then(|| format!("https://zalo.me/{digits}"))
     });
-    ui.add_space(4.0);
+    let profile_url = phone_url.or_else(|| {
+        msg.link_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned)
+    });
+
     let mut action = None;
+    let header_resp = ui
+        .horizontal(|ui| {
+            let (rect, av_resp) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::click());
+            paint_user_avatar(
+                ui.painter(),
+                rect.center(),
+                21.0,
+                title,
+                false,
+                avatar,
+                textures,
+                pending,
+            );
+            let txt_resp = ui
+                .vertical(|ui| {
+                    let r1 = ui.add(
+                        egui::Label::new(
+                            RichText::new(truncate_chars(title, 85))
+                                .color(pal.text_primary)
+                                .strong(),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    let sub = profile
+                        .phone
+                        .as_deref()
+                        .filter(|p| !p.trim().is_empty())
+                        .unwrap_or("Hồ sơ Zalo · Bấm để mở trong Zalite");
+                    let r2 = ui.add(
+                        egui::Label::new(RichText::new(sub).color(pal.text_secondary).size(11.5))
+                            .sense(Sense::click()),
+                    );
+                    r1.union(r2)
+                })
+                .inner;
+            av_resp.union(txt_resp)
+        })
+        .inner
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    if header_resp.clicked() {
+        if let Some(ref uid) = user_id {
+            action = Some(BubbleAction::ChatWithSharedProfile {
+                uid: uid.clone(),
+                name: title.to_owned(),
+                avatar: avatar.map(str::to_owned),
+            });
+        } else if let Some(ref url) = profile_url {
+            action = Some(BubbleAction::OpenZaloLink {
+                url: url.clone(),
+                title: title.to_owned(),
+            });
+        } else if trusted_qr {
+            action = Some(BubbleAction::OpenImagePopup {
+                tex_key: format!("thumb_{}", crate::crypto::md5_hex(qr)),
+                full_url: qr.to_owned(),
+                title: format!("Mã QR · {title}"),
+                sender: String::new(),
+                time: String::new(),
+            });
+        }
+    }
+
+    ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         if let Some(uid) = user_id {
-            if ui.button("Nhắn tin").clicked() {
+            if ui
+                .button("Nhắn tin")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 action = Some(BubbleAction::ChatWithSharedProfile {
-                    uid: uid.clone(), name: title.to_owned(), avatar: avatar.map(str::to_owned),
+                    uid: uid.clone(),
+                    name: title.to_owned(),
+                    avatar: avatar.map(str::to_owned),
                 });
             }
-            if ui.button("Kết bạn").clicked() {
-                action = Some(BubbleAction::AddSharedProfileFriend { uid, name: title.to_owned() });
+            if ui
+                .button("Kết bạn")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                action = Some(BubbleAction::AddSharedProfileFriend {
+                    uid,
+                    name: title.to_owned(),
+                });
+            }
+        } else if let Some(url) = profile_url {
+            if ui
+                .button("Mở hồ sơ trong app")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                action = Some(BubbleAction::OpenZaloLink {
+                    url,
+                    title: title.to_owned(),
+                });
             }
         }
-        let qr = profile.qr_code_url.trim();
-        let trusted = qr.starts_with("https://") && crate::session::is_trusted_zalo_url(qr);
-        if ui.add_enabled(trusted, egui::Button::new("Xem mã QR")).clicked() {
+        if trusted_qr
+            && ui
+                .button("Xem mã QR")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+        {
             action = Some(BubbleAction::OpenImagePopup {
                 tex_key: format!("thumb_{}", crate::crypto::md5_hex(qr)),
                 full_url: qr.to_owned(),
@@ -1082,7 +1258,7 @@ fn photo_display_size(available: f32, [width, height]: [usize; 2]) -> Vec2 {
     let source = Vec2::new(width as f32, height as f32);
     let scale = (available.clamp(0.0, 520.0) / source.x)
         .min(380.0 / source.y)
-        .min(1.6);
+        .min(1.0);
     source * scale
 }
 
@@ -1254,11 +1430,12 @@ pub(super) fn render_system_notice_pill(ui: &mut egui::Ui, msg: &ChatMessage, pa
             .rounding(Rounding::same(12.0))
             .inner_margin(Margin::symmetric(12.0, 4.0))
             .show(ui, |ui| {
-                ui.label(
-                    icons::mixed_label(ui, RichText::new(format!("{} {text}", lucide::SPARKLES))
+                ui.label(icons::mixed_label(
+                    ui,
+                    RichText::new(format!("{} {text}", lucide::SPARKLES))
                         .size(12.0)
-                        .color(pal.text_secondary)),
-                );
+                        .color(pal.text_secondary),
+                ));
             });
     });
 }
@@ -1865,12 +2042,20 @@ fn render_markdown_inline_rich(
     let mut job = egui::text::LayoutJob::default();
     let mention_fmt = egui::TextFormat {
         font_id: FontId::proportional(base_size),
-        color: if pal.is_dark && base_color == pal.bubble_out_text { pal.bubble_out_text } else { mention_link_color(pal) },
+        color: if pal.is_dark && base_color == pal.bubble_out_text {
+            pal.bubble_out_text
+        } else {
+            mention_link_color(pal)
+        },
         ..Default::default()
     };
     let mut first_link: Option<String> = None;
     let mut has_bare_url = false;
-    let url_col = if pal.is_dark && base_color == pal.bubble_out_text { pal.bubble_out_text } else { url_link_color(pal) };
+    let url_col = if pal.is_dark && base_color == pal.bubble_out_text {
+        pal.bubble_out_text
+    } else {
+        url_link_color(pal)
+    };
     // Hover state from the previous frame drives the hover-only underline on bare URLs.
     let hover_id = Id::new(("md_bare_url_hover", text));
     let url_hovered = ui
@@ -2335,7 +2520,14 @@ pub(super) fn render_chat_markdown_block(
                             ui.add_space((indent as f32 * 4.0).min(40.0));
                             ui.label(format!("{num}."));
                             render_markdown_inline_rich(
-                                ui, &body, CHAT_BODY_FONT_SIZE, text_col, pal, textures, loading, mentions,
+                                ui,
+                                &body,
+                                CHAT_BODY_FONT_SIZE,
+                                text_col,
+                                pal,
+                                textures,
+                                loading,
+                                mentions,
                             );
                         });
                     } else {
@@ -2432,7 +2624,14 @@ fn render_markdown_lines(
             );
         } else {
             render_markdown_inline_rich(
-                ui, trimmed, CHAT_BODY_FONT_SIZE, text_col, pal, textures, loading, mentions,
+                ui,
+                trimmed,
+                CHAT_BODY_FONT_SIZE,
+                text_col,
+                pal,
+                textures,
+                loading,
+                mentions,
             );
         }
     }
@@ -2475,7 +2674,7 @@ pub(super) fn same_message_cluster(a: &ChatMessage, b: &ChatMessage) -> bool {
 }
 
 /// Whether a file-card message is a Zalo video (poster card with inline playback).
-fn is_video_card(msg: &ChatMessage, trimmed_text: &str) -> bool {
+pub(super) fn is_video_card(msg: &ChatMessage, trimmed_text: &str) -> bool {
     msg.link_src.as_deref() == Some("Video Zalo") || trimmed_text.starts_with("[Video]")
 }
 
@@ -2584,30 +2783,99 @@ pub(super) fn message_has_timeline_content(msg: &ChatMessage) -> bool {
         || !msg.reactions.is_empty()
         || !msg.reaction_summaries.is_empty()
         || msg.is_starred
-        || [&msg.link_url, &msg.link_title, &msg.link_desc, &msg.link_thumb, &msg.link_src]
-            .iter().any(|value| value.as_deref().is_some_and(|text| !text.trim().is_empty()))
+        || [
+            &msg.link_url,
+            &msg.link_title,
+            &msg.link_desc,
+            &msg.link_thumb,
+            &msg.link_src,
+        ]
+        .iter()
+        .any(|value| value.as_deref().is_some_and(|text| !text.trim().is_empty()))
         || msg.history_source.as_ref().is_some_and(has_payload)
-    { return true; }
+    {
+        return true;
+    }
     let unknown_type = msg.wire_ref.original_type.as_ref().is_some_and(|value| {
-        value.as_str().map(|kind| !matches!(kind.trim(), "" | "webchat" | "text"))
+        value
+            .as_str()
+            .map(|kind| !matches!(kind.trim(), "" | "webchat" | "text"))
             .unwrap_or(true)
     });
     // Unknown fields may hold an unsupported attachment. Only confirmed envelope
     // metadata can be ignored; an allowlist of payload names would hide future types.
-    unknown_type || msg.wire_ref.fields.iter().any(|(key, value)| {
-        has_payload(value) && !matches!(key.as_str(),
-            "id" | "msgId" | "globalMsgId" | "lastMsgId" | "cliMsgId" | "clientId"
-            | "client_message_id" | "uidFrom" | "fromUid" | "fromId" | "senderId" | "sender"
-            | "idTo" | "toId" | "toUid" | "grid" | "groupId" | "msgType" | "messageType"
-            | "type" | "cmd" | "st" | "at" | "ts" | "timestamp" | "time" | "isOutgoing" | "status")
-    })
+    unknown_type
+        || msg.wire_ref.fields.iter().any(|(key, value)| {
+            has_payload(value)
+                && !matches!(
+                    key.as_str(),
+                    "id" | "msgId"
+                        | "globalMsgId"
+                        | "lastMsgId"
+                        | "cliMsgId"
+                        | "clientId"
+                        | "client_message_id"
+                        | "uidFrom"
+                        | "fromUid"
+                        | "fromId"
+                        | "senderId"
+                        | "sender"
+                        | "idTo"
+                        | "toId"
+                        | "toUid"
+                        | "grid"
+                        | "groupId"
+                        | "msgType"
+                        | "messageType"
+                        | "type"
+                        | "cmd"
+                        | "st"
+                        | "at"
+                        | "ts"
+                        | "timestamp"
+                        | "time"
+                        | "isOutgoing"
+                        | "status"
+                        | "dName"
+                        | "displayName"
+                        | "propertyExt"
+                        | "params"
+                        | "notify"
+                        | "ttl"
+                        | "actionId"
+                        | "topOut"
+                        | "topOutTimeOut"
+                        | "topOutImtOut"
+                        | "realMsgId"
+                        | "subType"
+                )
+        })
 }
 
 /// Use a visible fallback for opaque content rather than painting only a timestamp.
 fn message_body_text(msg: &ChatMessage) -> &str {
-    if !msg.text.trim().is_empty() { return &msg.text; }
-    if let Some(title) = msg.link_title.as_deref().filter(|title| !title.trim().is_empty()) {
+    if !msg.text.trim().is_empty() {
+        return &msg.text;
+    }
+    if let Some(title) = msg
+        .link_title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+    {
         return title;
+    }
+    if let Some(url) = msg.link_url.as_deref().filter(|url| !url.trim().is_empty()) {
+        return url;
+    }
+    if let Some(desc) = msg
+        .link_desc
+        .as_deref()
+        .filter(|desc| !desc.trim().is_empty() && !desc.trim_start().starts_with('{'))
+    {
+        return desc;
+    }
+    if let Some(src) = msg.link_src.as_deref().filter(|src| !src.trim().is_empty()) {
+        return src;
     }
     match msg.kind {
         crate::message_model::MessageKind::Recall => "Tin nhắn đã được thu hồi",
@@ -2636,30 +2904,39 @@ pub(super) fn render_message_body(
 
     let trimmed_text = msg.text.trim();
     if trimmed_text == "[Tin nhắn đã thu hồi]" {
-        ui.label(
-            icons::mixed_label(ui, RichText::new(format!("{} Tin nhắn đã được thu hồi", lucide::BAN))
+        ui.label(icons::mixed_label(
+            ui,
+            RichText::new(format!("{} Tin nhắn đã được thu hồi", lucide::BAN))
                 .color(meta_col)
                 .italics()
-                .size(13.8)),
-        );
+                .size(13.8),
+        ));
         return None;
     }
 
     if trimmed_text.starts_with("[Đã thu hồi]") {
         ui.horizontal(|ui| {
-            ui.label(
-                icons::mixed_label(ui, RichText::new(format!("{} Đã thu hồi", lucide::BAN))
+            ui.label(icons::mixed_label(
+                ui,
+                RichText::new(format!("{} Đã thu hồi", lucide::BAN))
                     .color(Color32::from_rgb(239, 68, 68))
                     .italics()
                     .strong()
-                    .size(12.0)),
-            );
+                    .size(12.0),
+            ));
         });
         ui.add_space(2.0);
     }
 
     if let Some(profile) = shared_zalo_profile(msg) {
-        return render_shared_profile_card(ui, msg, profile, pal, sticker_textures, loading_stickers);
+        return render_shared_profile_card(
+            ui,
+            msg,
+            profile,
+            pal,
+            sticker_textures,
+            loading_stickers,
+        );
     }
 
     let sender_label = if msg.is_outgoing {
@@ -2823,31 +3100,46 @@ pub(super) fn render_message_body(
                     26.0,
                     text_col.linear_multiply(0.45),
                 );
-                let label_text = if title_label != "Hình ảnh" {
-                    title_label.clone()
+                let is_loading_now = loading_stickers.contains(&key);
+                let label_text = if is_loading_now {
+                    "Đang tải hình ảnh…"
                 } else {
-                    "Đang tải hình ảnh...".to_string()
+                    "Không tải được ảnh · Bấm để thử lại"
                 };
                 ui.painter().text(
                     rect.center() + Vec2::new(0.0, 20.0),
                     egui::Align2::CENTER_CENTER,
                     label_text,
-                    FontId::proportional(12.5),
-                    text_col.linear_multiply(0.7),
+                    FontId::proportional(12.2),
+                    text_col.linear_multiply(0.75),
                 );
 
                 if resp
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Đang tải ảnh · Bấm để xem ảnh phóng to")
+                    .on_hover_text(if is_loading_now {
+                        "Đang tải ảnh · Bấm để mở trình xem ảnh"
+                    } else {
+                        "Bấm để tải lại ảnh hoặc xem ảnh phóng to"
+                    })
                     .clicked()
                 {
-                    body_action = Some(BubbleAction::OpenImagePopup {
-                        tex_key: key,
-                        full_url: open_target,
-                        title: title_label,
-                        sender: sender_label,
-                        time: msg.time.clone(),
-                    });
+                    if !is_loading_now && loading_stickers.insert(key.clone()) {
+                        if let Some(tx) = WORKER_TX.get() {
+                            let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                ticket: loading_stickers.ticket(&key),
+                                key: key.clone(),
+                                url: open_target.clone(),
+                            });
+                        }
+                    } else {
+                        body_action = Some(BubbleAction::OpenImagePopup {
+                            tex_key: key,
+                            full_url: open_target,
+                            title: title_label,
+                            sender: sender_label,
+                            time: msg.time.clone(),
+                        });
+                    }
                 }
             }
             if let Some(cap) = extract_photo_user_caption(msg) {
@@ -2868,7 +3160,11 @@ pub(super) fn render_message_body(
         // Show a clear media card instead of exposing the internal "[Hình ảnh]" marker.
         let card_width = max_text_width.min(260.0);
         egui::Frame::none()
-            .fill(if outgoing { pal.bubble_out_bg } else { pal.bg_elevated })
+            .fill(if outgoing {
+                pal.bubble_out_bg
+            } else {
+                pal.bg_elevated
+            })
             .stroke(Stroke::new(1.0_f32, pal.border))
             .rounding(Rounding::same(8.0))
             .inner_margin(Margin::symmetric(12.0, 12.0))
@@ -2876,8 +3172,24 @@ pub(super) fn render_message_body(
                 ui.set_width((card_width - 24.0).max(0.0));
                 ui.horizontal(|ui| {
                     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                    draw_icon_image(ui.painter(), icon_rect.center(), 22.0, if outgoing && pal.is_dark { pal.bubble_out_text } else { pal.primary_hover });
-                    ui.add(egui::Label::new(RichText::new("Ảnh chưa có dữ liệu xem trước").size(12.5).color(text_col)).wrap());
+                    draw_icon_image(
+                        ui.painter(),
+                        icon_rect.center(),
+                        22.0,
+                        if outgoing && pal.is_dark {
+                            pal.bubble_out_text
+                        } else {
+                            pal.primary_hover
+                        },
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Ảnh chưa có dữ liệu xem trước")
+                                .size(12.5)
+                                .color(text_col),
+                        )
+                        .wrap(),
+                    );
                 });
             });
         if let Some(caption) = extract_photo_user_caption(msg) {
@@ -3108,14 +3420,35 @@ pub(super) fn render_message_body(
                 ui.set_width((max_text_width - 16.0).max(0.0));
                 ui.horizontal_wrapped(|ui| {
                     let (icon, _) = ui.allocate_exact_size(Vec2::new(34.0, 36.0), Sense::hover());
-                    let icon_bg = if is_pdf { pal.danger.linear_multiply(0.25) } else { pal.bg_selected };
+                    let icon_bg = if is_pdf {
+                        pal.danger.linear_multiply(0.25)
+                    } else {
+                        pal.bg_selected
+                    };
                     ui.painter().rect_filled(icon, Rounding::same(6.0), icon_bg);
                     if is_pdf {
-                        ui.painter().text(icon.center(), egui::Align2::CENTER_CENTER, "PDF", FontId::proportional(11.0), pal.danger);
+                        ui.painter().text(
+                            icon.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "PDF",
+                            FontId::proportional(11.0),
+                            pal.danger,
+                        );
                     } else {
-                        draw_lucide_icon(ui.painter(), icon.center(), lucide::FILE_TEXT, 17.0, pal.text_primary);
+                        draw_lucide_icon(
+                            ui.painter(),
+                            icon.center(),
+                            lucide::FILE_TEXT,
+                            17.0,
+                            pal.text_primary,
+                        );
                     }
-                    ui.label(RichText::new(&resolved_file_name).size(13.8).strong().color(pal.text_primary));
+                    ui.label(
+                        RichText::new(&resolved_file_name)
+                            .size(13.8)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -3173,7 +3506,9 @@ pub(super) fn render_message_body(
         return None;
     };
 
-    let link_col = if pal.is_dark && outgoing { pal.bubble_out_meta } else if pal.is_dark {
+    let link_col = if pal.is_dark && outgoing {
+        pal.bubble_out_meta
+    } else if pal.is_dark {
         Color32::from_rgb(97, 175, 239)
     } else {
         pal.primary
@@ -3192,6 +3527,15 @@ pub(super) fn render_message_body(
         );
         ui.add_space(4.0);
     }
+
+    let zalo_in_app = is_zalo_in_app_link(&url);
+    let link_title_hint = msg
+        .link_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&domain)
+        .to_string();
 
     // Fit the preview within the bubble without stretching the source image.
     if let Some(thumb_url) = msg.link_thumb.as_deref().filter(|u| !u.is_empty()) {
@@ -3223,14 +3567,21 @@ pub(super) fn render_message_body(
                 .on_hover_text(&url)
                 .clicked()
             {
-                open_external_url(&url);
+                if zalo_in_app {
+                    body_action = Some(BubbleAction::OpenZaloLink {
+                        url: url.clone(),
+                        title: link_title_hint.clone(),
+                    });
+                } else {
+                    open_external_url(&url);
+                }
             }
             ui.add_space(5.0);
         }
     }
 
     // 2b. No preview at all (no thumbnail, title or description): show the raw URL as a
-    // blue link, underlined on hover, instead of a bold title that looks like plain text.
+    // clickable link, underlined subtly and stronger on hover.
     let has_thumb = msg.link_thumb.as_deref().is_some_and(|u| !u.is_empty());
     let has_title = msg
         .link_title
@@ -3243,27 +3594,50 @@ pub(super) fn render_message_body(
         .map(str::trim)
         .is_some_and(|d| !d.is_empty() && d != url);
     if !has_thumb && !has_title && !has_desc {
-        let url_col = if pal.is_dark && msg.is_outgoing { pal.bubble_out_text } else { url_link_color(pal) };
+        let url_col = url_link_color(pal);
         let hover_id = Id::new(("bare_link_hover", &msg.id, msg.ts));
         let was_hovered = ui
             .ctx()
             .data(|d| d.get_temp::<bool>(hover_id))
             .unwrap_or(false);
-        let mut job = egui::text::LayoutJob::simple(url.clone(), FontId::proportional(13.8), url_col, ui.available_width());
+        let mut job = egui::text::LayoutJob::simple(
+            url.clone(),
+            FontId::proportional(13.8),
+            url_col,
+            ui.available_width(),
+        );
         job.wrap.break_anywhere = true;
-        if was_hovered { for section in &mut job.sections { section.format.underline = Stroke::new(1.0_f32, url_col); } }
+        let underline_stroke = if was_hovered {
+            Stroke::new(1.2_f32, url_col)
+        } else {
+            Stroke::new(0.8_f32, url_col.linear_multiply(0.55))
+        };
+        for section in &mut job.sections {
+            section.format.underline = underline_stroke;
+        }
         let galley = ui.fonts(|f| f.layout_job(job));
         let resp = ui
             .add(egui::Label::new(galley).sense(Sense::click()))
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(&url);
+            .on_hover_text(if zalo_in_app {
+                format!("{url}\n(Mở trong Zalite)")
+            } else {
+                url.clone()
+            });
         if resp.hovered() != was_hovered {
             let hovered = resp.hovered();
             ui.ctx().data_mut(|d| d.insert_temp(hover_id, hovered));
             ui.ctx().request_repaint();
         }
         if resp.clicked() {
-            open_external_url(&url);
+            if zalo_in_app {
+                body_action = Some(BubbleAction::OpenZaloLink {
+                    url: url.clone(),
+                    title: link_title_hint.clone(),
+                });
+            } else {
+                open_external_url(&url);
+            }
         }
         return body_action;
     }
@@ -3293,7 +3667,14 @@ pub(super) fn render_message_body(
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(&url);
     if title_resp.clicked() {
-        open_external_url(&url);
+        if zalo_in_app {
+            body_action = Some(BubbleAction::OpenZaloLink {
+                url: url.clone(),
+                title: link_title_hint.clone(),
+            });
+        } else {
+            open_external_url(&url);
+        }
     }
 
     // 4. Optional short description (only if concise and distinct)
@@ -3317,7 +3698,14 @@ pub(super) fn render_message_body(
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(&url);
         if d_resp.clicked() {
-            open_external_url(&url);
+            if zalo_in_app {
+                body_action = Some(BubbleAction::OpenZaloLink {
+                    url: url.clone(),
+                    title: link_title_hint.clone(),
+                });
+            } else {
+                open_external_url(&url);
+            }
         }
     }
 
@@ -3331,7 +3719,14 @@ pub(super) fn render_message_body(
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(&url);
     if dom_resp.clicked() {
-        open_external_url(&url);
+        if zalo_in_app {
+            body_action = Some(BubbleAction::OpenZaloLink {
+                url: url.clone(),
+                title: link_title_hint,
+            });
+        } else {
+            open_external_url(&url);
+        }
     }
 
     body_action
@@ -3377,19 +3772,19 @@ fn video_display_title(title: Option<&str>, fallback: &str) -> String {
 }
 
 pub(super) fn photo_primary_url(msg: &ChatMessage) -> Option<&str> {
-    if let Some(th) = msg
-        .link_thumb
-        .as_deref()
-        .filter(|u| !u.is_empty() && crate::chat::is_zalo_photo_cdn_url(u))
-    {
-        return Some(th);
-    }
     if let Some(lu) = msg
         .link_url
         .as_deref()
         .filter(|u| !u.is_empty() && crate::chat::is_zalo_photo_cdn_url(u))
     {
         return Some(lu);
+    }
+    if let Some(th) = msg
+        .link_thumb
+        .as_deref()
+        .filter(|u| !u.is_empty() && crate::chat::is_zalo_photo_cdn_url(u))
+    {
+        return Some(th);
     }
     let t = msg.text.trim();
     if crate::chat::is_zalo_photo_cdn_url(t) {
@@ -3491,10 +3886,19 @@ fn bubble_shadow(fill: Color32) -> egui::epaint::Shadow {
     }
 }
 
-fn outgoing_status_color(delivery: crate::message_model::DeliveryState, pal: &ThemePalette) -> Color32 {
+fn outgoing_status_color(
+    delivery: crate::message_model::DeliveryState,
+    pal: &ThemePalette,
+) -> Color32 {
     if delivery == crate::message_model::DeliveryState::Failed {
-        if pal.is_dark { pal.danger } else { Color32::from_rgb(180, 30, 30) }
-    } else { pal.text_secondary }
+        if pal.is_dark {
+            pal.danger
+        } else {
+            Color32::from_rgb(180, 30, 30)
+        }
+    } else {
+        pal.text_secondary
+    }
 }
 
 fn delivery_label(delivery: crate::message_model::DeliveryState) -> Option<&'static str> {
@@ -3520,31 +3924,63 @@ fn render_bubble_footer(
     emoji_textures: &HashMap<String, TextureHandle>,
     reactor_name: &dyn Fn(&str) -> String,
 ) -> Option<BubbleAction> {
-    let status = (msg.is_outgoing && latest_outgoing).then(|| delivery_label(msg.delivery)).flatten();
-    if msg.reactions.is_empty() && msg.reaction_summaries.is_empty() && !msg.is_starred && status.is_none() {
+    let status = (msg.is_outgoing && latest_outgoing)
+        .then(|| delivery_label(msg.delivery))
+        .flatten();
+    if msg.reactions.is_empty()
+        && msg.reaction_summaries.is_empty()
+        && !msg.is_starred
+        && status.is_none()
+    {
         return None;
     }
-    let width = bubble.width().max(140.0).min(ui.clip_rect().width().max(0.0));
-    let left = if msg.is_outgoing { bubble.right() - width } else { bubble.left() };
-    let left = left.clamp(ui.clip_rect().left(), (ui.clip_rect().right() - width).max(ui.clip_rect().left()));
-    let rect = Rect::from_min_size(Pos2::new(left, bubble.bottom() + 2.0), Vec2::new(width, 0.0));
-    ui.scope_builder(egui::UiBuilder::new()
-        .id_salt(("bubble_footer", &msg.id, msg.ts))
-        .max_rect(rect)
-        .layout(Layout::top_down(if msg.is_outgoing { Align::Max } else { Align::Min })), |ui| {
-        ui.set_width(width);
-        let action = render_reactions(ui, msg, pal, emoji_textures, reactor_name);
-        if let Some(status) = status {
-            let check = match msg.delivery {
-                crate::message_model::DeliveryState::Read | crate::message_model::DeliveryState::Delivered => lucide::CHECK_CHECK,
-                crate::message_model::DeliveryState::ServerAccepted => lucide::CHECK,
-                _ => "",
-            };
-            ui.label(icons::mixed_label(ui, RichText::new(format!("{check} {status}").trim())
-                .size(11.5).color(outgoing_status_color(msg.delivery, pal))));
-        }
-        action
-    }).inner
+    let width = bubble
+        .width()
+        .max(140.0)
+        .min(ui.clip_rect().width().max(0.0));
+    let left = if msg.is_outgoing {
+        bubble.right() - width
+    } else {
+        bubble.left()
+    };
+    let left = left.clamp(
+        ui.clip_rect().left(),
+        (ui.clip_rect().right() - width).max(ui.clip_rect().left()),
+    );
+    let rect = Rect::from_min_size(
+        Pos2::new(left, bubble.bottom() + 2.0),
+        Vec2::new(width, 0.0),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("bubble_footer", &msg.id, msg.ts))
+            .max_rect(rect)
+            .layout(Layout::top_down(if msg.is_outgoing {
+                Align::Max
+            } else {
+                Align::Min
+            })),
+        |ui| {
+            ui.set_width(width);
+            let action = render_reactions(ui, msg, pal, emoji_textures, reactor_name);
+            if let Some(status) = status {
+                let check = match msg.delivery {
+                    crate::message_model::DeliveryState::Read
+                    | crate::message_model::DeliveryState::Delivered => lucide::CHECK_CHECK,
+                    crate::message_model::DeliveryState::ServerAccepted => lucide::CHECK,
+                    _ => "",
+                };
+                ui.label(icons::mixed_label(
+                    ui,
+                    RichText::new(format!("{check} {status}").trim())
+                        .size(11.5)
+                        .color(outgoing_status_color(msg.delivery, pal)),
+                ));
+            }
+            action
+        },
+    )
+    .inner
 }
 
 pub(super) fn render_chat_bubble(
@@ -3569,7 +4005,9 @@ pub(super) fn render_chat_bubble(
     let is_photo_card = !has_sticker && is_zalo_photo_message(msg);
     let bubble_padding = (max_bubble_width * 0.15).min(if is_photo_card { 7.0 } else { 16.0 });
     let max_text_width = (max_bubble_width - bubble_padding * 2.0).max(0.0);
-    if max_text_width < 1.0 { return None; }
+    if max_text_width < 1.0 {
+        return None;
+    }
     let call_card_opt = extract_call_card_view(msg);
     let is_call_card = call_card_opt.is_some();
     let has_voice_card = !has_sticker && is_voice_message(msg);
@@ -3601,6 +4039,13 @@ pub(super) fn render_chat_bubble(
         && msg.sender != "0"
         && !msg.sender.chars().all(|c| c.is_ascii_digit());
     let show_group_sender = !msg.is_outgoing && !prev_same_sender && is_group && sender_is_name;
+    // The rendered label falls back to the thread name for numeric UIDs, so width measurement
+    // must use the same string to avoid premature truncation.
+    let display_sender: &str = if sender_is_name {
+        &msg.sender
+    } else {
+        thread_name
+    };
 
     // Pre-measure exact content width for both outgoing and incoming bubbles so every bubble,
     // photo, and call card hugs its content tightly without horizontal overflow or inner/outer frame mismatch.
@@ -3652,7 +4097,8 @@ pub(super) fn render_chat_bubble(
     } else if is_file_card {
         max_text_width.min(420.0)
     } else if (has_link_card || msg.kind == crate::message_model::MessageKind::Contact)
-        && shared_zalo_profile(msg).is_some() {
+        && shared_zalo_profile(msg).is_some()
+    {
         max_text_width.min(320.0)
     } else if has_link_card {
         if msg.link_thumb.as_deref().is_some_and(|url| !url.is_empty()) {
@@ -3753,29 +4199,25 @@ pub(super) fn render_chat_bubble(
             }
             None => 0.0_f32,
         };
-        let sender_w = if show_group_sender {
-            ui.fonts(|f| {
-                f.layout_no_wrap(
-                    truncate_chars(&msg.sender, 22).into_owned(),
-                    FontId::proportional(12.0),
-                    Color32::WHITE,
-                )
-                .size()
-                .x
-            }) + 8.0
-        } else {
-            0.0_f32
-        };
-        text_w
-            .max(quote_w)
-            .max(sender_w)
-            .max(44.0)
-            .min(max_text_width)
-            .ceil()
-            + 4.0
+        text_w.max(quote_w).max(44.0).min(max_text_width).ceil() + 4.0
     };
 
-    let content_width = content_width.min(max_text_width);
+    let sender_w = if show_group_sender {
+        ui.fonts(|f| {
+            f.layout_no_wrap(
+                display_sender.to_string(),
+                FontId::proportional(13.0),
+                Color32::WHITE,
+            )
+            .size()
+            .x
+        })
+        .ceil()
+            + 10.0
+    } else {
+        0.0_f32
+    };
+    let content_width = content_width.max(sender_w).min(max_text_width);
     let h_margin = if has_sticker || is_frameless_photo {
         2.0_f32
     } else {
@@ -3826,7 +4268,12 @@ pub(super) fn render_chat_bubble(
                 } else {
                     Stroke::NONE
                 };
-                let rounding = Rounding { nw:16.0,ne:if prev_same_sender {16.0}else{4.0},sw:16.0,se:16.0 };
+                let rounding = Rounding {
+                    nw: 16.0,
+                    ne: if prev_same_sender { 16.0 } else { 4.0 },
+                    sw: 16.0,
+                    se: 16.0,
+                };
 
                 let mut card_action = None;
                 let mut quote_action = None;
@@ -3863,16 +4310,33 @@ pub(super) fn render_chat_bubble(
                             }
                             if show_timestamp && !has_sticker && !is_frameless_photo {
                                 ui.add_space(3.5);
-                                ui.label(RichText::new(&msg.time).size(12.0)
-                                    .color(if is_call_card && pal.is_dark { pal.text_secondary } else { pal.bubble_out_meta }));
+                                ui.label(RichText::new(&msg.time).size(12.0).color(
+                                    if is_call_card && pal.is_dark {
+                                        pal.text_secondary
+                                    } else {
+                                        pal.bubble_out_meta
+                                    },
+                                ));
                             }
                         });
                     });
                 if !has_sticker && !is_frameless_photo {
-                    appearance::paint_message_outline(ui.painter(), fr.response.rect.shrink(1.0), 16.0, pal.neon, pal.is_dark);
+                    appearance::paint_message_outline(
+                        ui.painter(),
+                        fr.response.rect.shrink(1.0),
+                        16.0,
+                        pal.neon,
+                        pal.is_dark,
+                    );
                 }
                 let reaction_action = render_bubble_footer(
-                    ui, fr.response.rect, msg, is_latest_outgoing, pal, emoji_textures, reactor_name,
+                    ui,
+                    fr.response.rect,
+                    msg,
+                    is_latest_outgoing,
+                    pal,
+                    emoji_textures,
+                    reactor_name,
                 );
                 if let Some(selecting) = multi_select_overlay(ui, &fr.response, msg, pal) {
                     return selecting;
@@ -3905,12 +4369,6 @@ pub(super) fn render_chat_bubble(
         out_resp.inner
     } else {
         ui.horizontal_top(|ui| {
-            let display_sender = if sender_is_name {
-                &msg.sender
-            } else {
-                thread_name
-            };
-
             // Sender Avatar (only on first message of a consecutive group)
             if !prev_same_sender {
                 let (av_rect, _) = ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::hover());
@@ -3958,7 +4416,12 @@ pub(super) fn render_chat_bubble(
             } else {
                 Stroke::NONE
             };
-            let rounding = Rounding { nw:if prev_same_sender {16.0}else{4.0},ne:16.0,sw:16.0,se:16.0 };
+            let rounding = Rounding {
+                nw: if prev_same_sender { 16.0 } else { 4.0 },
+                ne: 16.0,
+                sw: 16.0,
+                se: 16.0,
+            };
 
             ui.vertical(|ui| {
                 ui.set_max_width(total_bubble_w);
@@ -3975,10 +4438,13 @@ pub(super) fn render_chat_bubble(
                         ui.set_max_width(content_width);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
                             if show_group_sender {
-                                ui.label(
-                                    RichText::new(truncate_chars(display_sender, 22))
-                                        .color(pal.text_secondary)
-                                        .size(13.0),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(display_sender)
+                                            .color(pal.text_secondary)
+                                            .size(13.0),
+                                    )
+                                    .truncate(),
                                 );
                                 ui.add_space(4.0);
                             }
@@ -4014,10 +4480,22 @@ pub(super) fn render_chat_bubble(
                         });
                     });
                 if !has_sticker && !is_frameless_photo {
-                    appearance::paint_message_outline(ui.painter(),fr.response.rect.shrink(1.0),16.0,pal.neon,pal.is_dark);
+                    appearance::paint_message_outline(
+                        ui.painter(),
+                        fr.response.rect.shrink(1.0),
+                        16.0,
+                        pal.neon,
+                        pal.is_dark,
+                    );
                 }
                 let reaction_action = render_bubble_footer(
-                    ui, fr.response.rect, msg, is_latest_outgoing, pal, emoji_textures, reactor_name,
+                    ui,
+                    fr.response.rect,
+                    msg,
+                    is_latest_outgoing,
+                    pal,
+                    emoji_textures,
+                    reactor_name,
                 );
                 if let Some(selecting) = multi_select_overlay(ui, &fr.response, msg, pal) {
                     return selecting;
@@ -4081,8 +4559,19 @@ pub(super) enum BubbleAction {
         sender: String,
         time: String,
     },
-    ChatWithSharedProfile { uid: String, name: String, avatar: Option<String> },
-    AddSharedProfileFriend { uid: String, name: String },
+    ChatWithSharedProfile {
+        uid: String,
+        name: String,
+        avatar: Option<String>,
+    },
+    AddSharedProfileFriend {
+        uid: String,
+        name: String,
+    },
+    OpenZaloLink {
+        url: String,
+        title: String,
+    },
     #[cfg(target_os = "windows")]
     CopyImage(String),
     PreviewDoc {
@@ -4274,13 +4763,7 @@ fn hover_action_bar(
                 painter.circle_filled(r.center() + Vec2::new(dx, 0.0), 1.6, col);
             }
         } else {
-            painter.text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                *icon,
-                FontId::proportional(14.0),
-                col,
-            );
+            draw_lucide_icon(painter, r.center(), icon, 14.0, col);
         }
         if i == 2 {
             // Let the menu's outside-click check ignore presses on this toggle button.
@@ -4544,10 +5027,17 @@ pub(super) fn bubble_context_menu(
                 }
                 #[cfg(target_os = "windows")]
                 if is_zalo_photo_message(msg) {
-                    let image_url = msg.link_url.as_deref().filter(|url| crate::session::is_trusted_zalo_url(url))
-                        .or_else(|| photo_primary_url(msg).filter(|url| crate::session::is_trusted_zalo_url(url)));
+                    let image_url = msg
+                        .link_url
+                        .as_deref()
+                        .filter(|url| crate::session::is_trusted_zalo_url(url))
+                        .or_else(|| {
+                            photo_primary_url(msg)
+                                .filter(|url| crate::session::is_trusted_zalo_url(url))
+                        });
                     if let Some(url) = image_url {
-                        if menu_item(ui, lucide::COPY, "Sao chép ảnh", pal.text_primary).clicked() {
+                        if menu_item(ui, lucide::COPY, "Sao chép ảnh", pal.text_primary).clicked()
+                        {
                             action = Some(BubbleAction::CopyImage(url.to_owned()));
                             close_menu = true;
                         }
@@ -4600,11 +5090,12 @@ pub(super) fn bubble_context_menu(
                 } else {
                     let more_key = Id::new(("bubble_menu_more", &this_key));
                     let row = ui.add(
-                        egui::Button::new(
-                            icons::mixed_label(ui, RichText::new(format!("{}   Tuỳ chọn khác", lucide::SLIDERS))
+                        egui::Button::new(icons::mixed_label(
+                            ui,
+                            RichText::new(format!("{}   Tuỳ chọn khác", lucide::SLIDERS))
                                 .size(13.0)
-                                .color(pal.text_primary)),
-                        )
+                                .color(pal.text_primary),
+                        ))
                         .stroke(Stroke::NONE)
                         .rounding(Rounding::same(7.0))
                         .min_size(Vec2::new(ui.available_width(), 34.0)),
@@ -4729,13 +5220,16 @@ pub(super) fn render_quote_block(
     } else {
         (pal.bubble_in_text, pal.bubble_in_meta)
     };
-    let bar_col = if outgoing && pal.is_dark {
-        Color32::from_rgb(147, 197, 253)
-    } else {
-        pal.primary
-    };
-    let bg_col = if outgoing && pal.is_dark {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 42)
+    let bar_col = pal.primary;
+    // Meta grey only reaches ~6:1 on the dark quote fills; use the full bubble text colour in
+    // dark mode so quoted text stays above 7:1.
+    let quote_text_col = if pal.is_dark { text_col } else { meta_col };
+    let bg_col = if pal.is_dark {
+        if outgoing {
+            Color32::from_rgb(0x1E, 0x1E, 0x29)
+        } else {
+            Color32::from_rgb(0x19, 0x19, 0x22)
+        }
     } else if outgoing {
         Color32::from_rgba_unmultiplied(255, 255, 255, 150)
     } else {
@@ -4762,7 +5256,7 @@ pub(super) fn render_quote_block(
                     ui.add(
                         egui::Label::new(
                             RichText::new(truncate_chars(qt, 84))
-                                .color(meta_col)
+                                .color(quote_text_col)
                                 .size(12.0),
                         )
                         .wrap(),
@@ -4910,7 +5404,11 @@ pub(super) fn render_reactions(
     // Clicking the summary pill opens the "who reacted" dialog.
     let mut action: Option<BubbleAction> = None;
     ui.add_space(3.0);
-    let direction = if msg.is_outgoing { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+    let direction = if msg.is_outgoing {
+        Layout::right_to_left(Align::Center)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
     ui.with_layout(direction.with_main_wrap(true), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
 
@@ -4923,7 +5421,8 @@ pub(super) fn render_reactions(
                 .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(lucide::STAR).font(icons::font_id(16.0))
+                            RichText::new(lucide::STAR)
+                                .font(icons::font_id(16.0))
                                 .size(11.0)
                                 .color(Color32::from_rgb(234, 179, 8))
                                 .strong(),
@@ -4961,13 +5460,38 @@ pub(super) fn render_reactions(
             let total: u64 = items.iter().map(|(_, c)| *c).sum();
 
             if total > 0 {
-                let icon_width: f32 = items.iter().take(3).map(|(emoji, _)| {
-                    if emoji_textures.contains_key(emoji_to_tex_key(emoji)) { 16.0 } else {
-                        ui.fonts(|fonts| fonts.layout_no_wrap(emoji.clone(), FontId::proportional(13.0), pal.text_primary).size().x)
-                    }
-                }).sum();
-                let count_width = ui.fonts(|fonts| fonts.layout_no_wrap(total.to_string(), FontId::proportional(11.5), pal.text_primary).size().x);
-                let content_width = icon_width + count_width + 2.0 * (items.len().min(3) + 1) as f32 + 2.0;
+                let icon_width: f32 = items
+                    .iter()
+                    .take(3)
+                    .map(|(emoji, _)| {
+                        if emoji_textures.contains_key(emoji_to_tex_key(emoji)) {
+                            16.0
+                        } else {
+                            ui.fonts(|fonts| {
+                                fonts
+                                    .layout_no_wrap(
+                                        emoji.clone(),
+                                        FontId::proportional(13.0),
+                                        pal.text_primary,
+                                    )
+                                    .size()
+                                    .x
+                            })
+                        }
+                    })
+                    .sum();
+                let count_width = ui.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(
+                            total.to_string(),
+                            FontId::proportional(11.5),
+                            pal.text_primary,
+                        )
+                        .size()
+                        .x
+                });
+                let content_width =
+                    icon_width + count_width + 2.0 * (items.len().min(3) + 1) as f32 + 2.0;
                 // One compact pill like Zalo: up to 3 icons + the total. Separate pills per icon
                 // grew wider than a sticker bubble and were clipped at the window edge.
                 let fr_resp = egui::Frame::none()
@@ -4990,12 +5514,15 @@ pub(super) fn render_reactions(
                                 }
                             }
                             ui.add_space(2.0);
-                            ui.add(egui::Label::new(
-                                RichText::new(total.to_string())
-                                    .size(11.5)
-                                    .color(pal.text_primary)
-                                    .strong(),
-                            ).truncate());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(total.to_string())
+                                        .size(11.5)
+                                        .color(pal.text_primary)
+                                        .strong(),
+                                )
+                                .truncate(),
+                            );
                         });
                     })
                     .response;
@@ -5095,8 +5622,14 @@ mod quote_navigation_tests {
         let profile = shared_zalo_profile(&msg).unwrap();
         assert_eq!(shared_profile_uid(&msg, &profile), None);
         assert!(extract_message_link_view(&msg).unwrap().0.is_empty());
-        msg.wire_ref.fields.insert("content".into(), serde_json::json!({"userId":"9007199254740993"}));
-        assert_eq!(shared_profile_uid(&msg, &profile).as_deref(), Some("9007199254740993"));
+        msg.wire_ref.fields.insert(
+            "content".into(),
+            serde_json::json!({"userId":"9007199254740993"}),
+        );
+        assert_eq!(
+            shared_profile_uid(&msg, &profile).as_deref(),
+            Some("9007199254740993")
+        );
         msg.link_url = Some("https://zaloapp.com.example.org/profile".into());
         assert!(shared_zalo_profile(&msg).is_none());
     }
@@ -5105,11 +5638,44 @@ mod quote_navigation_tests {
     fn native_contact_cards_offer_in_app_actions_without_a_profile_link() {
         let msg = ChatMessage {
             kind: crate::message_model::MessageKind::Contact,
-            link_desc: Some(r#"{"contactUid":"9007199254740993","qrCodeUrl":"https://test.zdn.vn/qr.jpg"}"#.into()),
+            link_desc: Some(
+                r#"{"contactUid":"9007199254740993","qrCodeUrl":"https://test.zdn.vn/qr.jpg"}"#
+                    .into(),
+            ),
             ..Default::default()
         };
         let profile = shared_zalo_profile(&msg).expect("native card");
-        assert_eq!(shared_profile_uid(&msg, &profile).as_deref(), Some("9007199254740993"));
+        assert_eq!(
+            shared_profile_uid(&msg, &profile).as_deref(),
+            Some("9007199254740993")
+        );
+    }
+
+    #[test]
+    fn contact_cards_without_qr_url_and_zalo_links_stay_in_app() {
+        let msg = ChatMessage {
+            kind: crate::message_model::MessageKind::Contact,
+            link_title: Some("Quỳnh Quỳnh".into()),
+            link_desc: Some("zalo cô văn".into()),
+            ..Default::default()
+        };
+        assert!(shared_zalo_profile(&msg).is_some());
+        assert!(is_zalo_in_app_link("https://zalo.me/0912345678"));
+        assert!(is_zalo_in_app_link("https://zaloapp.com/qr/p/abcdef"));
+        assert!(!is_zalo_in_app_link("https://example.com/zalo.me"));
+    }
+
+    #[test]
+    fn photo_primary_url_prefers_full_link_url_over_low_res_thumb() {
+        let msg = ChatMessage {
+            link_url: Some("https://f45-zpg-r.zdn.vn/full.jpg".into()),
+            link_thumb: Some("https://f45-zpg-r.zdn.vn/thumb.jpg".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            photo_primary_url(&msg),
+            Some("https://f45-zpg-r.zdn.vn/full.jpg")
+        );
     }
 
     #[test]
@@ -5124,9 +5690,18 @@ mod quote_navigation_tests {
 
     #[test]
     fn chat_photos_fill_the_available_width_without_changing_aspect() {
-        assert_eq!(photo_display_size(500.0, [1000, 250]), Vec2::new(500.0, 125.0));
-        assert_eq!(photo_display_size(180.0, [1000, 250]), Vec2::new(180.0, 45.0));
-        assert_eq!(photo_display_size(500.0, [250, 1000]), Vec2::new(95.0, 380.0));
+        assert_eq!(
+            photo_display_size(500.0, [1000, 250]),
+            Vec2::new(500.0, 125.0)
+        );
+        assert_eq!(
+            photo_display_size(180.0, [1000, 250]),
+            Vec2::new(180.0, 45.0)
+        );
+        assert_eq!(
+            photo_display_size(500.0, [250, 1000]),
+            Vec2::new(95.0, 380.0)
+        );
     }
 
     #[test]
@@ -5140,6 +5715,7 @@ mod quote_navigation_tests {
     fn quote_navigation_bubble_propagates_action_for_both_directions() {
         for is_outgoing in [false, true] {
             let ctx = egui::Context::default();
+            setup_custom_fonts(&ctx);
             let msg = ChatMessage {
                 id: "reply-1".into(),
                 text: "Reply body".into(),
@@ -5741,49 +6317,150 @@ mod md_block_tests {
 #[cfg(test)]
 mod cyberpunk_regressions {
     use super::*;
-    fn luminance(c:Color32)->f32 {
-        let linear=|n:u8| {let v=n as f32/255.0;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
-        linear(c.r())*0.2126+linear(c.g())*0.7152+linear(c.b())*0.0722
+    fn luminance(c: Color32) -> f32 {
+        let linear = |n: u8| {
+            let v = n as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        linear(c.r()) * 0.2126 + linear(c.g()) * 0.7152 + linear(c.b()) * 0.0722
     }
-    #[test] fn every_outgoing_status_is_readable_on_canvas() {
-        let pal=ThemePalette::dark();let bg=luminance(pal.bg_chat_canvas);
-        for state in [crate::message_model::DeliveryState::Read,crate::message_model::DeliveryState::Pending,crate::message_model::DeliveryState::Failed,crate::message_model::DeliveryState::Delivered] {
-            let ink=luminance(outgoing_status_color(state,&pal));assert!((bg.max(ink)+0.05)/(bg.min(ink)+0.05)>=4.5);
+    #[test]
+    fn every_outgoing_status_is_readable_on_canvas() {
+        let pal = ThemePalette::dark();
+        let bg = luminance(pal.bg_chat_canvas);
+        for state in [
+            crate::message_model::DeliveryState::Read,
+            crate::message_model::DeliveryState::Pending,
+            crate::message_model::DeliveryState::Failed,
+            crate::message_model::DeliveryState::Delivered,
+        ] {
+            let ink = luminance(outgoing_status_color(state, &pal));
+            assert!((bg.max(ink) + 0.05) / (bg.min(ink) + 0.05) >= 4.5);
         }
     }
-    #[test] fn narrow_media_cards_do_not_panic_or_expand_row() {
+    #[test]
+    fn narrow_media_cards_do_not_panic_or_expand_row() {
         for kind in 0..6 {
             let loaded = kind == 1;
-            let ctx=egui::Context::default(); setup_custom_fonts(&ctx); let mut cache=media_cache::TextureCache::default();
-            let url="https://test.zdn.vn/photo.jpg";
-            if loaded { let texture=ctx.load_texture("synthetic",egui::ColorImage::new([640,480],Color32::WHITE),Default::default());cache.insert(format!("thumb_{}",crate::crypto::md5_hex(url)),texture); }
-            let msg=ChatMessage {text:match kind { 2=>"Cuộc gọi đi (42s)".into(),3=>format!("[Tập tin] {}.pdf","abcdefghij".repeat(30)),4=>format!("Đây là tin nhắn tiếng Việt có dấu. https://example.invalid/{}", "abcdefghij".repeat(50)),5=>"[Tin nhắn thoại]".into(),_=>"[Hình ảnh]".into() },link_src:(kind<2).then(||"Hình ảnh Zalo".into()),link_url:loaded.then(||url.into()),is_outgoing:true,..Default::default()};
+            let ctx = egui::Context::default();
+            setup_custom_fonts(&ctx);
+            let mut cache = media_cache::TextureCache::default();
+            let url = "https://test.zdn.vn/photo.jpg";
+            if loaded {
+                let texture = ctx.load_texture(
+                    "synthetic",
+                    egui::ColorImage::new([640, 480], Color32::WHITE),
+                    Default::default(),
+                );
+                cache.insert(format!("thumb_{}", crate::crypto::md5_hex(url)), texture);
+            }
+            let msg = ChatMessage {
+                text: match kind {
+                    2 => "Cuộc gọi đi (42s)".into(),
+                    3 => format!("[Tập tin] {}.pdf", "abcdefghij".repeat(30)),
+                    4 => format!(
+                        "Đây là tin nhắn tiếng Việt có dấu. https://example.invalid/{}",
+                        "abcdefghij".repeat(50)
+                    ),
+                    5 => "[Tin nhắn thoại]".into(),
+                    _ => "[Hình ảnh]".into(),
+                },
+                link_src: (kind < 2).then(|| "Hình ảnh Zalo".into()),
+                link_url: loaded.then(|| url.into()),
+                is_outgoing: true,
+                ..Default::default()
+            };
             for _ in 0..2 {
-                let _=ctx.run(egui::RawInput {screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(240.0,600.0))),..Default::default()},|ctx| {
-                    egui::CentralPanel::default().show(ctx,|ui| {
-                        let available=ui.available_width();
-                        render_chat_bubble(ui,&msg,false,false,true,false,"Fixture",None,&ThemePalette::dark(),&cache,&mut media_cache::PendingImages::default(),&HashMap::new(),0,&|id|id.to_string());
-                        assert!(ui.min_rect().width()<=available+1.0,"row expanded: {} > {}",ui.min_rect().width(),available);
-                    });
-                });
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 600.0))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let available = ui.available_width();
+                            render_chat_bubble(
+                                ui,
+                                &msg,
+                                false,
+                                false,
+                                true,
+                                false,
+                                "Fixture",
+                                None,
+                                &ThemePalette::dark(),
+                                &cache,
+                                &mut media_cache::PendingImages::default(),
+                                &HashMap::new(),
+                                0,
+                                &|id| id.to_string(),
+                            );
+                            assert!(
+                                ui.min_rect().width() <= available + 1.0,
+                                "row expanded: {} > {}",
+                                ui.min_rect().width(),
+                                available
+                            );
+                        });
+                    },
+                );
             }
         }
     }
 }
 
-#[cfg(test)] mod body_measurement_regression {
+#[cfg(test)]
+mod body_measurement_regression {
     use super::*;
-    #[test] fn short_plain_message_does_not_wrap_due_to_mismatched_measurement() {
-        let ctx=egui::Context::default();setup_custom_fonts(&ctx);
-        let msg=ChatMessage { id:"short-fixture".into(),text:"Tin đến thử nghiệm số 999".into(),..Default::default() };
+    #[test]
+    fn short_plain_message_does_not_wrap_due_to_mismatched_measurement() {
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let msg = ChatMessage {
+            id: "short-fixture".into(),
+            text: "Tin đến thử nghiệm số 999".into(),
+            ..Default::default()
+        };
         for _ in 0..2 {
-            let output=ctx.run(egui::RawInput {screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(1000.0,800.0))),..Default::default()},|ctx| {
-                egui::CentralPanel::default().show(ctx,|ui| {
-                    render_chat_bubble(ui,&msg,false,false,false,false,"Fixture",None,&ThemePalette::dark(),&media_cache::TextureCache::default(),&mut media_cache::PendingImages::default(),&HashMap::new(),0,&|id|id.to_string());
-                });
-            });
-            let body=output.shapes.iter().find_map(|shape|match &shape.shape {egui::Shape::Text(text) if text.galley.job.text==msg.text=>Some(text),_=>None}).expect("body text must render");
-            assert_eq!(body.galley.rows.len(),1);
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        render_chat_bubble(
+                            ui,
+                            &msg,
+                            false,
+                            false,
+                            false,
+                            false,
+                            "Fixture",
+                            None,
+                            &ThemePalette::dark(),
+                            &media_cache::TextureCache::default(),
+                            &mut media_cache::PendingImages::default(),
+                            &HashMap::new(),
+                            0,
+                            &|id| id.to_string(),
+                        );
+                    });
+                },
+            );
+            let body = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == msg.text => Some(text),
+                    _ => None,
+                })
+                .expect("body text must render");
+            assert_eq!(body.galley.rows.len(), 1);
         }
     }
 }
@@ -5794,9 +6471,13 @@ mod timeline_content_regressions {
 
     #[test]
     fn metadata_only_records_do_not_create_timestamp_bubbles() {
-        let mut stub = ChatMessage { id: "metadata-only".into(), time: "17:36".into(),
-            is_outgoing: true, delivery: crate::message_model::DeliveryState::Delivered,
-            ..Default::default() };
+        let mut stub = ChatMessage {
+            id: "metadata-only".into(),
+            time: "17:36".into(),
+            is_outgoing: true,
+            delivery: crate::message_model::DeliveryState::Delivered,
+            ..Default::default()
+        };
         stub.wire_ref = crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
             "msgId":"metadata-only", "msgType":"webchat", "ts":1700000000000_i64,
             "content":"  ", "st":1
@@ -5812,10 +6493,22 @@ mod timeline_content_regressions {
     #[test]
     fn opaque_media_and_replies_keep_content_and_never_render_only_time() {
         let mut cases = vec![
-            ChatMessage { kind: crate::message_model::MessageKind::Photo, ..Default::default() },
-            ChatMessage { sticker_id: Some(123), ..Default::default() },
-            ChatMessage { reply_to_text: Some("Nội dung được trích dẫn".into()), ..Default::default() },
-            ChatMessage { link_title: Some("Báo cáo.pdf".into()), ..Default::default() },
+            ChatMessage {
+                kind: crate::message_model::MessageKind::Photo,
+                ..Default::default()
+            },
+            ChatMessage {
+                sticker_id: Some(123),
+                ..Default::default()
+            },
+            ChatMessage {
+                reply_to_text: Some("Nội dung được trích dẫn".into()),
+                ..Default::default()
+            },
+            ChatMessage {
+                link_title: Some("Báo cáo.pdf".into()),
+                ..Default::default()
+            },
         ];
         let mut opaque = ChatMessage::default();
         opaque.wire_ref = crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
@@ -5823,9 +6516,10 @@ mod timeline_content_regressions {
         }));
         cases.push(opaque);
         let mut future_field = ChatMessage::default();
-        future_field.wire_ref = crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
-            "msgType":"webchat", "futurePayload":{"opaque":"synthetic"}
-        }));
+        future_field.wire_ref =
+            crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
+                "msgType":"webchat", "futurePayload":{"opaque":"synthetic"}
+            }));
         cases.push(future_field);
         for msg in cases {
             assert!(message_has_timeline_content(&msg));
@@ -5847,68 +6541,165 @@ mod timeline_content_regressions {
         let ctx = egui::Context::default();
         setup_custom_fonts(&ctx);
         let pal = ThemePalette::dark();
-        let msg = ChatMessage { id:"footer-message".into(), text:"Gọi nhầm :)))".into(),
-            time:"09:24".into(), is_outgoing:true, reactions:vec!["❤️".into()],
-            delivery:crate::message_model::DeliveryState::Delivered, ..Default::default() };
-        let mut next_top = 0.0;
-        let output = ctx.run(egui::RawInput {
-            screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(480.0,500.0))),
+        let msg = ChatMessage {
+            id: "footer-message".into(),
+            text: "Gọi nhầm :)))".into(),
+            time: "09:24".into(),
+            is_outgoing: true,
+            reactions: vec!["❤️".into()],
+            delivery: crate::message_model::DeliveryState::Delivered,
             ..Default::default()
-        }, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                render_chat_bubble(ui, &msg, false, false, true, false, "Người dùng thử", None,
-                    &pal, &media_cache::TextureCache::default(), &mut media_cache::PendingImages::default(),
-                    &HashMap::new(), 0, &|id| id.to_string());
-                next_top = ui.allocate_exact_size(Vec2::new(60.0,40.0),Sense::hover()).0.top();
-            });
-        });
-        let text_bounds = |text: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(t) if t.galley.job.text.contains(text) => Some(t.galley.rect.translate(t.pos.to_vec2())),
-            _ => None,
-        }).unwrap_or_else(|| panic!("missing rendered text: {text}"));
+        };
+        let mut next_top = 0.0;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 500.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_chat_bubble(
+                        ui,
+                        &msg,
+                        false,
+                        false,
+                        true,
+                        false,
+                        "Người dùng thử",
+                        None,
+                        &pal,
+                        &media_cache::TextureCache::default(),
+                        &mut media_cache::PendingImages::default(),
+                        &HashMap::new(),
+                        0,
+                        &|id| id.to_string(),
+                    );
+                    next_top = ui
+                        .allocate_exact_size(Vec2::new(60.0, 40.0), Sense::hover())
+                        .0
+                        .top();
+                });
+            },
+        );
+        let text_bounds = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(text) => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing rendered text: {text}"))
+        };
         let time = text_bounds("09:24");
         let reaction = text_bounds("❤️");
         let status = text_bounds("Đã nhận");
-        assert!(reaction.top() > time.bottom(), "reaction belongs outside the timestamp/content block");
-        assert!(status.top() > reaction.bottom(), "delivery belongs below the reaction pill");
-        assert!(next_top > status.bottom(), "footer must reserve space before the next message");
-        assert!(status.right() <= 480.0 && reaction.right() <= 480.0, "status={status:?} reaction={reaction:?}");
-        let pill = ctx.read_response(Id::new(("react_pill", &msg.id, msg.ts))).unwrap().rect;
-        assert!(pill.width() < 80.0, "one reaction must hug its content: {pill:?}");
-        assert!(pill.right() - reaction.right() < 24.0, "emoji and count belong at the trailing edge");
+        assert!(
+            reaction.top() > time.bottom(),
+            "reaction belongs outside the timestamp/content block"
+        );
+        assert!(
+            status.top() > reaction.bottom(),
+            "delivery belongs below the reaction pill"
+        );
+        assert!(
+            next_top > status.bottom(),
+            "footer must reserve space before the next message"
+        );
+        assert!(
+            status.right() <= 480.0 && reaction.right() <= 480.0,
+            "status={status:?} reaction={reaction:?}"
+        );
+        let pill = ctx
+            .read_response(Id::new(("react_pill", &msg.id, msg.ts)))
+            .unwrap()
+            .rect;
+        assert!(
+            pill.width() < 80.0,
+            "one reaction must hug its content: {pill:?}"
+        );
+        assert!(
+            pill.right() - reaction.right() < 24.0,
+            "emoji and count belong at the trailing edge"
+        );
     }
     #[test]
     fn wrapped_reactions_stay_in_bounds_and_click_still_opens_people() {
-        for outgoing in [false,true] {
-            let ctx=egui::Context::default(); setup_custom_fonts(&ctx);
-            let msg=ChatMessage {id:"reaction-click".into(),text:"Tin nhắn thử".into(),time:"09:24".into(),
-                is_outgoing:outgoing,is_starred:true,
-                reactions:vec!["❤️".into(),"👍".into(),"😄".into(),"❤️".into()],
-                delivery:crate::message_model::DeliveryState::Read,..Default::default()};
-            let mut position=Pos2::ZERO;
-            let mut clicks=0;
+        for outgoing in [false, true] {
+            let ctx = egui::Context::default();
+            setup_custom_fonts(&ctx);
+            let msg = ChatMessage {
+                id: "reaction-click".into(),
+                text: "Tin nhắn thử".into(),
+                time: "09:24".into(),
+                is_outgoing: outgoing,
+                is_starred: true,
+                reactions: vec!["❤️".into(), "👍".into(), "😄".into(), "❤️".into()],
+                delivery: crate::message_model::DeliveryState::Read,
+                ..Default::default()
+            };
+            let mut position = Pos2::ZERO;
+            let mut clicks = 0;
             for frame in 0..3 {
-                let events=if frame==0 {vec![]} else {vec![
-                    egui::Event::PointerMoved(position),
-                    egui::Event::PointerButton {pos:position,button:egui::PointerButton::Primary,pressed:frame==1,modifiers:Default::default()},
-                ]};
-                let _=ctx.run(egui::RawInput {
-                    screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(240.0,500.0))),
-                    events,..Default::default()
-                },|ctx| {
-                    egui::CentralPanel::default().show(ctx,|ui| {
-                        let action=render_chat_bubble(ui,&msg,false,false,true,false,"Người dùng thử",None,
-                            &ThemePalette::dark(),&media_cache::TextureCache::default(),&mut media_cache::PendingImages::default(),
-                            &HashMap::new(),0,&|id|id.to_string());
-                        if matches!(action,Some(BubbleAction::ShowReactions)) {clicks+=1;}
-                    });
-                });
-                let rect=ctx.read_response(Id::new(("react_pill",&msg.id,msg.ts))).unwrap().rect;
-                assert!(rect.left()>=0.0 && rect.right()<=240.0,"outgoing={outgoing} reaction={rect:?}");
-                position=rect.center();
+                let events = if frame == 0 {
+                    vec![]
+                } else {
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed: frame == 1,
+                            modifiers: Default::default(),
+                        },
+                    ]
+                };
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 500.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let action = render_chat_bubble(
+                                ui,
+                                &msg,
+                                false,
+                                false,
+                                true,
+                                false,
+                                "Người dùng thử",
+                                None,
+                                &ThemePalette::dark(),
+                                &media_cache::TextureCache::default(),
+                                &mut media_cache::PendingImages::default(),
+                                &HashMap::new(),
+                                0,
+                                &|id| id.to_string(),
+                            );
+                            if matches!(action, Some(BubbleAction::ShowReactions)) {
+                                clicks += 1;
+                            }
+                        });
+                    },
+                );
+                let rect = ctx
+                    .read_response(Id::new(("react_pill", &msg.id, msg.ts)))
+                    .unwrap()
+                    .rect;
+                assert!(
+                    rect.left() >= 0.0 && rect.right() <= 240.0,
+                    "outgoing={outgoing} reaction={rect:?}"
+                );
+                position = rect.center();
             }
-            assert_eq!(clicks,1,"reaction action must still work after moving the badge");
+            assert_eq!(
+                clicks, 1,
+                "reaction action must still work after moving the badge"
+            );
         }
     }
-
 }

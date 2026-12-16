@@ -14,7 +14,8 @@ use memmap2::Mmap;
 use rustybuzz::ttf_parser::{GlyphId, RasterImageFormat};
 
 /// Candidate colour emoji fonts, in priority order. Missing files are skipped.
-const EMOJI_FONT_PATHS: [&str; 4] = [
+const EMOJI_FONT_PATHS: [&str; 5] = [
+    "C:\\Windows\\Fonts\\seguiemj.ttf",
     "/System/Library/Fonts/Apple Color Emoji.ttc",
     "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
     "/usr/share/fonts/noto/NotoColorEmoji.ttf",
@@ -47,7 +48,7 @@ fn emoji_font() -> Option<&'static Mmap> {
 /// Rasterise one emoji cluster (a single emoji, ZWJ sequence, flag or skin-tone variant).
 ///
 /// `pixels_per_em` picks the closest embedded strike at or above that size. Returns `None` when
-/// no colour emoji font is installed or the font has no bitmap for this cluster.
+/// no colour emoji font is installed or the font has no bitmap or COLR/CPAL vector glyph for it.
 pub fn rasterize(cluster: &str, pixels_per_em: u16) -> Option<EmojiBitmap> {
     let data = emoji_font()?;
     rasterize_from_font(data, cluster, pixels_per_em)
@@ -71,12 +72,258 @@ fn rasterize_from_font(font: &[u8], cluster: &str, pixels_per_em: u16) -> Option
         .find(|&id| id != 0)?;
     let gid = GlyphId(u16::try_from(gid).ok()?);
 
-    let raster = face.glyph_raster_image(gid, pixels_per_em)?;
-    if raster.format != RasterImageFormat::PNG {
+    if let Some(raster) = face.glyph_raster_image(gid, pixels_per_em) {
+        if raster.format == RasterImageFormat::PNG {
+            let img = image::load_from_memory(raster.data).ok()?.into_rgba8();
+            return Some(square_and_bound(img));
+        }
+    }
+
+    rasterize_colr_glyph(&face, gid, pixels_per_em)
+}
+
+/// Flatten glyph contours into line segments for scanline filling.
+struct PolyBuilder {
+    contours: Vec<Vec<(f32, f32)>>,
+    current: Vec<(f32, f32)>,
+    last: (f32, f32),
+}
+
+impl PolyBuilder {
+    fn new() -> Self {
+        Self {
+            contours: Vec::new(),
+            current: Vec::new(),
+            last: (0.0, 0.0),
+        }
+    }
+}
+
+impl rustybuzz::ttf_parser::OutlineBuilder for PolyBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        if !self.current.is_empty() {
+            self.contours.push(std::mem::take(&mut self.current));
+        }
+        self.current.push((x, y));
+        self.last = (x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.current.push((x, y));
+        self.last = (x, y);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let (x0, y0) = self.last;
+        const STEPS: usize = 8;
+        for i in 1..=STEPS {
+            let t = i as f32 / STEPS as f32;
+            let mt = 1.0 - t;
+            let px = mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x;
+            let py = mt * mt * y0 + 2.0 * mt * t * y1 + t * t * y;
+            self.current.push((px, py));
+        }
+        self.last = (x, y);
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let (x0, y0) = self.last;
+        const STEPS: usize = 10;
+        for i in 1..=STEPS {
+            let t = i as f32 / STEPS as f32;
+            let mt = 1.0 - t;
+            let px =
+                mt * mt * mt * x0 + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x;
+            let py =
+                mt * mt * mt * y0 + 3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y;
+            self.current.push((px, py));
+        }
+        self.last = (x, y);
+    }
+
+    fn close(&mut self) {
+        if !self.current.is_empty() {
+            self.contours.push(std::mem::take(&mut self.current));
+        }
+    }
+}
+
+/// Rasterise a COLR/CPAL vector emoji (used by Windows Segoe UI Emoji `seguiemj.ttf`).
+fn rasterize_colr_glyph(
+    face: &rustybuzz::ttf_parser::Face<'_>,
+    gid: GlyphId,
+    pixels_per_em: u16,
+) -> Option<EmojiBitmap> {
+    use rustybuzz::ttf_parser::{colr, RgbaColor};
+
+    struct LayerCollector<'a> {
+        face: &'a rustybuzz::ttf_parser::Face<'a>,
+        clip_glyph: Option<GlyphId>,
+        layers: Vec<(GlyphId, [u8; 4])>,
+    }
+
+    impl<'a> colr::Painter<'a> for LayerCollector<'a> {
+        fn outline_glyph(&mut self, glyph_id: GlyphId) {
+            self.clip_glyph = Some(glyph_id);
+        }
+        fn paint(&mut self, paint: colr::Paint<'a>) {
+            let Some(layer_gid) = self.clip_glyph else {
+                return;
+            };
+            let rgba = match paint {
+                colr::Paint::Solid(c) => [c.red, c.green, c.blue, c.alpha],
+                colr::Paint::LinearGradient(g) => g
+                    .stops(0, self.face.variation_coordinates())
+                    .next()
+                    .map(|s| [s.color.red, s.color.green, s.color.blue, s.color.alpha])
+                    .unwrap_or([255, 255, 255, 255]),
+                colr::Paint::RadialGradient(g) => g
+                    .stops(0, self.face.variation_coordinates())
+                    .next()
+                    .map(|s| [s.color.red, s.color.green, s.color.blue, s.color.alpha])
+                    .unwrap_or([255, 255, 255, 255]),
+                colr::Paint::SweepGradient(g) => g
+                    .stops(0, self.face.variation_coordinates())
+                    .next()
+                    .map(|s| [s.color.red, s.color.green, s.color.blue, s.color.alpha])
+                    .unwrap_or([255, 255, 255, 255]),
+            };
+            self.layers.push((layer_gid, rgba));
+        }
+        fn push_clip(&mut self) {}
+        fn push_clip_box(&mut self, _clipbox: colr::ClipBox) {}
+        fn pop_clip(&mut self) {
+            self.clip_glyph = None;
+        }
+        fn push_layer(&mut self, _mode: colr::CompositeMode) {}
+        fn pop_layer(&mut self) {}
+        fn push_transform(&mut self, _transform: rustybuzz::ttf_parser::Transform) {}
+        fn pop_transform(&mut self) {}
+    }
+
+    let mut collector = LayerCollector {
+        face,
+        clip_glyph: None,
+        layers: Vec::new(),
+    };
+    let fg = RgbaColor::new(240, 240, 240, 255);
+    face.paint_color_glyph(gid, 0, fg, &mut collector)?;
+    if collector.layers.is_empty() {
         return None;
     }
-    let img = image::load_from_memory(raster.data).ok()?.into_rgba8();
-    Some(square_and_bound(img))
+
+    // Collect outlines and overall bounding box in font units.
+    let mut built = Vec::with_capacity(collector.layers.len());
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (layer_gid, color) in collector.layers {
+        let mut pb = PolyBuilder::new();
+        if face.outline_glyph(layer_gid, &mut pb).is_some() {
+            if !pb.current.is_empty() {
+                pb.contours.push(std::mem::take(&mut pb.current));
+            }
+            for contour in &pb.contours {
+                for &(x, y) in contour {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+            built.push((pb.contours, color));
+        }
+    }
+    if built.is_empty() || !min_x.is_finite() || max_x <= min_x || max_y <= min_y {
+        return None;
+    }
+
+    let edge = u32::from(pixels_per_em).clamp(32, MAX_EDGE) as usize;
+    let pad = (edge as f32 * 0.06).max(2.0);
+    let draw_span = (edge as f32 - 2.0 * pad).max(1.0);
+    let span_x = max_x - min_x;
+    let span_y = max_y - min_y;
+    let scale = draw_span / span_x.max(span_y);
+    let off_x = pad + (draw_span - span_x * scale) * 0.5 - min_x * scale;
+    let off_y = pad + (draw_span - span_y * scale) * 0.5;
+
+    let mut rgba = vec![0u8; edge * edge * 4];
+    let mut crossings = Vec::new();
+    for (contours, [sr, sg, sb, sa]) in &built {
+        if *sa == 0 {
+            continue;
+        }
+        // 2x2 supersampling per pixel for clean anti-aliased edges.
+        for py in 0..edge {
+            let mut row_cov = vec![0u8; edge];
+            for sy in 0..2 {
+                let fy = py as f32 + (sy as f32 + 0.5) * 0.5;
+                // Font Y increases upward; image Y increases downward.
+                let font_y = max_y - (fy - off_y) / scale;
+                crossings.clear();
+                for contour in contours {
+                    let n = contour.len();
+                    if n < 2 {
+                        continue;
+                    }
+                    for i in 0..n {
+                        let (x0, y0) = contour[i];
+                        let (x1, y1) = contour[(i + 1) % n];
+                        let (up, lo, dir) = if y0 <= y1 {
+                            ((x1, y1), (x0, y0), 1i32)
+                        } else {
+                            ((x0, y0), (x1, y1), -1i32)
+                        };
+                        if font_y >= lo.1 && font_y < up.1 {
+                            let t = (font_y - lo.1) / (up.1 - lo.1);
+                            let fx = (lo.0 + t * (up.0 - lo.0)) * scale + off_x;
+                            crossings.push((fx, dir));
+                        }
+                    }
+                }
+                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut winding = 0i32;
+                let mut ci = 0usize;
+                for (px, cov) in row_cov.iter_mut().enumerate() {
+                    for sx in 0..2 {
+                        let sample_x = px as f32 + (sx as f32 + 0.5) * 0.5;
+                        while ci < crossings.len() && crossings[ci].0 <= sample_x {
+                            winding += crossings[ci].1;
+                            ci += 1;
+                        }
+                        if winding != 0 {
+                            *cov = cov.saturating_add(1);
+                        }
+                    }
+                }
+            }
+            for (px, &cov) in row_cov.iter().enumerate() {
+                if cov == 0 {
+                    continue;
+                }
+                let src_a = (*sa as f32 / 255.0) * (cov as f32 / 4.0);
+                let idx = (py * edge + px) * 4;
+                let dst_a = rgba[idx + 3] as f32 / 255.0;
+                let out_a = src_a + dst_a * (1.0 - src_a);
+                if out_a > 0.0 {
+                    let blend = |s: u8, d: u8| -> u8 {
+                        let val = (s as f32 * src_a + d as f32 * dst_a * (1.0 - src_a)) / out_a;
+                        val.round().clamp(0.0, 255.0) as u8
+                    };
+                    rgba[idx] = blend(*sr, rgba[idx]);
+                    rgba[idx + 1] = blend(*sg, rgba[idx + 1]);
+                    rgba[idx + 2] = blend(*sb, rgba[idx + 2]);
+                    rgba[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
+    Some(EmojiBitmap {
+        size: edge as u32,
+        rgba,
+    })
 }
 
 /// Centre the bitmap on a transparent square canvas and cap its edge at `MAX_EDGE`.

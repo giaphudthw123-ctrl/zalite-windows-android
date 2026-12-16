@@ -346,10 +346,6 @@ impl ZaloGuiApp {
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.set_width(220.0);
-                        if ui.button(icons::mixed_label(ui, RichText::new(format!("{} Hồ sơ của tôi",lucide::CONTACT)).color(pal.text_primary))).clicked() {
-                            self.open_own_profile();
-                            close_menu=true;
-                        }
                         let display_user = if self.local_profile_display_name().is_empty() {
                             "Người dùng Zalo"
                         } else {
@@ -377,6 +373,29 @@ impl ZaloGuiApp {
                                     .size(10.5)
                                     .color(pal.text_muted),
                             );
+                        }
+                        ui.add_space(6.0);
+                        if ui
+                            .add_sized(
+                                [200.0, 28.0],
+                                egui::Button::new(icons::mixed_label(
+                                    ui,
+                                    RichText::new(format!(
+                                        "{}  Chỉnh sửa hồ sơ",
+                                        lucide::CONTACT
+                                    ))
+                                    .size(12.2)
+                                    .color(pal.text_primary),
+                                ))
+                                .fill(pal.bg_input)
+                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .rounding(Rounding::same(7.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.open_own_profile();
+                            close_menu = true;
                         }
 
                         ui.add_space(6.0);
@@ -495,14 +514,11 @@ impl ZaloGuiApp {
                         {
                             self.settings_modal_open = true;
                             self.settings_tab = SettingsTab::Update;
-                            #[cfg(not(target_os = "windows"))]
-                            {
-                                self.update_checking = true;
-                                self.update_status =
-                                    "⏳ Đang kiểm tra bản cập nhật mới trên GitHub Releases…".into();
-                                if let Some(tx) = WORKER_TX.get() {
-                                    let _ = tx.send(WorkerCmd::CheckForUpdates { silent: false });
-                                }
+                            self.update_checking = true;
+                            self.update_status =
+                                "Đang kiểm tra bản cập nhật mới trên GitHub Releases…".into();
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::CheckForUpdates { silent: false });
                             }
                             close_menu = true;
                         }
@@ -605,13 +621,20 @@ impl ZaloGuiApp {
                     }).response.rect
             });
 
-        if ctx.input(|input| input.pointer.any_click()
-            && input.pointer.interact_pos().is_some_and(|point|
-                !area_resp.inner.contains(point)
-                    && !self.profile_menu_anchor_rect.is_some_and(|rect| rect.contains(point))))
+        if !self.profile_menu_opened_this_frame
+            && ctx.input(|input| {
+                input.pointer.any_click()
+                    && input.pointer.interact_pos().is_some_and(|point| {
+                        !area_resp.inner.contains(point)
+                            && !self
+                                .profile_menu_anchor_rect
+                                .is_some_and(|rect| rect.contains(point))
+                    })
+            })
         {
             close_menu = true;
         }
+        self.profile_menu_opened_this_frame = false;
 
         if do_logout {
             self.flush_local_draft();
@@ -1156,15 +1179,16 @@ impl ZaloGuiApp {
 
                                 match prof.friendship {
                                     crate::chat::FriendshipStatus::Friend => {
-                                        let badge_btn = egui::Button::new(
-                                            icons::mixed_label(ui, RichText::new(format!(
+                                        let badge_btn = egui::Button::new(icons::mixed_label(
+                                            ui,
+                                            RichText::new(format!(
                                                 "{} Đã là bạn bè",
                                                 lucide::CHECK
                                             ))
                                             .size(12.2)
                                             .color(pal.accent_online)
-                                            .strong()),
-                                        )
+                                            .strong(),
+                                        ))
                                         .fill(pal.accent_online.linear_multiply(0.14))
                                         .stroke(Stroke::new(1.0_f32, pal.accent_online))
                                         .rounding(Rounding::same(8.0))
@@ -1185,15 +1209,16 @@ impl ZaloGuiApp {
                                         ui.add_enabled(false, pending_btn);
                                     }
                                     crate::chat::FriendshipStatus::IncomingPending => {
-                                        let accept_btn = egui::Button::new(
-                                            icons::mixed_label(ui, RichText::new(format!(
+                                        let accept_btn = egui::Button::new(icons::mixed_label(
+                                            ui,
+                                            RichText::new(format!(
                                                 "{} Đồng ý kết bạn",
                                                 lucide::CHECK
                                             ))
                                             .size(12.5)
                                             .color(Color32::WHITE)
-                                            .strong()),
-                                        )
+                                            .strong(),
+                                        ))
                                         .fill(pal.accent_online)
                                         .rounding(Rounding::same(8.0))
                                         .min_size(Vec2::new(155.0, 32.0));
@@ -1209,15 +1234,16 @@ impl ZaloGuiApp {
                                         }
                                     }
                                     _ => {
-                                        let friend_btn = egui::Button::new(
-                                            icons::mixed_label(ui, RichText::new(format!(
+                                        let friend_btn = egui::Button::new(icons::mixed_label(
+                                            ui,
+                                            RichText::new(format!(
                                                 "{} Kết bạn Zalo",
                                                 lucide::USER_PLUS
                                             ))
                                             .size(12.5)
                                             .color(pal.accent_online)
-                                            .strong()),
-                                        )
+                                            .strong(),
+                                        ))
                                         .fill(pal.accent_online.linear_multiply(0.15))
                                         .stroke(Stroke::new(1.0_f32, pal.accent_online))
                                         .rounding(Rounding::same(8.0))
@@ -1885,10 +1911,6 @@ impl ZaloGuiApp {
                                                 });
                                         }
                                         SettingsTab::Account => {
-                                            if ui.add_enabled(self.is_logged_in, egui::Button::new("Đổi tên và ngày sinh")).clicked() {
-                                                self.open_own_profile();
-                                                open = false;
-                                            }
                                             ui.label(RichText::new("Tài khoản đang đăng nhập").color(pal.text_primary).size(13.5).strong());
                                             ui.add_space(6.0);
                                             egui::Frame::none()
@@ -1928,7 +1950,7 @@ impl ZaloGuiApp {
                                                         });
                                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                             let lo_btn = egui::Button::new(
-                                                                RichText::new("Đăng xuất tài khoản này")
+                                                                RichText::new("Đăng xuất")
                                                                     .size(12.0)
                                                                     .color(pal.danger)
                                                                     .strong(),
@@ -1938,6 +1960,22 @@ impl ZaloGuiApp {
                                                             .rounding(Rounding::same(7.0));
                                                             if ui.add(lo_btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                                                 do_logout = true;
+                                                            }
+                                                            let edit_btn = egui::Button::new(
+                                                                RichText::new("Đổi tên & ngày sinh")
+                                                                    .size(12.0)
+                                                                    .color(pal.text_primary),
+                                                            )
+                                                            .fill(pal.bg_input)
+                                                            .stroke(Stroke::new(1.0_f32, pal.border))
+                                                            .rounding(Rounding::same(7.0));
+                                                            if ui
+                                                                .add_enabled(self.is_logged_in, edit_btn)
+                                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                                .clicked()
+                                                            {
+                                                                self.open_own_profile();
+                                                                open = false;
                                                             }
                                                         });
                                                     });
@@ -2059,12 +2097,25 @@ impl ZaloGuiApp {
                                             });
                                         }
                                         SettingsTab::Privacy => {
-                                            ui.label(RichText::new("Hội thoại ẩn").strong());
-                                            let pin_button = if self.has_hidden_pin() { "Mở bằng mã PIN" } else { "Đặt mã PIN" };
-                                            if ui.add_enabled(self.is_logged_in, egui::Button::new(pin_button)).clicked() {
-                                                self.open_hidden_pin_dialog();
-                                                open = false;
-                                            }
+                                            ui.label(RichText::new("Hội thoại ẩn").color(pal.text_primary).size(13.5).strong());
+                                            ui.add_space(4.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                let pin_button = if self.has_hidden_pin() { "Mở bằng mã PIN" } else { "Đặt mã PIN" };
+                                                if ui.add_enabled(self.is_logged_in, egui::Button::new(pin_button)).clicked() {
+                                                    self.open_hidden_pin_dialog();
+                                                    open = false;
+                                                }
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.settings.mask_hidden_pin,
+                                                        "Ẩn 4 chữ số mã PIN (••••)",
+                                                    )
+                                                    .on_hover_text("Mặc định hiển thị rõ 4 chữ số khi nhập mã PIN; bật để che thành ••••")
+                                                    .changed()
+                                                {
+                                                    self.settings.save();
+                                                }
+                                            });
                                             ui.separator();
                                             #[cfg(target_os = "windows")]
                                             self.render_app_lock_settings(ui,pal);
@@ -3007,30 +3058,6 @@ impl ZaloGuiApp {
                                                 });
                                         }
                                         SettingsTab::Update => {
-                                            #[cfg(target_os = "windows")]
-                                            {
-                                                ui.label(RichText::new(format!("Zalite v{}", env!("CARGO_PKG_VERSION"))).strong());
-                                                if ui.add_enabled(!self.update_checking, egui::Button::new(if self.update_checking {
-                                                    "Đang kiểm tra…"
-                                                } else {
-                                                    "Kiểm tra cập nhật"
-                                                })).clicked() {
-                                                    self.update_checking = WORKER_TX.get().is_some_and(|tx| {
-                                                        tx.send(WorkerCmd::CheckForUpdates { silent: false }).is_ok()
-                                                    });
-                                                    if !self.update_checking {
-                                                        self.update_status = "Chưa kiểm tra được. Hãy mở trang bản phát hành.".into();
-                                                    }
-                                                }
-                                                if !self.update_checking && !self.update_status.is_empty() {
-                                                    ui.label(&self.update_status);
-                                                }
-                                                let release_url = self.update_info.as_ref()
-                                                    .filter(|info| info.has_update)
-                                                    .map_or(crate::updater::WINDOWS_RELEASES_URL, |info| info.html_url.as_str());
-                                                ui.hyperlink_to("Mở trang bản phát hành Zalite", release_url);
-                                            }
-                                            #[cfg(not(target_os = "windows"))]
                                             {
                                             let cur_ver = env!("CARGO_PKG_VERSION");
                                             let info_opt = self.update_info.clone();
@@ -3237,6 +3264,32 @@ impl ZaloGuiApp {
                                                                                         },
                                                                                     );
                                                                                 }
+                                                                            }
+                                                                            return;
+                                                                        } else if !info.html_url.trim().is_empty() {
+                                                                            let dl_btn = egui::Button::new(
+                                                                                icons::mixed_label(
+                                                                                    ui,
+                                                                                    RichText::new(format!(
+                                                                                        "{} Tải bản v{}",
+                                                                                        lucide::SPARKLES,
+                                                                                        info.latest_version
+                                                                                    ))
+                                                                                    .size(12.5)
+                                                                                    .color(pal.accent_ink())
+                                                                                    .strong(),
+                                                                                ),
+                                                                            )
+                                                                            .fill(pal.accent_online)
+                                                                            .rounding(Rounding::same(8.0))
+                                                                            .min_size(Vec2::new(140.0, 34.0));
+                                                                            if ui
+                                                                                .add(dl_btn)
+                                                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                                                .on_hover_text("Mở trang tải bản cập nhật đã xác thực trên GitHub")
+                                                                                .clicked()
+                                                                            {
+                                                                                open_external_url(&info.html_url);
                                                                             }
                                                                             return;
                                                                         }
@@ -3944,6 +3997,32 @@ impl ZaloGuiApp {
                                 {
                                     trigger_download = true;
                                 }
+                            } else if !info.html_url.trim().is_empty() {
+                                let dl_btn = egui::Button::new(
+                                    icons::mixed_label(
+                                        ui,
+                                        RichText::new(format!(
+                                            "{} Tải bản cập nhật (v{})",
+                                            lucide::SPARKLES,
+                                            info.latest_version
+                                        ))
+                                        .size(12.8)
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                    ),
+                                )
+                                .fill(Color32::from_rgb(22, 163, 74))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(34, 197, 94)))
+                                .rounding(Rounding::same(8.0))
+                                .min_size(Vec2::new(186.0, 36.0));
+                                if ui
+                                    .add(dl_btn)
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text("Mở trang tải bản cập nhật đã xác thực trên GitHub")
+                                    .clicked()
+                                {
+                                    open_external_url(&info.html_url);
+                                }
                             }
 
                             if ui
@@ -4044,11 +4123,21 @@ impl ZaloGuiApp {
         }
 
         let mut open = true;
-        let cur_thread = self.schedule_editing_id
+        let cur_thread = self
+            .schedule_editing_id
             .and_then(|id| self.scheduled_items.iter().find(|item| item.id == id))
-            .map(|item| (item.thread_id.clone(), item.thread_name.clone(), item.is_group))
-            .or_else(|| self.threads.get(self.selected_thread_index)
-                .map(|thread| (thread.id.clone(), thread.name.clone(), thread.is_group)));
+            .map(|item| {
+                (
+                    item.thread_id.clone(),
+                    item.thread_name.clone(),
+                    item.is_group,
+                )
+            })
+            .or_else(|| {
+                self.threads
+                    .get(self.selected_thread_index)
+                    .map(|thread| (thread.id.clone(), thread.name.clone(), thread.is_group))
+            });
         let now_ts = crate::login::unix_now() as i64;
         let mut time = self.schedule_time.take().unwrap_or_else(|| {
             self.schedule_text = self.input_message.clone();
@@ -6818,7 +6907,8 @@ impl ZaloGuiApp {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new(lucide::X).font(icons::font_id(16.0))
+                                            RichText::new(lucide::X)
+                                                .font(icons::font_id(16.0))
                                                 .size(16.0)
                                                 .color(pal.text_primary),
                                         )
@@ -7144,11 +7234,12 @@ impl ZaloGuiApp {
                                 }
 
                                 if !viewer.full_url.is_empty() {
-                                    let ext_btn = egui::Button::new(
-                                        icons::mixed_label(ui, RichText::new(format!("{} Mở gốc", lucide::EXTERNAL_LINK))
+                                    let ext_btn = egui::Button::new(icons::mixed_label(
+                                        ui,
+                                        RichText::new(format!("{} Mở gốc", lucide::EXTERNAL_LINK))
                                             .size(11.8)
-                                            .color(pal.text_primary)),
-                                    )
+                                            .color(pal.text_primary),
+                                    ))
                                     .fill(pal.bg_elevated)
                                     .stroke(Stroke::new(1.0_f32, pal.border))
                                     .rounding(Rounding::same(6.0))
@@ -7162,11 +7253,12 @@ impl ZaloGuiApp {
                                         open_external_url(&viewer.full_url);
                                     }
 
-                                    let copy_btn = egui::Button::new(
-                                        icons::mixed_label(ui, RichText::new(format!("{} Sao chép", lucide::COPY))
+                                    let copy_btn = egui::Button::new(icons::mixed_label(
+                                        ui,
+                                        RichText::new(format!("{} Sao chép", lucide::COPY))
                                             .size(11.8)
-                                            .color(pal.text_secondary)),
-                                    )
+                                            .color(pal.text_secondary),
+                                    ))
                                     .fill(pal.bg_elevated)
                                     .stroke(Stroke::new(1.0_f32, pal.border))
                                     .rounding(Rounding::same(6.0))
@@ -7183,7 +7275,8 @@ impl ZaloGuiApp {
 
                                 // Zoom In (+)
                                 let zin_btn = egui::Button::new(
-                                    RichText::new(lucide::PLUS).font(icons::font_id(16.0))
+                                    RichText::new(lucide::PLUS)
+                                        .font(icons::font_id(16.0))
                                         .size(12.5)
                                         .color(pal.text_secondary),
                                 )
@@ -7224,7 +7317,8 @@ impl ZaloGuiApp {
 
                                 // Zoom Out (-)
                                 let zout_btn = egui::Button::new(
-                                    RichText::new(lucide::MINUS).font(icons::font_id(16.0))
+                                    RichText::new(lucide::MINUS)
+                                        .font(icons::font_id(16.0))
                                         .size(12.5)
                                         .color(pal.text_secondary),
                                 )
@@ -7363,16 +7457,17 @@ impl ZaloGuiApp {
                             let text_w = (inner_w - 94.0).max(100.0);
                             ui.vertical(|ui| {
                                 ui.set_max_width(text_w);
-                                ui.label(
-                                    icons::mixed_label(ui, RichText::new(format!(
+                                ui.label(icons::mixed_label(
+                                    ui,
+                                    RichText::new(format!(
                                         "{} {}",
                                         lucide::GLOBE,
                                         truncate_chars(&meta.title, 54)
                                     ))
                                     .size(12.5)
                                     .color(pal.primary_hover)
-                                    .strong()),
-                                );
+                                    .strong(),
+                                ));
                                 let sub = if !meta.desc.is_empty() {
                                     truncate_chars(&meta.desc, 68).into_owned()
                                 } else {
@@ -7419,7 +7514,10 @@ impl ZaloGuiApp {
                                     .unwrap_or(false),
                                 format!(
                                     "[{} UTC] {} {} · {}",
-                                    e.timestamp, e.method, st_str, truncate_chars(&e.url, 44)
+                                    e.timestamp,
+                                    e.method,
+                                    st_str,
+                                    truncate_chars(&e.url, 44)
                                 ),
                             );
                             if row.clicked() {
@@ -7967,13 +8065,14 @@ impl ZaloGuiApp {
                                             );
                                             ui.add_space(10.0);
                                             if ui
-                                                .button(
-                                                    icons::mixed_label(ui, RichText::new(format!(
+                                                .button(icons::mixed_label(
+                                                    ui,
+                                                    RichText::new(format!(
                                                         "{} Tìm bạn qua số điện thoại",
                                                         lucide::SEARCH
                                                     ))
-                                                    .size(12.5)),
-                                                )
+                                                    .size(12.5),
+                                                ))
                                                 .clicked()
                                             {
                                                 self.phone_modal_open = true;
@@ -8076,11 +8175,12 @@ impl ZaloGuiApp {
                             .strong(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let refresh_btn = egui::Button::new(
-                            icons::mixed_label(ui, RichText::new(format!("{} Làm mới", lucide::REFRESH))
+                        let refresh_btn = egui::Button::new(icons::mixed_label(
+                            ui,
+                            RichText::new(format!("{} Làm mới", lucide::REFRESH))
                                 .size(12.0)
-                                .color(pal.text_primary)),
-                        )
+                                .color(pal.text_primary),
+                        ))
                         .fill(pal.bg_elevated)
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .rounding(Rounding::same(8.0))
@@ -8140,16 +8240,17 @@ impl ZaloGuiApp {
 
                 // All Timeline button
                 let all_selected = self.feed_target_uid.is_empty();
-                let all_btn = egui::Button::new(
-                    icons::mixed_label(ui, RichText::new(format!("{}  Nhật ký tất cả mọi người", lucide::GLOBE))
+                let all_btn = egui::Button::new(icons::mixed_label(
+                    ui,
+                    RichText::new(format!("{}  Nhật ký tất cả mọi người", lucide::GLOBE))
                         .size(12.8)
                         .color(if all_selected {
                             Color32::WHITE
                         } else {
                             pal.text_primary
                         })
-                        .strong()),
-                )
+                        .strong(),
+                ))
                 .fill(if all_selected {
                     pal.primary
                 } else {
@@ -8499,22 +8600,24 @@ impl ZaloGuiApp {
             .show(ui, |ui| {
                 ui.set_width(col_w - 32.0);
                 ui.horizontal(|ui| {
-                    ui.label(
-                        icons::mixed_label(ui, RichText::new(format!(
+                    ui.label(icons::mixed_label(
+                        ui,
+                        RichText::new(format!(
                             "{}  Dòng thời gian Nhật ký ({} bài đăng)",
                             lucide::GLOBE,
                             self.feed_items.len()
                         ))
                         .size(13.2)
                         .color(pal.text_primary)
-                        .strong()),
-                    );
+                        .strong(),
+                    ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let btn = egui::Button::new(
-                            icons::mixed_label(ui, RichText::new(format!("{}  Kho ảnh cá nhân", lucide::IMAGE))
+                        let btn = egui::Button::new(icons::mixed_label(
+                            ui,
+                            RichText::new(format!("{}  Kho ảnh cá nhân", lucide::IMAGE))
                                 .size(12.0)
-                                .color(pal.text_primary)),
-                        )
+                                .color(pal.text_primary),
+                        ))
                         .fill(pal.bg_input)
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .rounding(Rounding::same(8.0))
@@ -8794,7 +8897,8 @@ impl ZaloGuiApp {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     ui.label(
-                                        RichText::new(lucide::MESSAGE_SQUARE).font(icons::font_id(16.0))
+                                        RichText::new(lucide::MESSAGE_SQUARE)
+                                            .font(icons::font_id(16.0))
                                             .size(12.5)
                                             .color(pal.primary_hover),
                                     );
@@ -9528,14 +9632,15 @@ impl ZaloGuiApp {
                                     RichText::new(preview).color(pal.text_secondary).size(11.8),
                                 );
                                 if item.image_path.is_some() {
-                                    ui.label(
-                                        icons::mixed_label(ui, RichText::new(format!(
+                                    ui.label(icons::mixed_label(
+                                        ui,
+                                        RichText::new(format!(
                                             "{} Có 1 ảnh đính kèm",
                                             lucide::IMAGE
                                         ))
                                         .color(pal.text_muted)
-                                        .size(11.2)),
-                                    );
+                                        .size(11.2),
+                                    ));
                                 }
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -9599,9 +9704,12 @@ impl ZaloGuiApp {
             return;
         };
         let paste_requested = is_clipboard_paste_triggered(ui.ctx());
-        let pasting_text = ui.input(|input| input.events.iter().any(
-            |event| matches!(event, egui::Event::Paste(text) if !text.is_empty()),
-        ));
+        let pasting_text = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Paste(text) if !text.is_empty()))
+        });
         let mut paste_image = !editor.image_loading && paste_requested && !pasting_text;
         let title = if editor.editing_index.is_some() {
             "Chỉnh sửa tin nhắn nhanh"

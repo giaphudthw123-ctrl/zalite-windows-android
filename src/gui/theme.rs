@@ -1,17 +1,28 @@
 use super::*;
 
 fn blend_rgb(a: Color32, b: Color32, amount: f32) -> Color32 {
-    let blend=|x:u8,y:u8| (x as f32+(y as f32-x as f32)*amount).round() as u8;
-    Color32::from_rgb(blend(a.r(),b.r()),blend(a.g(),b.g()),blend(a.b(),b.b()))
+    let blend = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * amount).round() as u8;
+    Color32::from_rgb(
+        blend(a.r(), b.r()),
+        blend(a.g(), b.g()),
+        blend(a.b(), b.b()),
+    )
 }
 
 fn color_contrast(a: Color32, b: Color32) -> f32 {
-    let luminance=|color:Color32| {
-        let linear=|channel:u8| {let v=channel as f32/255.0;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
-        0.2126*linear(color.r())+0.7152*linear(color.g())+0.0722*linear(color.b())
+    let luminance = |color: Color32| {
+        let linear = |channel: u8| {
+            let v = channel as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
     };
-    let (a,b)=(luminance(a),luminance(b));
-    (a.max(b)+0.05)/(a.min(b)+0.05)
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Clamp a width even when a narrow viewport leaves less than the preferred minimum.
@@ -81,65 +92,86 @@ pub(super) struct ThemePalette {
 impl ThemePalette {
     /// Foreground for solid accent controls.
     pub(super) fn accent_ink(&self) -> Color32 {
-        if self.is_dark { self.bg_app } else { Color32::WHITE }
+        if self.is_dark {
+            self.bg_app
+        } else {
+            Color32::WHITE
+        }
     }
 
     /// Apply the selected accent without changing the contrast of message bodies.
     pub(super) fn with_neon(mut self, neon: appearance::NeonSettings) -> Self {
         self.neon = neon;
-        let raw = Color32::from_rgb(neon.color_rgb[0],neon.color_rgb[1],neon.color_rgb[2]);
+        let raw = Color32::from_rgb(neon.color_rgb[0], neon.color_rgb[1], neon.color_rgb[2]);
         let ink = self.accent_ink();
-        let target = if self.is_dark { self.text_primary } else { Color32::from_rgb(17,17,27) };
+        let target = if self.is_dark {
+            self.text_primary
+        } else {
+            Color32::from_rgb(17, 17, 27)
+        };
         let mut accent = raw;
         for step in 0..=20 {
-            accent = blend_rgb(raw,target,step as f32/20.0);
-            if color_contrast(accent,self.bg_chat_canvas)>=3.0 && color_contrast(accent,self.bg_input)>=3.0 && color_contrast(accent,ink)>=4.5 { break; }
+            accent = blend_rgb(raw, target, step as f32 / 20.0);
+            if color_contrast(accent, self.bg_chat_canvas) >= 3.0
+                && color_contrast(accent, self.bg_input) >= 3.0
+                && color_contrast(accent, ink) >= 4.5
+            {
+                break;
+            }
         }
         self.primary = accent;
-        self.primary_hover = blend_rgb(accent, if self.is_dark { Color32::WHITE } else { Color32::BLACK },0.12);
+        self.primary_hover = blend_rgb(
+            accent,
+            if self.is_dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            },
+            0.12,
+        );
         if self.is_dark {
             self.nav_icon_active = accent;
             self.nav_selected_bg = blend_rgb(self.bg_app, accent, 0.16);
         }
-        self.bg_selected = blend_rgb(self.bg_sidebar,accent,0.18);
+        self.bg_selected = blend_rgb(self.bg_sidebar, accent, 0.18);
         self
     }
     pub(super) fn dark() -> Self {
-        // Catppuccin Mocha semantic colors, shared by chat, chrome and popovers.
+        // Deep OLED black chat canvas and dark bubbles; accent color reserved for UI decorations.
         Self {
             is_dark: true,
             neon: appearance::NeonSettings::default(),
-            bg_app: Color32::from_rgb(0x11, 0x11, 0x1b),
-            bg_sidebar: Color32::from_rgb(0x18, 0x18, 0x25),
-            bg_chat_canvas: Color32::from_rgb(0x1e, 0x1e, 0x2e),
-            bg_elevated: Color32::from_rgb(0x31, 0x32, 0x44),
-            bg_hover: Color32::from_rgb(0x45, 0x47, 0x5a),
-            bg_selected: Color32::from_rgb(0x35, 0x30, 0x47),
-            bg_input: Color32::from_rgb(0x31, 0x32, 0x44),
-            border: Color32::from_rgb(0x45, 0x47, 0x5a),
-            text_primary: Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            bg_app: Color32::from_rgb(0x09, 0x09, 0x0c),
+            bg_sidebar: Color32::from_rgb(0x10, 0x10, 0x14),
+            bg_chat_canvas: Color32::from_rgb(0x06, 0x06, 0x08),
+            bg_elevated: Color32::from_rgb(0x16, 0x16, 0x1c),
+            bg_hover: Color32::from_rgb(0x22, 0x22, 0x2b),
+            bg_selected: Color32::from_rgb(0x24, 0x1d, 0x33),
+            bg_input: Color32::from_rgb(0x14, 0x14, 0x1a),
+            border: Color32::from_rgb(0x2a, 0x2a, 0x35),
+            text_primary: Color32::from_rgb(0xf3, 0xf4, 0xf6),
             text_secondary: Color32::from_rgb(0xa6, 0xad, 0xc8),
-            text_muted: Color32::from_rgb(0xa6, 0xad, 0xc8),
+            text_muted: Color32::from_rgb(0x8e, 0x95, 0xad),
             primary: Color32::from_rgb(0xcb, 0xa6, 0xf7),
             primary_hover: Color32::from_rgb(0xb4, 0xbe, 0xfe),
             accent_online: Color32::from_rgb(0xa6, 0xe3, 0xa1),
             danger: Color32::from_rgb(0xf3, 0x8b, 0xa8),
             warning: Color32::from_rgb(0xf9, 0xe2, 0xaf),
-            bubble_out_bg: Color32::from_rgb(0xcb, 0xa6, 0xf7),
-            bubble_out_text: Color32::from_rgb(0x11, 0x11, 0x1b),
-            bubble_out_meta: Color32::from_rgb(0x36, 0x34, 0x45),
-            bubble_in_bg: Color32::from_rgb(0x31, 0x32, 0x44),
-            bubble_in_border: Color32::from_rgb(0x45, 0x47, 0x5a),
-            bubble_in_text: Color32::from_rgb(0xcd, 0xd6, 0xf4),
-            bubble_in_meta: Color32::from_rgb(0xa6, 0xad, 0xc8),
+            bubble_out_bg: Color32::from_rgb(0x14, 0x14, 0x1b),
+            bubble_out_text: Color32::from_rgb(0xf3, 0xf4, 0xf6),
+            bubble_out_meta: Color32::from_rgb(0x9c, 0xa3, 0xaf),
+            bubble_in_bg: Color32::from_rgb(0x10, 0x10, 0x15),
+            bubble_in_border: Color32::from_rgb(0x26, 0x26, 0x30),
+            bubble_in_text: Color32::from_rgb(0xf3, 0xf4, 0xf6),
+            bubble_in_meta: Color32::from_rgb(0x9c, 0xa3, 0xaf),
             nav_icon: Color32::from_rgb(0xa6, 0xad, 0xc8),
             nav_icon_active: Color32::from_rgb(0xcb, 0xa6, 0xf7),
-            nav_selected_bg: Color32::from_rgb(0x31, 0x32, 0x44),
-            nav_hover_bg: Color32::from_rgb(0x45, 0x47, 0x5a),
-            chrome_fg: Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            nav_selected_bg: Color32::from_rgb(0x1f, 0x1c, 0x2b),
+            nav_hover_bg: Color32::from_rgb(0x22, 0x22, 0x2b),
+            chrome_fg: Color32::from_rgb(0xf3, 0xf4, 0xf6),
             chrome_fg_muted: Color32::from_rgb(0xa6, 0xad, 0xc8),
-            chrome_hover: Color32::from_rgb(0x31, 0x32, 0x44),
-            chrome_pill_bg: Color32::from_rgb(0x31, 0x32, 0x44),
+            chrome_hover: Color32::from_rgb(0x1f, 0x1f, 0x28),
+            chrome_pill_bg: Color32::from_rgb(0x1b, 0x1b, 0x24),
             chrome_pill_fg: Color32::from_rgb(0xcb, 0xa6, 0xf7),
         }
     }
@@ -231,7 +263,12 @@ impl ThemePalette {
 
         style.spacing.item_spacing = Vec2::new(6.0, 4.0);
         style.spacing.button_padding = Vec2::new(8.0, 4.0);
-        for (kind, size) in [(egui::TextStyle::Body,13.0),(egui::TextStyle::Button,12.0),(egui::TextStyle::Small,10.0),(egui::TextStyle::Heading,17.0)] {
+        for (kind, size) in [
+            (egui::TextStyle::Body, 13.0),
+            (egui::TextStyle::Button, 12.0),
+            (egui::TextStyle::Small, 10.0),
+            (egui::TextStyle::Heading, 17.0),
+        ] {
             style.text_styles.insert(kind, FontId::proportional(size));
         }
         style.spacing.scroll = egui::style::ScrollStyle::solid();
@@ -801,7 +838,13 @@ pub(super) fn draw_lucide_icon(
     size: f32,
     color: Color32,
 ) {
-    icons::paint_glyph(painter, Rect::from_center_size(center, Vec2::splat(size+4.0)), icon, size, color);
+    icons::paint_glyph(
+        painter,
+        Rect::from_center_size(center, Vec2::splat(size + 4.0)),
+        icon,
+        size,
+        color,
+    );
 }
 
 pub(super) fn draw_icon_search(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
@@ -850,7 +893,13 @@ pub(super) fn draw_icon_chat_nav(painter: &egui::Painter, center: Pos2, size: f3
 }
 
 pub(super) fn draw_icon_contacts(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
-    icons::paint_icon(painter, Rect::from_center_size(center,Vec2::splat(size+4.0)), icons::Icon::Contact, size, color);
+    icons::paint_icon(
+        painter,
+        Rect::from_center_size(center, Vec2::splat(size + 4.0)),
+        icons::Icon::Contact,
+        size,
+        color,
+    );
 }
 
 pub(super) fn draw_icon_cloud(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
@@ -1216,6 +1265,13 @@ fn build_fonts(ctx: &egui::Context, with_cjk: bool) {
             egui::FontData::from_owned(font_data),
         );
     }
+    #[cfg(target_os = "windows")]
+    if let Ok(font_data) = std::fs::read("C:\\Windows\\Fonts\\seguiemj.ttf") {
+        fonts.font_data.insert(
+            "windows_emoji".to_owned(),
+            egui::FontData::from_owned(font_data),
+        );
+    }
 
     // 3. Optional CJK (Chinese / Japanese / Korean) system font fallback (#5, #6)
     let cjk_candidates = [
@@ -1239,14 +1295,17 @@ fn build_fonts(ctx: &egui::Context, with_cjk: bool) {
         }
     }
 
-    // Fallback order: bundled sans guarantees Vietnamese coverage, CJK supplies Han/Kana/Hangul, Lucide supplies icon glyphs
+    // Fallback order: bundled sans guarantees Vietnamese coverage, lucide_font only covers
+    // Private Use Area icon codepoints (must precede Windows fonts so PUA icons are never
+    // hijacked by Segoe UI / Segoe UI Symbol), then CJK, symbols, and Windows emoji.
     let prop = fonts
         .families
         .entry(egui::FontFamily::Proportional)
         .or_default();
     prop.insert(0, "bundled_sans".to_owned());
+    prop.insert(1, "lucide_font".to_owned());
     if fonts.font_data.contains_key("vietnamese_font") {
-        prop.insert(1, "vietnamese_font".to_owned());
+        prop.insert(2, "vietnamese_font".to_owned());
     }
     if fonts.font_data.contains_key("cjk_font") {
         prop.push("cjk_font".to_owned());
@@ -1254,13 +1313,16 @@ fn build_fonts(ctx: &egui::Context, with_cjk: bool) {
     if fonts.font_data.contains_key("windows_symbols") {
         prop.push("windows_symbols".to_owned());
     }
-    prop.push("lucide_font".to_owned());
+    if fonts.font_data.contains_key("windows_emoji") {
+        prop.push("windows_emoji".to_owned());
+    }
 
     let mono = fonts
         .families
         .entry(egui::FontFamily::Monospace)
         .or_default();
     mono.push("bundled_sans".to_owned());
+    mono.push("lucide_font".to_owned());
     if fonts.font_data.contains_key("vietnamese_font") {
         mono.push("vietnamese_font".to_owned());
     }
@@ -1270,9 +1332,14 @@ fn build_fonts(ctx: &egui::Context, with_cjk: bool) {
     if fonts.font_data.contains_key("windows_symbols") {
         mono.push("windows_symbols".to_owned());
     }
-    mono.push("lucide_font".to_owned());
+    if fonts.font_data.contains_key("windows_emoji") {
+        mono.push("windows_emoji".to_owned());
+    }
 
-    fonts.families.insert(egui::FontFamily::Name("zalite-icons".into()), vec!["lucide_font".into()]);
+    fonts.families.insert(
+        egui::FontFamily::Name("zalite-icons".into()),
+        vec!["lucide_font".into()],
+    );
     ctx.set_fonts(fonts);
 }
 
@@ -1354,31 +1421,57 @@ mod input_appearance_regressions {
     use super::*;
     #[test]
     fn strong_settings_labels_remain_readable_in_both_themes() {
-        for pal in [ThemePalette::dark(),ThemePalette::light()] {
-            let ctx=egui::Context::default(); pal.apply_to_ctx(&ctx);
-            let color=ctx.style().visuals.strong_text_color();
-            assert_eq!(color,pal.text_primary);
-            assert!(color_contrast(color,pal.bg_elevated)>=4.5);
+        for pal in [ThemePalette::dark(), ThemePalette::light()] {
+            let ctx = egui::Context::default();
+            pal.apply_to_ctx(&ctx);
+            let color = ctx.style().visuals.strong_text_color();
+            assert_eq!(color, pal.text_primary);
+            assert!(color_contrast(color, pal.bg_elevated) >= 4.5);
         }
     }
     #[test]
     fn chosen_accent_updates_focus_and_keeps_control_contrast() {
-        for base in [ThemePalette::dark(),ThemePalette::light()] {
-            for rgb in [[116,199,236],[203,166,247],[0,0,0],[255,255,255],[80,0,20]] {
-                let pal=base.with_neon(appearance::NeonSettings {color_rgb:rgb,..Default::default()});
+        for base in [ThemePalette::dark(), ThemePalette::light()] {
+            for rgb in [
+                [116, 199, 236],
+                [203, 166, 247],
+                [0, 0, 0],
+                [255, 255, 255],
+                [80, 0, 20],
+            ] {
+                let pal = base.with_neon(appearance::NeonSettings {
+                    color_rgb: rgb,
+                    ..Default::default()
+                });
                 if pal.is_dark {
                     assert_eq!(pal.primary, pal.nav_icon_active);
                 } else {
                     assert!(color_contrast(pal.nav_icon_active, pal.bg_app) >= 3.0);
                 }
-                assert!(color_contrast(pal.primary,pal.bg_chat_canvas)>=3.0);
-                assert!(color_contrast(pal.primary,pal.bg_input)>=3.0);
-                assert!(color_contrast(pal.primary,if pal.is_dark {pal.bg_app}else{Color32::WHITE})>=4.5);
-                let ctx=egui::Context::default();pal.apply_to_ctx(&ctx);
-                assert_eq!(ctx.style().visuals.widgets.active.bg_stroke.color,pal.primary);
+                assert!(color_contrast(pal.primary, pal.bg_chat_canvas) >= 3.0);
+                assert!(color_contrast(pal.primary, pal.bg_input) >= 3.0);
+                assert!(
+                    color_contrast(
+                        pal.primary,
+                        if pal.is_dark {
+                            pal.bg_app
+                        } else {
+                            Color32::WHITE
+                        }
+                    ) >= 4.5
+                );
+                let ctx = egui::Context::default();
+                pal.apply_to_ctx(&ctx);
+                assert_eq!(
+                    ctx.style().visuals.widgets.active.bg_stroke.color,
+                    pal.primary
+                );
             }
         }
-        let sapphire=ThemePalette::dark().with_neon(appearance::NeonSettings {color_rgb:[116,199,236],..Default::default()});
-        assert_eq!(sapphire.primary,Color32::from_rgb(116,199,236));
+        let sapphire = ThemePalette::dark().with_neon(appearance::NeonSettings {
+            color_rgb: [116, 199, 236],
+            ..Default::default()
+        });
+        assert_eq!(sapphire.primary, Color32::from_rgb(116, 199, 236));
     }
 }

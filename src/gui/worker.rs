@@ -120,7 +120,9 @@ async fn cache_notification_avatar(
 
 pub enum WorkerCmd {
     /// Save the last settings snapshot in command order before acknowledging quit.
-    PrepareAppQuit { json: String },
+    PrepareAppQuit {
+        json: String,
+    },
     StartVideo {
         account: String,
         thread: String,
@@ -4402,19 +4404,28 @@ const GITHUB_REPO: &str = "minhkhang1008/ctdozlite-next";
 pub(crate) async fn fetch_github_latest_release() -> Result<UpdateCheckResult, String> {
     use crate::updater::{windows_release_metadata, WINDOWS_RELEASE_REPO};
     let current = env!("CARGO_PKG_VERSION");
-    let offline = || "Không đọc được bản phát hành. Bạn có thể mở GitHub để kiểm tra trực tiếp.".to_owned();
+    let offline =
+        || "Không đọc được bản phát hành. Bạn có thể mở GitHub để kiểm tra trực tiếp.".to_owned();
     let client = reqwest::Client::builder()
         .user_agent(format!("Zalite/{current}"))
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|_| offline())?;
-    let response = client.get(format!("https://api.github.com/repos/{WINDOWS_RELEASE_REPO}/releases?per_page=20"))
+    let response = client
+        .get(format!(
+            "https://api.github.com/repos/{WINDOWS_RELEASE_REPO}/releases?per_page=20"
+        ))
         .header("Accept", "application/vnd.github+json")
-        .send().await.map_err(|_| offline())?;
+        .send()
+        .await
+        .map_err(|_| offline())?;
     let bytes = crate::media_resources::read_bounded_response(response, 512 * 1024)
-        .await.map_err(|_| offline())?;
+        .await
+        .map_err(|_| offline())?;
     let releases = serde_json::from_slice(&bytes).map_err(|_| offline())?;
-    windows_release_metadata(&releases, current).map(update_check_result).ok_or_else(offline)
+    windows_release_metadata(&releases, current)
+        .map(update_check_result)
+        .ok_or_else(offline)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -4794,7 +4805,11 @@ async fn download_attachment_with_original_name(
                 (_, None) => format!("{stem} ({suffix})"),
             };
             let path = target_dir.join(&final_name);
-            let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            let mut file = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
                 Ok(file) => file,
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(format!("Không thể tạo tệp: {error}")),
@@ -4899,12 +4914,19 @@ mod tests {
         use crate::session::{LoginInfo, Session};
         fn fixture() -> Session {
             let mut s = Session::new(false, false, false).unwrap();
-            s.login = Some(LoginInfo { uin: "offline-fixture".into(), ..Default::default() });
+            s.login = Some(LoginInfo {
+                uin: "offline-fixture".into(),
+                ..Default::default()
+            });
             s.set_zpw_sek("fixture-key-one".into());
             s
         }
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("zalite-expiry-{}-{nonce}", std::process::id()));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("zalite-expiry-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let file = dir.join("session.json");
         let path = file.to_str().unwrap();
@@ -4937,8 +4959,12 @@ mod tests {
     #[tokio::test]
     async fn quit_acknowledges_persisted_background_choice_and_reports_write_failure() {
         let dir = std::env::temp_dir().join(format!(
-            "zalite-quit-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            "zalite-quit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("app_settings.json");
@@ -4949,12 +4975,22 @@ mod tests {
                 run_in_background_on_close: enabled,
                 ..Default::default()
             };
-            super::prepare_app_quit(path.clone(), serde_json::to_string(&settings).unwrap(), &tx).await;
-            assert!(matches!(receiver.try_recv().unwrap(), super::GuiEvent::AppQuitPrepared(true)));
-            assert_eq!(super::AppSettings::load_from(&path).run_in_background_on_close, enabled);
+            super::prepare_app_quit(path.clone(), serde_json::to_string(&settings).unwrap(), &tx)
+                .await;
+            assert!(matches!(
+                receiver.try_recv().unwrap(),
+                super::GuiEvent::AppQuitPrepared(true)
+            ));
+            assert_eq!(
+                super::AppSettings::load_from(&path).run_in_background_on_close,
+                enabled
+            );
         }
         super::prepare_app_quit(dir.clone(), "{}".into(), &tx).await;
-        assert!(matches!(receiver.try_recv().unwrap(), super::GuiEvent::AppQuitPrepared(false)));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            super::GuiEvent::AppQuitPrepared(false)
+        ));
         assert!(!super::AppSettings::load_from(&path).run_in_background_on_close);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5127,28 +5163,39 @@ async fn copy_chat_image(
     url: &str,
 ) -> Result<(), String> {
     static COPYING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let _copy = COPYING.try_acquire().map_err(|_| "Đang sao chép ảnh khác".to_owned())?;
+    let _copy = COPYING
+        .try_acquire()
+        .map_err(|_| "Đang sao chép ảnh khác".to_owned())?;
     if !url.starts_with("https://") || !crate::session::is_trusted_zalo_url(url) {
         return Err("Không thể sao chép ảnh từ liên kết này".into());
     }
     let request = live.lock().await.clone();
-    if !request.login.as_ref().is_some_and(|login| login.uin == account) {
+    if !request
+        .login
+        .as_ref()
+        .is_some_and(|login| login.uin == account)
+    {
         return Err("Tài khoản đã thay đổi".into());
     }
     let key = format!("hd_{}", crate::crypto::md5_hex(url));
     let ticket = super::media_cache::MediaTicket::new();
-    let image = tokio::time::timeout(Duration::from_secs(25), load_ticketed_image(&request.http, &key, url, &ticket))
-        .await
-        .map_err(|_| "Hết thời gian tải ảnh".to_owned())?
-        .map_err(|_| "Không tải được ảnh để sao chép".to_owned())?;
+    let image = tokio::time::timeout(
+        Duration::from_secs(25),
+        load_ticketed_image(&request.http, &key, url, &ticket),
+    )
+    .await
+    .map_err(|_| "Hết thời gian tải ảnh".to_owned())?
+    .map_err(|_| "Không tải được ảnh để sao chép".to_owned())?;
 
     tokio::task::spawn_blocking(move || {
-        let bytes = crate::clipboard_dib::encode_dib_v5(&image.image).map_err(|error| error.to_string())?;
+        let bytes =
+            crate::clipboard_dib::encode_dib_v5(&image.image).map_err(|error| error.to_string())?;
         let active = live.blocking_lock();
         if !same_active_login(&active, &request) {
             return Err("Tài khoản đã thay đổi".into());
         }
-        let window = super::tray::native_window().ok_or_else(|| "Không tìm thấy cửa sổ Zalite".to_owned())?;
+        let window = super::tray::native_window()
+            .ok_or_else(|| "Không tìm thấy cửa sổ Zalite".to_owned())?;
         let _clipboard = clipboard_win::Clipboard::new_attempts_for(window, 10)
             .map_err(|_| "Không mở được clipboard".to_owned())?;
         clipboard_win::raw::set(clipboard_win::formats::CF_DIBV5, &bytes)
@@ -5221,10 +5268,7 @@ async fn load_ticketed_image(
         let fetch_url = crate::store::jxl_to_jpg_url(url);
         let response = http
             .get(fetch_url)
-            .header(
-                "Accept",
-                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            )
+            .header("Accept", "image/png,image/jpeg,image/gif,*/*;q=0.8")
             .timeout(Duration::from_secs(20))
             .send()
             .await
@@ -5237,7 +5281,11 @@ async fn load_ticketed_image(
             })?;
         let status = response.status().as_u16();
         let bytes = crate::media_resources::read_bounded_response(response, PREVIEW_LIMIT).await?;
-        let category = if key.starts_with("hd_") { "Ảnh kích thước đầy đủ" } else { "Ảnh xem trước, avatar hoặc nhãn dán" };
+        let category = if key.starts_with("hd_") {
+            "Ảnh kích thước đầy đủ"
+        } else {
+            "Ảnh xem trước, avatar hoặc nhãn dán"
+        };
         crate::logger::log_download(category, status, bytes.len(), started.elapsed().as_millis());
         (bytes, true)
     };
@@ -5304,14 +5352,14 @@ fn decode_media_preview(
         image::DynamicImage::ImageRgba8(prepare_avatar_texture(decoded))
     } else {
         let side = if key.starts_with("personal_") {
-            160
+            240
         } else if key.starts_with("hd_") {
             2048
         } else {
-            720
+            1280
         };
         if decoded.width() > side || decoded.height() > side {
-            decoded.thumbnail(side, side)
+            decoded.resize(side, side, image::imageops::FilterType::Lanczos3)
         } else {
             decoded
         }

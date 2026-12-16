@@ -249,53 +249,107 @@ fn editor_buttons(
     pal: &ThemePalette,
 ) -> EditorAction {
     let mut action = EditorAction::None;
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         if ui
             .add_enabled(
                 !state.loading && !state.saving,
-                egui::Button::new("Tải lại"),
+                egui::Button::new("Tải lại")
+                    .fill(pal.bg_input)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                    .rounding(egui::Rounding::same(8.0))
+                    .min_size(egui::Vec2::new(76.0, 32.0)),
             )
             .clicked()
         {
             action = EditorAction::Reload;
         }
-        if ui
-            .add_enabled(
-                state.can_save(),
-                egui::Button::new(RichText::new("Lưu hồ sơ").color(pal.text_primary))
-                    .fill(pal.bg_selected),
-            )
-            .clicked()
-        {
-            let today = (Utc::now() + chrono::Duration::hours(7)).date_naive();
-            if let Some(draft) = state.prepare_save(today) {
-                action = EditorAction::Save(draft);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let can_save = state.can_save();
+            let save_fill = if can_save { pal.primary } else { pal.bg_input };
+            let save_fg = if can_save {
+                pal.accent_ink()
+            } else {
+                pal.text_muted
+            };
+            if ui
+                .add_enabled(
+                    can_save,
+                    egui::Button::new(RichText::new("Lưu hồ sơ").color(save_fg).strong())
+                        .fill(save_fill)
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if can_save { pal.primary } else { pal.border },
+                        ))
+                        .rounding(egui::Rounding::same(8.0))
+                        .min_size(egui::Vec2::new(104.0, 32.0)),
+                )
+                .clicked()
+            {
+                let today = (Utc::now() + chrono::Duration::hours(7)).date_naive();
+                if let Some(draft) = state.prepare_save(today) {
+                    action = EditorAction::Save(draft);
+                }
             }
-        }
-        if ui.button("Đóng").clicked() {
-            state.close();
-        }
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Đóng").color(pal.text_secondary))
+                        .fill(pal.bg_input)
+                        .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                        .rounding(egui::Rounding::same(8.0))
+                        .min_size(egui::Vec2::new(72.0, 32.0)),
+                )
+                .clicked()
+            {
+                state.close();
+            }
+        });
     });
     action
 }
 
-fn local_name_editor(ui: &mut egui::Ui, state: &mut ProfileEditorState, pal: &ThemePalette) -> EditorAction {
+fn local_name_editor(
+    ui: &mut egui::Ui,
+    state: &mut ProfileEditorState,
+    pal: &ThemePalette,
+) -> EditorAction {
     ui.separator();
+    ui.add_space(4.0);
     ui.label(RichText::new("Tên hiển thị riêng trong Zalite").strong());
-    ui.label(RichText::new("Có thể dùng emoji và ký tự đặc biệt. Để trống để dùng tên Zalo.").color(pal.text_secondary));
-    ui.add(egui::TextEdit::singleline(&mut state.local_name)
-        .hint_text("Tên riêng trên máy này").char_limit(80).desired_width(f32::INFINITY));
+    ui.label(
+        RichText::new("Có thể dùng emoji và ký tự đặc biệt. Để trống để dùng tên Zalo.")
+            .size(12.0)
+            .color(pal.text_secondary),
+    );
+    ui.add_space(4.0);
+    let mut action = EditorAction::None;
+    ui.horizontal(|ui| {
+        let input_w = (ui.available_width() - 114.0).max(160.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut state.local_name)
+                .hint_text("Tên riêng trên máy này")
+                .char_limit(80)
+                .desired_width(input_w),
+        );
+        if ui
+            .add(
+                egui::Button::new(RichText::new("Lưu tên riêng").color(pal.text_primary))
+                    .fill(pal.bg_input)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                    .rounding(egui::Rounding::same(7.0))
+                    .min_size(egui::Vec2::new(104.0, 28.0)),
+            )
+            .clicked()
+        {
+            action = EditorAction::SaveLocalName(state.local_name.trim().to_owned());
+        }
+    });
     if let Some(error) = &state.local_name_error {
         ui.colored_label(pal.danger, error);
     }
-    if ui.button("Lưu tên riêng").clicked() {
-        EditorAction::SaveLocalName(state.local_name.trim().to_owned())
-    } else {
-        EditorAction::None
-    }
+    action
 }
 
-/// Render a bounded, editable self-profile window and return only explicit actions.
+/// Render a centered, editable self-profile modal and return only explicit actions.
 pub(super) fn render(
     ctx: &egui::Context,
     state: &mut ProfileEditorState,
@@ -310,30 +364,47 @@ pub(super) fn render(
     }
     let mut open = state.open;
     let mut action = EditorAction::None;
+
+    egui::Area::new(egui::Id::new("self_profile_editor_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(ctx.screen_rect().min)
+        .show(ctx, |ui| {
+            let rect = ctx.screen_rect();
+            ui.allocate_rect(rect, egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, egui::Rounding::ZERO, Color32::from_black_alpha(130));
+        });
+
     egui::Window::new("Chỉnh sửa hồ sơ Zalo")
         .id(egui::Id::new("self_profile_editor"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .default_width(430.0)
+        .min_width(430.0)
+        .max_width(430.0)
+        .max_height((ctx.screen_rect().height() * 0.85).max(320.0))
         .open(&mut open)
         .order(egui::Order::Foreground)
         .collapsible(false)
-        .default_width(420.0)
-        .min_width(280.0)
-        .resizable(true)
+        .resizable(false)
         .scroll([false, true])
         .frame(
             egui::Frame::window(&ctx.style())
                 .fill(pal.bg_elevated)
-                .stroke(egui::Stroke::new(1.0_f32, pal.border)),
+                .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                .rounding(egui::Rounding::same(12.0))
+                .inner_margin(egui::Margin::same(18.0)),
         )
         .show(ctx, |ui| {
             ui.visuals_mut().override_text_color = Some(pal.text_primary);
             ui.add(
                 egui::Label::new(
                     RichText::new("Thay đổi được cập nhật lên hồ sơ Zalo khi bấm Lưu.")
+                        .size(12.2)
                         .color(pal.text_secondary),
                 )
                 .wrap(),
             );
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.add_enabled_ui(
                 state.snapshot.is_some() && !state.loading && !state.saving,
                 |ui| {
@@ -342,14 +413,17 @@ pub(super) fn render(
             );
             ui.add_space(8.0);
             editor_feedback(ui, state, pal);
+            ui.add_space(6.0);
+            let local = local_name_editor(ui, state, pal);
+            ui.add_space(10.0);
             ui.separator();
-            action = editor_buttons(ui, state, pal);
-            if state.open {
-                let local = local_name_editor(ui, state, pal);
-                if matches!(action, EditorAction::None) {
-                    action = local;
-                }
-            }
+            ui.add_space(8.0);
+            let footer = editor_buttons(ui, state, pal);
+            action = if !matches!(footer, EditorAction::None) {
+                footer
+            } else {
+                local
+            };
         });
     if !open && state.open {
         state.close();
