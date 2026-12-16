@@ -2237,13 +2237,18 @@ fn render_markdown_inline_rich(
                     }
                     prev_is_space = true;
                 } else {
+                    if prev_is_space && word_count >= 1 && !ch.is_uppercase() {
+                        break;
+                    }
                     prev_is_space = false;
                 }
                 end_idx = idx + ch.len_utf8();
             }
             let candidate_name = after[..end_idx].trim_end();
-            if !candidate_name.is_empty()
-                && candidate_name.chars().next().unwrap().is_alphanumeric()
+            if candidate_name
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric)
             {
                 let mention_len = 1 + candidate_name.len();
                 let mention_str = &rest[..mention_len];
@@ -2922,7 +2927,8 @@ fn render_poll_card(
     } else {
         (pal.bubble_in_text, pal.bubble_in_meta)
     };
-    let card_w = max_text_width.min(ui.available_width()).min(310.0);
+    let card_w = max_text_width.min(310.0).max(240.0);
+    let inner_w = (card_w - 24.0).max(216.0);
     let card_bg = if pal.is_dark {
         Color32::from_rgb(24, 24, 34)
     } else {
@@ -2934,7 +2940,8 @@ fn render_poll_card(
         .rounding(Rounding::same(10.0))
         .inner_margin(Margin::symmetric(12.0, 10.0))
         .show(ui, |ui| {
-            ui.set_width((card_w - 24.0).max(0.0));
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.horizontal_wrapped(|ui| {
                 ui.label(icons::mixed_label(
                     ui,
@@ -2978,7 +2985,7 @@ fn render_poll_card(
                     } else {
                         0.0
                     };
-                    let row_w = ui.available_width().max(0.0);
+                    let row_w = inner_w;
                     let row_h = 28.0_f32;
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
                     let bar_bg = if pal.is_dark {
@@ -3859,7 +3866,8 @@ pub(super) fn render_message_body(
                         let join_btn = egui::Button::new(
                             RichText::new("Tham gia nhóm")
                                 .size(12.0)
-                                .color(Color32::WHITE),
+                                .color(pal.accent_ink())
+                                .strong(),
                         )
                         .fill(pal.primary)
                         .rounding(Rounding::same(6.0));
@@ -7090,5 +7098,51 @@ mod timeline_content_regressions {
             group_action.is_none(),
             "group invite must use ResolveZaloGroupLink instead of phone modal"
         );
+    }
+
+    #[test]
+    fn mention_fallback_stops_before_lowercase_trailing_prose() {
+        let pal = ThemePalette::dark();
+        let expected_blue = mention_link_color(&pal);
+        let ctx = egui::Context::default();
+        let mut loading = media_cache::PendingImages::default();
+        let textures = media_cache::TextureCache::default();
+
+        for (input, expected_mention) in [
+            ("Đã gửi tài liệu cho @Linh rồi nhé!", "@Linh"),
+            ("Chào @Nguyễn Hoàng Hải Đăng nhé", "@Nguyễn Hoàng Hải Đăng"),
+        ] {
+            let full_output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_markdown_inline_rich(
+                        ui,
+                        input,
+                        14.0,
+                        pal.bubble_out_text,
+                        &pal,
+                        &textures,
+                        &mut loading,
+                        None,
+                    );
+                });
+            });
+            let mut blue_spans = Vec::new();
+            for clipped in &full_output.shapes {
+                if let egui::Shape::Text(text_shape) = &clipped.shape {
+                    for section in &text_shape.galley.job.sections {
+                        if section.format.color == expected_blue {
+                            blue_spans.push(
+                                text_shape.galley.job.text[section.byte_range.clone()].to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                blue_spans,
+                vec![expected_mention.to_string()],
+                "only {expected_mention} should be highlighted blue in {input:?}"
+            );
+        }
     }
 }

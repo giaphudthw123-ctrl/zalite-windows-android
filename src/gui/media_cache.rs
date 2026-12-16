@@ -301,7 +301,7 @@ impl ZaloGuiApp {
         }
         if !self.loading_stickers.failed.is_empty() {
             egui::Area::new(egui::Id::new("media_retry"))
-                .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0])
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -124.0])
                 .show(ctx, |ui| {
                     if ui
                         .button(format!(
