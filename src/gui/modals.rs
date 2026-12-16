@@ -1938,46 +1938,70 @@ impl ZaloGuiApp {
                                                         );
                                                         ui.add_space(10.0);
                                                         ui.vertical(|ui| {
-                                                            ui.label(RichText::new(user_disp).size(15.0).color(pal.text_primary).strong());
-                                                            ui.horizontal(|ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(user_disp)
+                                                                        .size(15.0)
+                                                                        .color(pal.text_primary)
+                                                                        .strong(),
+                                                                )
+                                                                .wrap(),
+                                                            );
+                                                            ui.add_space(2.0);
+                                                            ui.horizontal_wrapped(|ui| {
                                                                 let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                                                                 ui.painter().circle_filled(dr.center(), 3.5, pal.accent_online);
                                                                 ui.label(RichText::new("Đang hoạt động").size(11.5).color(pal.accent_online));
                                                                 if !self.user_uin.is_empty() {
-                                                                    ui.label(RichText::new(format!("· UIN: {}", self.user_uin)).size(11.0).color(pal.text_muted));
+                                                                    ui.label(
+                                                                        RichText::new(format!("· UIN: {}", self.user_uin))
+                                                                            .size(11.2)
+                                                                            .color(pal.text_muted),
+                                                                    );
                                                                 }
                                                             });
                                                         });
-                                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                            let lo_btn = egui::Button::new(
-                                                                RichText::new("Đăng xuất")
-                                                                    .size(12.0)
-                                                                    .color(pal.danger)
-                                                                    .strong(),
-                                                            )
-                                                            .fill(pal.danger.linear_multiply(0.12))
-                                                            .stroke(Stroke::new(1.0_f32, pal.danger.linear_multiply(0.35)))
-                                                            .rounding(Rounding::same(7.0));
-                                                            if ui.add(lo_btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                                                do_logout = true;
-                                                            }
-                                                            let edit_btn = egui::Button::new(
-                                                                RichText::new("Đổi tên & ngày sinh")
-                                                                    .size(12.0)
-                                                                    .color(pal.text_primary),
-                                                            )
-                                                            .fill(pal.bg_input)
-                                                            .stroke(Stroke::new(1.0_f32, pal.border))
-                                                            .rounding(Rounding::same(7.0));
-                                                            if ui
-                                                                .add_enabled(self.is_logged_in, edit_btn)
-                                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                                .clicked()
-                                                            {
-                                                                self.open_own_profile();
-                                                                open = false;
-                                                            }
-                                                        });
+                                                    });
+                                                    ui.add_space(10.0);
+                                                    ui.separator();
+                                                    ui.add_space(8.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                                        let edit_btn = egui::Button::new(
+                                                            RichText::new("Đổi tên & ngày sinh")
+                                                                .size(12.0)
+                                                                .color(pal.primary_hover)
+                                                                .strong(),
+                                                        )
+                                                        .fill(pal.primary.linear_multiply(0.14))
+                                                        .stroke(Stroke::new(1.0_f32, pal.primary.linear_multiply(0.4)))
+                                                        .rounding(Rounding::same(7.0))
+                                                        .min_size(Vec2::new(0.0, 30.0));
+                                                        if ui
+                                                            .add_enabled(self.is_logged_in, edit_btn)
+                                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                                            .clicked()
+                                                        {
+                                                            self.open_own_profile();
+                                                            open = false;
+                                                        }
+                                                        let lo_btn = egui::Button::new(
+                                                            RichText::new("Đăng xuất")
+                                                                .size(12.0)
+                                                                .color(pal.danger)
+                                                                .strong(),
+                                                        )
+                                                        .fill(pal.danger.linear_multiply(0.12))
+                                                        .stroke(Stroke::new(1.0_f32, pal.danger.linear_multiply(0.35)))
+                                                        .rounding(Rounding::same(7.0))
+                                                        .min_size(Vec2::new(0.0, 30.0));
+                                                        if ui
+                                                            .add(lo_btn)
+                                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                                            .clicked()
+                                                        {
+                                                            do_logout = true;
+                                                        }
                                                     });
                                                 });
 
@@ -2098,25 +2122,245 @@ impl ZaloGuiApp {
                                         }
                                         SettingsTab::Privacy => {
                                             ui.label(RichText::new("Hội thoại ẩn").color(pal.text_primary).size(13.5).strong());
-                                            ui.add_space(4.0);
-                                            ui.horizontal_wrapped(|ui| {
-                                                let pin_button = if self.has_hidden_pin() { "Mở bằng mã PIN" } else { "Đặt mã PIN" };
-                                                if ui.add_enabled(self.is_logged_in, egui::Button::new(pin_button)).clicked() {
-                                                    self.open_hidden_pin_dialog();
-                                                    open = false;
-                                                }
-                                                if ui
-                                                    .checkbox(
-                                                        &mut self.settings.mask_hidden_pin,
-                                                        "Ẩn 4 chữ số mã PIN (••••)",
-                                                    )
-                                                    .on_hover_text("Mặc định hiển thị rõ 4 chữ số khi nhập mã PIN; bật để che thành ••••")
-                                                    .changed()
-                                                {
-                                                    self.settings.save();
-                                                }
-                                            });
-                                            ui.separator();
+                                            ui.add_space(6.0);
+                                            let has_pin = self.has_hidden_pin();
+                                            let hidden_count = self.hidden_thread_count();
+                                            let mut unhide_single: Option<(String, bool)> = None;
+                                            egui::Frame::none()
+                                                .fill(pal.bg_elevated)
+                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                .rounding(Rounding::same(8.0))
+                                                .inner_margin(Margin::symmetric(14.0, 12.0))
+                                                .show(ui, |ui| {
+                                                    let status_text = if has_pin {
+                                                        format!(
+                                                            "Đã thiết lập mã PIN · {} hội thoại đang ẩn",
+                                                            hidden_count
+                                                        )
+                                                    } else if hidden_count > 0 {
+                                                        format!(
+                                                            "Chưa đặt mã PIN · {} hội thoại đang ẩn",
+                                                            hidden_count
+                                                        )
+                                                    } else {
+                                                        "Chưa đặt mã PIN hội thoại ẩn".to_string()
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(status_text)
+                                                            .size(12.6)
+                                                            .color(pal.text_primary)
+                                                            .strong(),
+                                                    );
+                                                    ui.add_space(2.0);
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "Nhập mã PIN 4 chữ số vào ô tìm kiếm bên trái (hiển thị rõ, không che ••••) để mở danh sách hội thoại ẩn.",
+                                                        )
+                                                        .size(11.4)
+                                                        .color(pal.text_secondary),
+                                                    );
+                                                    ui.add_space(10.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                                        if has_pin {
+                                                            if self.hidden_chat.granted {
+                                                                let lock_btn = egui::Button::new(
+                                                                    RichText::new("Ẩn lại danh sách")
+                                                                        .size(12.0)
+                                                                        .color(pal.text_primary),
+                                                                )
+                                                                .fill(pal.bg_input)
+                                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                                .rounding(Rounding::same(7.0))
+                                                                .min_size(Vec2::new(0.0, 30.0));
+                                                                if ui.add(lock_btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                                                    self.lock_hidden_chats();
+                                                                }
+                                                            } else {
+                                                                let unlock_btn = egui::Button::new(
+                                                                    RichText::new("Mở bằng mã PIN")
+                                                                        .size(12.0)
+                                                                        .color(pal.primary_hover)
+                                                                        .strong(),
+                                                                )
+                                                                .fill(pal.primary.linear_multiply(0.14))
+                                                                .stroke(Stroke::new(1.0_f32, pal.primary.linear_multiply(0.4)))
+                                                                .rounding(Rounding::same(7.0))
+                                                                .min_size(Vec2::new(0.0, 30.0));
+                                                                if ui
+                                                                    .add_enabled(self.is_logged_in, unlock_btn)
+                                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                                    .clicked()
+                                                                {
+                                                                    self.open_hidden_pin_dialog();
+                                                                    open = false;
+                                                                }
+                                                            }
+
+                                                            let change_btn = egui::Button::new(
+                                                                RichText::new("Đổi mã PIN")
+                                                                    .size(12.0)
+                                                                    .color(pal.text_primary),
+                                                            )
+                                                            .fill(pal.bg_input)
+                                                            .stroke(Stroke::new(1.0_f32, pal.border))
+                                                            .rounding(Rounding::same(7.0))
+                                                            .min_size(Vec2::new(0.0, 30.0));
+                                                            if ui
+                                                                .add_enabled(self.is_logged_in, change_btn)
+                                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                                .clicked()
+                                                            {
+                                                                self.open_change_hidden_pin_dialog();
+                                                                open = false;
+                                                            }
+
+                                                            if hidden_count > 0 {
+                                                                let unhide_all_btn = egui::Button::new(
+                                                                    RichText::new("Bỏ ẩn tất cả")
+                                                                        .size(12.0)
+                                                                        .color(pal.text_primary),
+                                                                )
+                                                                .fill(pal.bg_input)
+                                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                                .rounding(Rounding::same(7.0))
+                                                                .min_size(Vec2::new(0.0, 30.0));
+                                                                if ui
+                                                                    .add_enabled(self.is_logged_in, unhide_all_btn)
+                                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                                    .clicked()
+                                                                {
+                                                                    self.unhide_all_chats();
+                                                                }
+                                                            }
+
+                                                            if !self.hidden_chat.confirm_remove_pin {
+                                                                let remove_btn = egui::Button::new(
+                                                                    RichText::new("Xóa mã PIN")
+                                                                        .size(12.0)
+                                                                        .color(pal.danger)
+                                                                        .strong(),
+                                                                )
+                                                                .fill(pal.danger.linear_multiply(0.12))
+                                                                .stroke(Stroke::new(1.0_f32, pal.danger.linear_multiply(0.35)))
+                                                                .rounding(Rounding::same(7.0))
+                                                                .min_size(Vec2::new(0.0, 30.0));
+                                                                if ui
+                                                                    .add_enabled(self.is_logged_in, remove_btn)
+                                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                                    .clicked()
+                                                                {
+                                                                    self.hidden_chat.confirm_remove_pin = true;
+                                                                }
+                                                            } else {
+                                                                let confirm_btn = egui::Button::new(
+                                                                    RichText::new("Xác nhận xóa PIN & bỏ ẩn")
+                                                                        .size(12.0)
+                                                                        .color(pal.accent_ink())
+                                                                        .strong(),
+                                                                )
+                                                                .fill(pal.danger)
+                                                                .rounding(Rounding::same(7.0))
+                                                                .min_size(Vec2::new(0.0, 30.0));
+                                                                if ui
+                                                                    .add_enabled(self.is_logged_in, confirm_btn)
+                                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                                    .clicked()
+                                                                {
+                                                                    self.remove_hidden_pin();
+                                                                }
+                                                                let cancel_btn = egui::Button::new(
+                                                                    RichText::new("Hủy")
+                                                                        .size(12.0)
+                                                                        .color(pal.text_secondary),
+                                                                )
+                                                                .fill(pal.bg_input)
+                                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                                .rounding(Rounding::same(7.0))
+                                                                .min_size(Vec2::new(0.0, 30.0));
+                                                                if ui.add(cancel_btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                                                    self.hidden_chat.confirm_remove_pin = false;
+                                                                }
+                                                            }
+                                                        } else {
+                                                            let set_btn = egui::Button::new(
+                                                                RichText::new("Đặt mã PIN")
+                                                                    .size(12.0)
+                                                                    .color(pal.primary_hover)
+                                                                    .strong(),
+                                                            )
+                                                            .fill(pal.primary.linear_multiply(0.14))
+                                                            .stroke(Stroke::new(1.0_f32, pal.primary.linear_multiply(0.4)))
+                                                            .rounding(Rounding::same(7.0))
+                                                            .min_size(Vec2::new(0.0, 30.0));
+                                                            if ui
+                                                                .add_enabled(self.is_logged_in, set_btn)
+                                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                                .clicked()
+                                                            {
+                                                                self.open_hidden_pin_dialog();
+                                                                open = false;
+                                                            }
+                                                            if hidden_count > 0 {
+                                                                let unhide_all_btn = egui::Button::new(
+                                                                    RichText::new("Bỏ ẩn tất cả")
+                                                                        .size(12.0)
+                                                                        .color(pal.text_primary),
+                                                                )
+                                                                .fill(pal.bg_input)
+                                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                                .rounding(Rounding::same(7.0))
+                                                                .min_size(Vec2::new(0.0, 30.0));
+                                                                if ui
+                                                                    .add_enabled(self.is_logged_in, unhide_all_btn)
+                                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                                    .clicked()
+                                                                {
+                                                                    self.unhide_all_chats();
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+
+                                                    if self.hidden_chat.granted && hidden_count > 0 {
+                                                        ui.add_space(10.0);
+                                                        ui.separator();
+                                                        ui.add_space(6.0);
+                                                        ui.label(
+                                                            RichText::new("Hội thoại đang ẩn")
+                                                                .size(12.0)
+                                                                .color(pal.text_secondary)
+                                                                .strong(),
+                                                        );
+                                                        ui.add_space(4.0);
+                                                        for thread in self.threads.iter().filter(|t| self.is_thread_hidden(t)) {
+                                                            ui.horizontal(|ui| {
+                                                                ui.label(
+                                                                    RichText::new(&thread.name)
+                                                                        .size(12.2)
+                                                                        .color(pal.text_primary),
+                                                                );
+                                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                                    let btn = egui::Button::new(
+                                                                        RichText::new("Bỏ ẩn")
+                                                                            .size(11.5)
+                                                                            .color(pal.primary_hover),
+                                                                    )
+                                                                    .fill(pal.bg_input)
+                                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                                    .rounding(Rounding::same(6.0));
+                                                                    if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                                                        unhide_single = Some((thread.id.clone(), thread.is_group));
+                                                                    }
+                                                                });
+                                                            });
+                                                        }
+                                                    }
+                                                });
+                                            if let Some((tid, is_group)) = unhide_single {
+                                                self.set_hidden_chat(tid, is_group, false);
+                                            }
+                                            ui.add_space(10.0);
                                             #[cfg(target_os = "windows")]
                                             self.render_app_lock_settings(ui,pal);
                                             ui.label(RichText::new("Cá nhân").color(pal.text_primary).size(13.5).strong());

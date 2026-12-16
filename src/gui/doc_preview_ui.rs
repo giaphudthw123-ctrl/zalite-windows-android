@@ -190,6 +190,22 @@ impl ZaloGuiApp {
             self.doc_preview.error = Some("Tác vụ nền chưa sẵn sàng.".into());
         }
     }
+    #[cfg(any(test, feature = "ui-preview"))]
+    pub(super) fn open_doc_preview_synthetic(
+        &mut self,
+        title: &str,
+        url: &str,
+        error: Option<&str>,
+    ) {
+        self.doc_preview.loading = false;
+        self.doc_preview.text.clear();
+        self.doc_preview.error = error.map(str::to_owned);
+        self.doc_preview.title = title.to_owned();
+        self.doc_preview.key = attachment_key(&self.user_uin, "synthetic", "doc-1", url);
+        self.doc_preview.url = url.to_owned();
+        self.doc_preview.open = true;
+        self.doc_preview.account = self.user_uin.clone();
+    }
     pub(super) fn render_doc_preview(&mut self, ctx: &egui::Context) {
         if self.doc_preview.account != self.user_uin {
             self.doc_preview.open = false;
@@ -198,6 +214,10 @@ impl ZaloGuiApp {
         if !self.doc_preview.open {
             return;
         }
+        let pal = self.cached_palette;
+        let screen = ctx.screen_rect();
+        let modal_w = (screen.width() - 48.0).clamp(360.0, 620.0);
+        let modal_max_h = (screen.height() - 64.0).clamp(240.0, 680.0);
         let mut action = None;
         let pending = self
             .pending_attachment_downloads
@@ -208,42 +228,241 @@ impl ZaloGuiApp {
             .downloaded_attachments
             .path(&self.doc_preview.key)
             .is_some();
+        let ext_badge = std::path::Path::new(&self.doc_preview.title)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.trim().to_ascii_uppercase())
+            .filter(|e| !e.is_empty() && e.len() <= 5)
+            .unwrap_or_else(|| "FILE".to_string());
+
+        // Subtle modal backdrop matching hidden_chat / profile_editor modals.
+        egui::Area::new(Id::new("document_preview_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.allocate_rect(screen, Sense::click());
+                ui.painter()
+                    .rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(130));
+            });
+
+        let mut open = self.doc_preview.open;
         egui::Window::new("Tệp đính kèm")
             .id(Id::new("document_preview"))
-            .open(&mut self.doc_preview.open)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
-            .default_width(650.0)
+            .resizable(false)
+            .default_width(modal_w)
+            .min_width(modal_w)
+            .max_width(modal_w)
+            .max_height(modal_max_h)
+            .order(egui::Order::Foreground)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(pal.bg_elevated)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(Margin::same(20.0)),
+            )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                ui.strong(&self.doc_preview.title);
+                ui.visuals_mut().override_text_color = Some(pal.text_primary);
+                ui.set_width((modal_w - 40.0).max(280.0));
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
+
+                // File identity card
+                egui::Frame::none()
+                    .fill(pal.bg_input)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let badge_bg = if ext_badge == "PDF" {
+                                pal.danger.linear_multiply(0.22)
+                            } else {
+                                pal.primary.linear_multiply(0.20)
+                            };
+                            let badge_fg = if ext_badge == "PDF" {
+                                pal.danger
+                            } else {
+                                pal.primary
+                            };
+                            let (badge_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(42.0, 42.0), Sense::hover());
+                            ui.painter().rect(
+                                badge_rect,
+                                Rounding::same(8.0),
+                                badge_bg,
+                                Stroke::new(1.0_f32, badge_fg.linear_multiply(0.45)),
+                            );
+                            ui.painter().text(
+                                badge_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                &ext_badge,
+                                FontId::proportional(11.5),
+                                badge_fg,
+                            );
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&self.doc_preview.title)
+                                            .size(13.8)
+                                            .color(pal.text_primary)
+                                            .strong(),
+                                    )
+                                    .wrap(),
+                                );
+                                let status_text = if downloaded {
+                                    "Đã tải xuống trên máy"
+                                } else if pending {
+                                    "Đang tải tệp xuống…"
+                                } else if available {
+                                    "Sẵn sàng tải xuống"
+                                } else {
+                                    "Tệp đính kèm"
+                                };
+                                let status_color = if downloaded {
+                                    pal.accent_online
+                                } else {
+                                    pal.text_muted
+                                };
+                                ui.label(RichText::new(status_text).size(11.5).color(status_color));
+                            });
+                        });
+                    });
+
+                // Clean labeled action bar
                 ui.horizontal_wrapped(|ui| {
-                    action = file_actions(ui, available);
-                    if downloaded {
-                        ui.label("Đã tải xuống");
-                    } else if pending {
-                        ui.label("Đang tải tệp…");
-                    }
-                    if !self.doc_preview.text.is_empty() && ui.button("Sao chép nội dung").clicked()
+                    let dl_label = if pending {
+                        "Đang tải…"
+                    } else if downloaded {
+                        "Tải lại"
+                    } else {
+                        "Tải xuống"
+                    };
+                    let dl_btn = egui::Button::new(
+                        RichText::new(dl_label)
+                            .size(12.2)
+                            .color(pal.accent_ink())
+                            .strong(),
+                    )
+                    .fill(pal.primary)
+                    .rounding(Rounding::same(8.0))
+                    .min_size(Vec2::new(96.0, 32.0));
+                    if ui
+                        .add_enabled(available, dl_btn)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
                     {
-                        ui.output_mut(|o| o.copied_text = self.doc_preview.text.clone());
+                        action = Some(FileAction::Download);
+                    }
+
+                    let folder_btn = egui::Button::new(
+                        icons::mixed_label(
+                            ui,
+                            RichText::new(format!("{} Mở thư mục", lucide::FOLDER_OPEN))
+                                .size(12.2)
+                                .color(pal.text_primary),
+                        ),
+                    )
+                    .fill(pal.bg_input)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(8.0))
+                    .min_size(Vec2::new(114.0, 32.0));
+                    if ui
+                        .add(folder_btn)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        action = Some(FileAction::Reveal);
+                    }
+
+                    if !self.doc_preview.text.is_empty() {
+                        let copy_btn = egui::Button::new(
+                            RichText::new("Sao chép nội dung")
+                                .size(12.2)
+                                .color(pal.text_primary),
+                        )
+                        .fill(pal.bg_input)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(8.0))
+                        .min_size(Vec2::new(124.0, 32.0));
+                        if ui
+                            .add(copy_btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            ui.output_mut(|o| o.copied_text = self.doc_preview.text.clone());
+                            self.show_toast("Đã sao chép nội dung tài liệu.");
+                        }
                     }
                 });
+
                 ui.separator();
+
+                // Preview body
+                let body_max_h = (modal_max_h - 210.0).clamp(110.0, 440.0);
                 if self.doc_preview.loading {
-                    ui.spinner();
-                    ui.label("Đang tải và đọc tài liệu…");
+                    egui::Frame::none()
+                        .fill(pal.bg_input)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::same(18.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Đang tải và đọc nội dung tài liệu…")
+                                        .size(12.5)
+                                        .color(pal.text_secondary),
+                                );
+                            });
+                        });
                 } else if self.doc_preview.error.is_some() {
-                    ui.label("Chưa xem trước được tệp này. Bạn có thể tải xuống và mở trên máy.");
-                } else {
-                    egui::ScrollArea::both().max_height(600.0).show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(&self.doc_preview.text)
-                                .selectable(true)
+                    egui::Frame::none()
+                        .fill(pal.bg_input)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::same(16.0))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Chưa xem trước được tệp này trong ứng dụng. Bạn có thể bấm \"Tải xuống\" và mở bằng ứng dụng trên máy.",
+                                    )
+                                    .size(12.6)
+                                    .color(pal.text_secondary),
+                                )
                                 .wrap(),
-                        );
-                    });
+                            );
+                        });
+                } else {
+                    egui::Frame::none()
+                        .fill(pal.bg_input)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::same(12.0))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(body_max_h)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&self.doc_preview.text)
+                                                .size(12.5)
+                                                .color(pal.text_primary),
+                                        )
+                                        .selectable(true)
+                                        .wrap(),
+                                    );
+                                });
+                        });
                 }
             });
+        self.doc_preview.open = open && !ctx.input(|input| input.key_pressed(Key::Escape));
         if let Some(action) = action {
             self.handle_attachment_action(
                 ctx,
@@ -339,6 +558,52 @@ mod tests {
             }
             assert_eq!(clicked, expected);
         }
+    }
+
+    #[test]
+    fn doc_preview_window_is_centered_and_unclipped_in_viewport() {
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let mut app = ZaloGuiApp::test_stub(&ctx);
+        app.user_uin = "900012345678901234".into();
+        app.open_doc_preview_synthetic(
+            "DAP_AN_DE_ON_TAP_HKI_HOA_11.pdf",
+            "https://example.zdn.vn/DAP_AN_DE_ON_TAP_HKI_HOA_11.pdf",
+            Some("unsupported"),
+        );
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.render_doc_preview(ctx);
+                },
+            );
+        }
+        let rect = ctx
+            .memory(|mem| mem.area_rect(Id::new("document_preview")))
+            .expect("document_preview window must render");
+        assert!(rect.left() >= 24.0, "left edge clipped: {rect:?}");
+        assert!(
+            rect.right() <= screen.right() - 24.0,
+            "right edge clipped: {rect:?}"
+        );
+        assert!(rect.top() >= 24.0, "top edge clipped: {rect:?}");
+        assert!(
+            rect.bottom() <= screen.bottom() - 24.0,
+            "bottom edge clipped: {rect:?}"
+        );
+        assert!(
+            (rect.center().x - screen.center().x).abs() <= 4.0,
+            "window not horizontally centered: {rect:?}"
+        );
+        assert!(
+            (rect.center().y - screen.center().y).abs() <= 4.0,
+            "window not vertically centered: {rect:?}"
+        );
     }
 }
 

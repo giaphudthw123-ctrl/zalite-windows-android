@@ -2,6 +2,25 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+/// Default dark-mode accent/decoration color: Catppuccin Mocha mauve/pink (`#CBA6F7`, the old bubble color).
+pub(super) const DEFAULT_ACCENT_RGB: [u8; 3] = [203, 166, 247];
+
+/// Returns true for legacy default/neon-green accent colors migrated to `#CBA6F7` in v0.3.10.
+/// Non-green custom user choices (e.g. Sapphire, Blue, Rose, Peach) return false and are preserved.
+pub(super) fn is_legacy_green_accent([r, g, b]: [u8; 3]) -> bool {
+    matches!(
+        [r, g, b],
+        [0, 167, 2]
+            | [0, 168, 3]
+            | [0, 170, 0]
+            | [0, 255, 0]
+            | [34, 197, 94]
+            | [16, 185, 129]
+            | [55, 179, 97]
+            | [166, 227, 161]
+    ) || (g >= 140 && g > r.saturating_add(50) && g > b.saturating_add(50))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 /// Persisted static halo options; no chat state is stored here.
@@ -14,7 +33,7 @@ impl Default for NeonSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            color_rgb: [203, 166, 247],
+            color_rgb: DEFAULT_ACCENT_RGB,
             brightness: 35,
         }
     }
@@ -34,7 +53,9 @@ impl NeonSettings {
     }
     /// A readable thin edge, separate from the deliberately faint outer halo.
     pub(super) fn outline_alpha(&self, dark: bool) -> u8 {
-        if !self.enabled || !dark || self.brightness == 0 { return 0; }
+        if !self.enabled || !dark || self.brightness == 0 {
+            return 0;
+        }
         (48.0 + 160.0 * (self.brightness.min(100) as f32 / 100.0).sqrt()).round() as u8
     }
 }
@@ -178,7 +199,7 @@ fn preview_controls(ui: &mut egui::Ui, state: &mut NeonEditorState) {
     ui.checkbox(&mut state.draft.enabled, "Bật ánh sáng neon");
     ui.horizontal_wrapped(|ui| {
         for (name, rgb) in [
-            ("Mauve · đề xuất", [203, 166, 247]),
+            ("Hồng tím · mặc định", DEFAULT_ACCENT_RGB),
             ("Sapphire", [116, 199, 236]),
         ] {
             if ui
@@ -263,15 +284,15 @@ pub(super) fn paint_glow(
         return;
     }
     let [r, g, b] = neon.color_rgb;
-    for (spread, opacity) in [(4.0, (alpha as f32 * 0.25) as u8),
-        (2.0, (alpha as f32 * 0.45) as u8), (0.0, neon.outline_alpha(dark))] {
+    for (spread, opacity) in [
+        (4.0, (alpha as f32 * 0.25) as u8),
+        (2.0, (alpha as f32 * 0.45) as u8),
+        (0.0, neon.outline_alpha(dark)),
+    ] {
         painter.rect_stroke(
             rect.expand(spread),
             Rounding::same(radius + spread),
-            Stroke::new(
-                1.3_f32,
-                Color32::from_rgba_unmultiplied(r, g, b, opacity),
-            ),
+            Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(r, g, b, opacity)),
         );
     }
 }
@@ -360,12 +381,16 @@ mod outline_tests {
     use super::*;
     #[test]
     fn default_edge_is_visible_but_off_zero_and_light_have_no_neon_rim() {
-        let mut neon=NeonSettings::default();
-        assert!(neon.outline_alpha(true)>=120);
-        let middle=neon.outline_alpha(true);
-        neon.brightness=100;assert!(neon.outline_alpha(true)>middle);
-        neon.enabled=false;assert_eq!(neon.outline_alpha(true),0);
-        neon.enabled=true;neon.brightness=0;assert_eq!(neon.outline_alpha(true),0);
-        assert_eq!(NeonSettings::default().outline_alpha(false),0);
+        let mut neon = NeonSettings::default();
+        assert!(neon.outline_alpha(true) >= 120);
+        let middle = neon.outline_alpha(true);
+        neon.brightness = 100;
+        assert!(neon.outline_alpha(true) > middle);
+        neon.enabled = false;
+        assert_eq!(neon.outline_alpha(true), 0);
+        neon.enabled = true;
+        neon.brightness = 0;
+        assert_eq!(neon.outline_alpha(true), 0);
+        assert_eq!(NeonSettings::default().outline_alpha(false), 0);
     }
 }

@@ -9,8 +9,13 @@ use std::sync::{
 use std::time::Instant;
 
 pub(super) const CACHE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const AVATAR_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const HIDDEN_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) const IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn is_avatar_key(key: &str) -> bool {
+    key.starts_with("ava_")
+}
 
 /// Identifies one image request; scope invalidation cancels every clone.
 #[derive(Clone, Debug)]
@@ -57,7 +62,18 @@ pub(super) struct PendingImages {
 }
 impl PendingImages {
     pub(super) fn insert(&mut self, key: String) -> bool {
-        if self.contains(&key) || self.failed.len() >= 4096 || self.pending.len() >= 128 {
+        if self.contains(&key) || self.failed.len() >= 4096 {
+            return false;
+        }
+        // Keep avatar admission isolated from chat-photo bursts so switching into a media-heavy
+        // conversation cannot starve sidebar or message avatars.
+        let avatar = is_avatar_key(&key);
+        let bucket_count = self
+            .pending
+            .keys()
+            .filter(|existing| is_avatar_key(existing) == avatar)
+            .count();
+        if bucket_count >= 128 {
             return false;
         }
         self.pending
@@ -66,6 +82,15 @@ impl PendingImages {
     }
     pub(super) fn contains(&self, key: &str) -> bool {
         self.pending.contains_key(key) || self.failed.contains(key)
+    }
+    #[allow(dead_code)]
+    pub(super) fn is_pending(&self, key: &str) -> bool {
+        self.pending.contains_key(key)
+    }
+    #[allow(dead_code)]
+    pub(super) fn retry(&mut self, key: String) -> bool {
+        self.failed.remove(&key);
+        self.insert(key)
     }
     pub(super) fn ticket(&self, key: &str) -> MediaTicket {
         self.pending
@@ -102,6 +127,16 @@ impl PendingImages {
         });
         self.failed.retain(|key| hd_only && !key.starts_with("hd_"));
     }
+    pub(super) fn cancel_non_avatars(&mut self) {
+        self.pending.retain(|key, (t, _)| {
+            let keep = is_avatar_key(key);
+            if !keep {
+                t.cancel();
+            }
+            keep
+        });
+        self.failed.retain(|key| is_avatar_key(key));
+    }
     fn expire(&mut self) {
         let expired: Vec<_> = self
             .pending
@@ -124,20 +159,30 @@ impl Drop for PendingImages {
 }
 
 /// Texture handles stay on the UI thread; LRU metadata uses interior mutability for render reads.
+/// Avatar textures (`ava_*`) live in a dedicated LRU so chat photos and chat switches never evict
+/// visible sidebar or message avatars back to fallback initials.
 pub(super) struct TextureCache {
     textures: HashMap<String, TextureHandle>,
     lru: RefCell<ResourceLru>,
+    avatar_textures: HashMap<String, TextureHandle>,
+    avatar_lru: RefCell<ResourceLru>,
 }
 impl Default for TextureCache {
     fn default() -> Self {
         Self {
             textures: HashMap::new(),
             lru: RefCell::new(ResourceLru::new(CACHE_BYTES)),
+            avatar_textures: HashMap::new(),
+            avatar_lru: RefCell::new(ResourceLru::new(AVATAR_CACHE_BYTES)),
         }
     }
 }
 impl TextureCache {
     pub(super) fn get(&self, key: &str) -> Option<&TextureHandle> {
+        if is_avatar_key(key) {
+            self.avatar_lru.borrow_mut().touch(key);
+            return self.avatar_textures.get(key);
+        }
         self.lru.borrow_mut().touch(key);
         self.textures.get(key)
     }
@@ -156,6 +201,14 @@ impl TextureCache {
         if bytes > IMAGE_BYTES {
             return;
         }
+        if is_avatar_key(&key) {
+            let evicted = self.avatar_lru.borrow_mut().insert(key.clone(), bytes);
+            self.avatar_textures.insert(key, texture);
+            for evicted_key in evicted {
+                self.avatar_textures.remove(&evicted_key);
+            }
+            return;
+        }
         let evicted = self.lru.borrow_mut().insert(key.clone(), bytes);
         self.textures.insert(key, texture);
         for key in evicted {
@@ -163,6 +216,11 @@ impl TextureCache {
         }
     }
     pub(super) fn remove(&mut self, key: &str) {
+        if is_avatar_key(key) {
+            self.avatar_lru.borrow_mut().remove(key);
+            self.avatar_textures.remove(key);
+            return;
+        }
         self.lru.borrow_mut().remove(key);
         self.textures.remove(key);
     }
@@ -174,6 +232,8 @@ impl TextureCache {
     fn clear(&mut self) {
         self.textures.clear();
         self.lru.borrow_mut().clear();
+        self.avatar_textures.clear();
+        self.avatar_lru.borrow_mut().clear();
     }
     fn clear_hd(&mut self) {
         let keys: Vec<_> = self
@@ -206,7 +266,7 @@ impl ZaloGuiApp {
         self.image_viewer = None;
     }
     pub(super) fn trim_hidden_media(&mut self) {
-        self.loading_stickers.cancel_scope(false);
+        self.loading_stickers.cancel_non_avatars();
         self.sticker_textures.trim(HIDDEN_BYTES);
     }
     pub(super) fn update_media_cache(&mut self, ctx: &egui::Context) {
@@ -380,5 +440,63 @@ mod tests {
         assert_eq!(semaphore.available_permits(), 0);
         drop(rx.recv().unwrap());
         assert_eq!(semaphore.available_permits(), 1);
+    }
+    #[test]
+    fn avatars_survive_photo_lru_overflow_and_hidden_trim() {
+        let ctx = egui::Context::default();
+        let mut cache = TextureCache::default();
+        cache.trim(16);
+        for i in 0..24 {
+            let key = format!("ava_{i}");
+            cache.insert(
+                key.clone(),
+                ctx.load_texture(
+                    key,
+                    egui::ColorImage::new([4, 4], Color32::WHITE),
+                    Default::default(),
+                ),
+            );
+        }
+        // Flood the shared media LRU well past its 16-byte test budget and trim to 0.
+        for i in 0..20 {
+            let key = format!("msg_photo_{i}");
+            cache.insert(
+                key.clone(),
+                ctx.load_texture(
+                    key,
+                    egui::ColorImage::new([4, 4], Color32::WHITE),
+                    Default::default(),
+                ),
+            );
+        }
+        cache.trim(HIDDEN_BYTES);
+        for i in 0..24 {
+            assert!(
+                cache.get(&format!("ava_{i}")).is_some(),
+                "avatar ava_{i} must survive chat-photo LRU overflow and hidden trim"
+            );
+        }
+    }
+    #[test]
+    fn pending_is_pending_and_retry_distinguish_failed_keys() {
+        let mut pending = PendingImages::default();
+        assert!(pending.insert("msg_photo_1".into()));
+        assert!(pending.is_pending("msg_photo_1"));
+        let ticket = pending.ticket("msg_photo_1");
+        assert!(pending.complete("msg_photo_1", &ticket, false));
+        assert!(pending.contains("msg_photo_1"));
+        assert!(!pending.is_pending("msg_photo_1"));
+        assert!(pending.retry("msg_photo_1".into()));
+        assert!(pending.is_pending("msg_photo_1"));
+    }
+    #[test]
+    fn media_burst_does_not_starve_avatar_pending_admission() {
+        let mut pending = PendingImages::default();
+        for n in 0..128 {
+            assert!(pending.insert(format!("msg_photo_{n}")));
+        }
+        assert!(!pending.insert("msg_photo_overflow".into()));
+        assert!(pending.insert("ava_sidebar_0".into()));
+        assert!(pending.is_pending("ava_sidebar_0"));
     }
 }

@@ -570,15 +570,10 @@ impl ZaloGuiApp {
                                         sbox_rect.bottom() - 6.0,
                                     ),
                                 );
-                                let mask_pin = self.settings.mask_hidden_pin
-                                    && self.has_hidden_pin()
-                                    && self.search_query.len() <= 4
-                                    && self.search_query.bytes().all(|byte| byte.is_ascii_digit());
                                 let s_resp = ui.put(
                                     edit_rect,
                                     egui::TextEdit::singleline(&mut self.search_query)
                                         .id(Id::new("sidebar_search_input"))
-                                        .password(mask_pin)
                                         .frame(false)
                                         .hint_text("Tìm kiếm")
                                         .desired_width(edit_rect.width()),
@@ -863,7 +858,7 @@ impl ZaloGuiApp {
                 }
 
                 let search_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut filtered_indices: Vec<usize> = self
+                    let filtered_indices: Vec<usize> = self
                         .threads
                         .iter()
                         .enumerate()
@@ -911,40 +906,29 @@ impl ZaloGuiApp {
                         .map(|(i, _)| i)
                         .collect();
 
-                    filtered_indices.sort_by(|&a, &b| {
-                        let ta = &self.threads[a];
-                        let tb = &self.threads[b];
-                        let a_pinned = ta.name.contains("Cloud của tôi")
-                            || ta.presentation.pinned
-                            || self.settings.pinned_threads.contains(&ta.id)
-                            || crate::chat::is_pinned_in_list(
-                                &ta.id,
-                                ta.is_group,
-                                &self.settings.pinned_threads,
-                            );
-                        let b_pinned = tb.name.contains("Cloud của tôi")
-                            || tb.presentation.pinned
-                            || self.settings.pinned_threads.contains(&tb.id)
-                            || crate::chat::is_pinned_in_list(
-                                &tb.id,
-                                tb.is_group,
-                                &self.settings.pinned_threads,
-                            );
-                        if a_pinned != b_pinned {
-                            return b_pinned.cmp(&a_pinned);
-                        }
-                        let ts_a = ta
-                            .messages
-                            .last()
-                            .map(|m| normalize_ts_ms(m.ts))
-                            .unwrap_or(0);
-                        let ts_b = tb
-                            .messages
-                            .last()
-                            .map(|m| normalize_ts_ms(m.ts))
-                            .unwrap_or(0);
-                        ts_b.cmp(&ts_a)
-                    });
+                    let mut ranked_indices: Vec<(usize, bool, i64)> = filtered_indices
+                        .into_iter()
+                        .map(|idx| {
+                            let t = &self.threads[idx];
+                            let pinned = t.name.contains("Cloud của tôi")
+                                || t.presentation.pinned
+                                || self.settings.pinned_threads.contains(&t.id)
+                                || crate::chat::is_pinned_in_list(
+                                    &t.id,
+                                    t.is_group,
+                                    &self.settings.pinned_threads,
+                                );
+                            let last_ts = t
+                                .messages
+                                .last()
+                                .map(|m| normalize_ts_ms(m.ts))
+                                .unwrap_or(0);
+                            (idx, pinned, last_ts)
+                        })
+                        .collect();
+                    ranked_indices.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+                    let filtered_indices: Vec<usize> =
+                        ranked_indices.into_iter().map(|(idx, _, _)| idx).collect();
 
                     let msg_hits: Vec<(usize, String, String, String, bool, String)> =
                         if query.chars().count() >= 2 {
@@ -4151,38 +4135,14 @@ impl ZaloGuiApp {
                     }
                     let render_limit = self.chat_render_window.1;
                     let mut widen_window = false;
-                    // Group sender -> avatar and display name map, built once per frame
-                    let (member_avatar_by_key, member_name_by_uid): (HashMap<String, String>, HashMap<String, String>) = if is_group {
-                        let mut avas = HashMap::new();
-                        let mut names = HashMap::new();
-                        for th in self.threads.iter().filter(|th| !th.is_group) {
-                            if let Some(ref ava) = th.avatar {
-                                if !ava.is_empty() {
-                                    avas.insert(th.id.clone(), ava.clone());
-                                    avas.insert(th.name.clone(), ava.clone());
-                                }
-                            }
-                            names.insert(th.id.clone(), th.name.clone());
-                        }
-                        let empty_vec = Vec::new();
-                        let members = self.group_members_map.get(&thread_id).unwrap_or_else(|| {
-                            self.threads.get(self.selected_thread_index).map(|t| &t.presentation.members).unwrap_or(&empty_vec)
-                        });
-                        for m in members {
-                            if let Some(ref ava) = m.avatar {
-                                if !ava.is_empty() {
-                                    avas.insert(m.id.clone(), ava.clone());
-                                    avas.insert(m.name.clone(), ava.clone());
-                                }
-                            }
-                            if !m.name.is_empty() {
-                                names.insert(m.id.clone(), m.name.clone());
-                            }
-                        }
-                        (avas, names)
+                    // Group sender -> avatar and display name map, cached across frames.
+                    let member_maps = if is_group {
+                        self.cached_group_member_maps(&thread_id)
                     } else {
-                        (HashMap::new(), HashMap::new())
+                        std::rc::Rc::new(MemberLookupMaps::default())
                     };
+                    let member_avatar_by_key = &member_maps.avatar_by_key;
+                    let member_name_by_uid = &member_maps.name_by_uid;
                     let composer_lines = self
                         .input_message
                         .split('\n')
@@ -4630,7 +4590,7 @@ impl ZaloGuiApp {
                             match action {
                                 BubbleAction::Reply => {
                                     let tag = if is_group && !m.is_outgoing {
-                                        reply_mention_for(&m, &member_name_by_uid, &self.user_uin)
+                                        reply_mention_for(&m, member_name_by_uid, &self.user_uin)
                                     } else {
                                         None
                                     };

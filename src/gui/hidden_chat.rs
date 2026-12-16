@@ -19,10 +19,19 @@ pub enum PinResult {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DialogMode {
+    #[default]
+    Default,
+    Change,
+}
+
 #[derive(Default)]
 pub(super) struct Access {
     pub(super) granted: bool,
+    pub(super) confirm_remove_pin: bool,
     dialog: bool,
+    mode: DialogMode,
     pin: String,
     confirm: String,
     request: u64,
@@ -36,7 +45,9 @@ pub(super) struct Access {
 impl Access {
     pub(super) fn lock(&mut self) {
         self.granted = false;
+        self.confirm_remove_pin = false;
         self.dialog = false;
+        self.mode = DialogMode::Default;
         self.request = self.request.wrapping_add(1);
         self.pending = false;
         self.pending_hide = None;
@@ -105,9 +116,82 @@ impl ZaloGuiApp {
                 .is_some_and(|ids| ids.contains(&thread.id))
     }
 
+    pub(super) fn hidden_thread_count(&self) -> usize {
+        self.threads
+            .iter()
+            .filter(|thread| self.is_thread_hidden(thread))
+            .count()
+    }
+
     pub(super) fn open_hidden_pin_dialog(&mut self) {
         self.hidden_chat.dialog = true;
+        self.hidden_chat.mode = DialogMode::Default;
         self.hidden_chat.error = None;
+    }
+
+    pub(super) fn open_change_hidden_pin_dialog(&mut self) {
+        self.hidden_chat.dialog = true;
+        self.hidden_chat.mode = DialogMode::Change;
+        self.hidden_chat.pin.zeroize();
+        self.hidden_chat.confirm.zeroize();
+        self.hidden_chat.error = None;
+    }
+
+    pub(super) fn unhide_all_chats(&mut self) -> usize {
+        let mut unhidden: Vec<(String, bool)> = Vec::new();
+        for thread in &mut self.threads {
+            let is_hidden = thread.presentation.hidden
+                || self.settings.hidden_threads.contains(&thread.id)
+                || self
+                    .settings
+                    .hidden_chat_threads
+                    .get(&self.user_uin)
+                    .is_some_and(|ids| ids.contains(&thread.id));
+            if is_hidden {
+                thread.presentation.hidden = false;
+                unhidden.push((thread.id.clone(), thread.is_group));
+            }
+        }
+        let had_account_hidden = self
+            .settings
+            .hidden_chat_threads
+            .remove(&self.user_uin)
+            .is_some_and(|ids| !ids.is_empty());
+        let had_legacy_hidden = !self.settings.hidden_threads.is_empty();
+        self.settings.hidden_threads.clear();
+        let count = unhidden.len();
+        if count > 0 || had_account_hidden || had_legacy_hidden {
+            self.settings.save();
+            self.persist_threads_async();
+            if let Some(tx) = WORKER_TX.get() {
+                for (thread_id, is_group) in unhidden {
+                    let _ = tx.send(WorkerCmd::HideThread {
+                        thread_id,
+                        is_group,
+                        hide: false,
+                    });
+                }
+            }
+            if self.hidden_chat.granted {
+                self.lock_hidden_chats();
+            }
+            if count > 0 {
+                self.show_toast(format!("Đã bỏ ẩn {count} hội thoại."));
+            } else {
+                self.show_toast("Đã bỏ ẩn tất cả hội thoại.");
+            }
+        }
+        count
+    }
+
+    pub(super) fn remove_hidden_pin(&mut self) {
+        self.settings.hidden_chat_pins.remove(&self.user_uin);
+        self.settings.hidden_chat_pin_enabled = false;
+        self.hidden_chat.confirm_remove_pin = false;
+        let _ = self.unhide_all_chats();
+        self.settings.save();
+        self.lock_hidden_chats();
+        self.show_toast("Đã xóa mã PIN và bỏ ẩn tất cả hội thoại.");
     }
 
     pub(super) fn submit_hidden_pin(&mut self, ctx: &egui::Context, pin: Zeroizing<String>) {
@@ -115,13 +199,19 @@ impl ZaloGuiApp {
         if !self.is_logged_in || state.pending || !valid_pin(&pin) {
             return;
         }
-        if state.retry_at.is_some_and(|until| until > Instant::now()) {
+        let creating = state.mode == DialogMode::Change
+            || !self.settings.hidden_chat_pins.contains_key(&self.user_uin);
+        if !creating && state.retry_at.is_some_and(|until| until > Instant::now()) {
             state.error = Some("Chờ vài giây trước khi thử lại.");
             self.show_toast("Chờ vài giây trước khi thử mã PIN lại.");
             return;
         }
         let account = self.user_uin.clone();
-        let verifier = self.settings.hidden_chat_pins.get(&account).cloned();
+        let verifier = if creating {
+            None
+        } else {
+            self.settings.hidden_chat_pins.get(&account).cloned()
+        };
         state.request = state.request.wrapping_add(1);
         let request = state.request;
         state.pending = true;
@@ -169,10 +259,12 @@ impl ZaloGuiApp {
         self.hidden_chat.confirm.zeroize();
         match result {
             PinResult::Created(verifier) => {
+                let was_change = self.hidden_chat.mode == DialogMode::Change;
                 let previous = self
                     .settings
                     .hidden_chat_pins
                     .insert(account.to_owned(), PinVerifier(verifier));
+                self.settings.hidden_chat_pin_enabled = true;
                 if !self.settings.save() {
                     self.settings.hidden_chat_pins.remove(account);
                     if let Some(previous) = previous {
@@ -184,14 +276,18 @@ impl ZaloGuiApp {
                     return;
                 }
                 self.hidden_chat.dialog = false;
+                self.hidden_chat.mode = DialogMode::Default;
                 if let Some((thread_id, is_group)) = self.hidden_chat.pending_hide.take() {
                     self.set_hidden_chat(thread_id, is_group, true);
+                } else if was_change {
+                    self.show_toast("Đã đổi mã PIN hội thoại ẩn.");
                 } else {
                     self.show_toast("Đã đặt mã PIN hội thoại ẩn.");
                 }
             }
             PinResult::Checked(true) => {
                 self.hidden_chat.dialog = false;
+                self.hidden_chat.mode = DialogMode::Default;
                 self.hidden_chat.granted = true;
                 self.hidden_chat.failures = 0;
                 self.hidden_chat.retry_at = None;
@@ -276,7 +372,8 @@ impl ZaloGuiApp {
             return;
         }
         let pal = self.cached_palette;
-        let setup = !self.has_hidden_pin();
+        let is_change = self.hidden_chat.mode == DialogMode::Change;
+        let setup = is_change || !self.has_hidden_pin();
         let mut mask_pin = self.settings.mask_hidden_pin;
         let mut mask_changed = false;
         let state = &mut self.hidden_chat;
@@ -295,7 +392,9 @@ impl ZaloGuiApp {
                     .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(130));
             });
 
-        egui::Window::new(if setup {
+        egui::Window::new(if is_change {
+            "Đổi mã PIN hội thoại ẩn"
+        } else if setup {
             "Đặt mã PIN hội thoại ẩn"
         } else {
             "Mở khóa hội thoại ẩn"
@@ -327,7 +426,9 @@ impl ZaloGuiApp {
                 ));
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(if setup {
+                    RichText::new(if is_change {
+                        "Nhập mã PIN 4 chữ số mới để thay thế mã PIN hiện tại."
+                    } else if setup {
                         "Tạo mã PIN gồm 4 chữ số để bảo vệ hội thoại ẩn."
                     } else {
                         "Nhập mã PIN 4 chữ số để xem danh sách hội thoại ẩn."
@@ -492,5 +593,67 @@ mod tests {
             !defaults.mask_hidden_pin,
             "first 4 PIN digits must not be masked by default"
         );
+    }
+
+    #[test]
+    fn remove_hidden_pin_clears_verifier_and_unhides_conversations() {
+        let ctx = egui::Context::default();
+        let mut app = ZaloGuiApp::test_stub(&ctx);
+        app.user_uin = "900012345678901234".into();
+        let verifier = Verifier::create_hidden_chat("1234").unwrap();
+        app.settings
+            .hidden_chat_pins
+            .insert(app.user_uin.clone(), PinVerifier(verifier));
+        app.settings
+            .hidden_chat_threads
+            .entry(app.user_uin.clone())
+            .or_default()
+            .insert("thread_secret".into());
+        let mut hidden_thread = Thread {
+            id: "thread_secret".into(),
+            name: "Nhóm bí mật".into(),
+            is_group: true,
+            ..Default::default()
+        };
+        hidden_thread.presentation.hidden = true;
+        app.threads.push(hidden_thread);
+        assert!(app.has_hidden_pin());
+        assert_eq!(app.hidden_thread_count(), 1);
+
+        app.remove_hidden_pin();
+        assert!(!app.has_hidden_pin());
+        assert!(!app.settings.hidden_chat_pin_enabled);
+        assert_eq!(app.hidden_thread_count(), 0);
+        assert!(!app.threads[0].presentation.hidden);
+    }
+
+    #[test]
+    fn unhide_all_chats_restores_hidden_threads_while_keeping_pin() {
+        let ctx = egui::Context::default();
+        let mut app = ZaloGuiApp::test_stub(&ctx);
+        app.user_uin = "900012345678901234".into();
+        let verifier = Verifier::create_hidden_chat("1234").unwrap();
+        app.settings
+            .hidden_chat_pins
+            .insert(app.user_uin.clone(), PinVerifier(verifier));
+        app.settings
+            .hidden_chat_threads
+            .entry(app.user_uin.clone())
+            .or_default()
+            .insert("thread_secret".into());
+        let mut hidden_thread = Thread {
+            id: "thread_secret".into(),
+            name: "Nhóm bí mật".into(),
+            is_group: true,
+            ..Default::default()
+        };
+        hidden_thread.presentation.hidden = true;
+        app.threads.push(hidden_thread);
+
+        let restored = app.unhide_all_chats();
+        assert_eq!(restored, 1);
+        assert!(app.has_hidden_pin(), "unhiding conversations keeps the PIN");
+        assert_eq!(app.hidden_thread_count(), 0);
+        assert!(!app.threads[0].presentation.hidden);
     }
 }

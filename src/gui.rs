@@ -734,7 +734,7 @@ impl Default for AppSettings {
             friend_src_group: true,
             friend_src_card: true,
             theme_mode: "dark".into(),
-            appearance_version: 1,
+            appearance_version: 2,
             neon: appearance::NeonSettings::default(),
             use_avatar_as_wallpaper: false,
             enable_notifications: true,
@@ -774,12 +774,19 @@ impl Default for AppSettings {
 
 impl AppSettings {
     fn migrate_appearance(&mut self) -> bool {
-        if self.appearance_version >= 1 {
-            return false;
+        let mut changed = false;
+        if self.appearance_version < 1 {
+            self.theme_mode = "dark".into();
+            changed = true;
         }
-        self.theme_mode = "dark".into();
-        self.appearance_version = 1;
-        true
+        if self.appearance_version < 2 {
+            if appearance::is_legacy_green_accent(self.neon.color_rgb) {
+                self.neon.color_rgb = appearance::DEFAULT_ACCENT_RGB;
+            }
+            self.appearance_version = 2;
+            changed = true;
+        }
+        changed
     }
     fn load() -> Self {
         Self::load_from(std::path::Path::new("app_settings.json"))
@@ -804,6 +811,20 @@ impl AppSettings {
     }
 }
 
+/// Cached group-chat sender avatar/name lookup maps, reused across frames to avoid per-frame clones.
+#[derive(Default)]
+struct MemberLookupMaps {
+    avatar_by_key: HashMap<String, String>,
+    name_by_uid: HashMap<String, String>,
+}
+
+struct MemberLookupCache {
+    thread_id: String,
+    threads_len: usize,
+    members_len: usize,
+    maps: std::rc::Rc<MemberLookupMaps>,
+}
+
 /// A loaded-message jump stays bound to its conversation and exact reference.
 struct QuoteJump {
     thread_id: String,
@@ -822,7 +843,7 @@ impl QuoteJump {
 }
 
 /// Bubbles rendered per step in the chat view; "Tải thêm tin nhắn cũ" adds another step.
-const CHAT_RENDER_STEP: usize = 150;
+const CHAT_RENDER_STEP: usize = 60;
 
 /// Worker → GUI channel that wakes the UI on every send. The GUI no longer repaints on a
 /// 1.2 s timer, so an event sent without a repaint would sit unseen until the next mouse move.
@@ -1107,6 +1128,7 @@ pub struct ZaloGuiApp {
     ime_just_committed: bool,
     history_reached_start: HashSet<String>,
     force_scroll_to_bottom: bool,
+    member_lookup_cache: Option<MemberLookupCache>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1196,17 +1218,38 @@ impl ZaloGuiApp {
 
     fn new_with_worker(
         cc: &eframe::CreationContext<'_>,
-        mut session: Session,
+        session: Session,
         dev_mode: bool,
         initial_threads: Vec<Thread>,
         start_worker: bool,
     ) -> Self {
         #[cfg(target_os = "windows")]
         tray::register_restore_context(cc);
-        setup_custom_fonts(&cc.egui_ctx);
+        Self::new_with_ctx(&cc.egui_ctx, session, dev_mode, initial_threads, start_worker)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_stub(ctx: &egui::Context) -> Self {
+        Self::new_with_ctx(
+            ctx,
+            Session::new(false, false, false).expect("test session"),
+            false,
+            Vec::new(),
+            false,
+        )
+    }
+
+    fn new_with_ctx(
+        egui_ctx: &egui::Context,
+        mut session: Session,
+        dev_mode: bool,
+        initial_threads: Vec<Thread>,
+        start_worker: bool,
+    ) -> Self {
+        setup_custom_fonts(egui_ctx);
         let mut loaded_settings = AppSettings::load();
         let appearance_save_pending = loaded_settings.migrate_appearance();
-        cc.egui_ctx.set_zoom_factor(0.9);
+        egui_ctx.set_zoom_factor(0.9);
         if session.proxy_url.is_none() && !loaded_settings.proxy_url.trim().is_empty() {
             let _ = session.set_proxy(Some(&loaded_settings.proxy_url));
         } else if let Some(ref p) = session.proxy_url {
@@ -1226,7 +1269,7 @@ impl ZaloGuiApp {
         let (drop_thumb_tx, drop_thumb_rx) = std::sync::mpsc::channel();
         let cached_palette =
             ThemePalette::load_with_custom_override(dark_mode).with_neon(loaded_settings.neon);
-        cached_palette.apply_to_ctx(&cc.egui_ctx);
+        cached_palette.apply_to_ctx(egui_ctx);
 
         let (tx, rx) = channel();
 
@@ -1285,7 +1328,7 @@ impl ZaloGuiApp {
 
         let app = Self {
             #[cfg(target_os = "windows")]
-            app_lock: app_lock_ui::State::start(cc.egui_ctx.clone()),
+            app_lock: app_lock_ui::State::start(egui_ctx.clone()),
             productivity: Default::default(),
             saved_accounts_owner: None,
             saved_accounts_pending: false,
@@ -1380,8 +1423,8 @@ impl ZaloGuiApp {
             media_minimized_at: None,
             media_minimized_trimmed: false,
             media_hidden: false,
-            emoji_textures: load_default_emoji_textures(&cc.egui_ctx),
-            app_logo_texture: load_app_logo_texture(&cc.egui_ctx),
+            emoji_textures: load_default_emoji_textures(egui_ctx),
+            app_logo_texture: load_app_logo_texture(egui_ctx),
             sticker_store_packs: Vec::new(),
             sticker_store_loading: false,
             sticker_store_filter: String::new(),
@@ -1454,7 +1497,7 @@ impl ZaloGuiApp {
             quit_pending: false,
             #[cfg(target_os = "windows")]
             capture_affinity_applied: None,
-            _tray: tray::Tray::new(&cc.egui_ctx),
+            _tray: tray::Tray::new(egui_ctx),
             settings_modal_open: false,
             settings_tab: SettingsTab::General,
             quick_message_manager_open: false,
@@ -1504,6 +1547,7 @@ impl ZaloGuiApp {
             ime_just_committed: false,
             history_reached_start: HashSet::new(),
             force_scroll_to_bottom: false,
+            member_lookup_cache: None,
         };
         let mut app = app;
         let _ = app.reload_custom_sticker_packs();
@@ -1522,12 +1566,12 @@ impl ZaloGuiApp {
                 session,
                 GuiTx {
                     tx,
-                    ctx: cc.egui_ctx.clone(),
+                    ctx: egui_ctx.clone(),
                 },
-                cc.egui_ctx.clone(),
+                egui_ctx.clone(),
             );
         }
-        ensure_cjk_font(&cc.egui_ctx, thread_texts(&app.threads));
+        ensure_cjk_font(egui_ctx, thread_texts(&app.threads));
 
         if let Some(wtx) = WORKER_TX.get().filter(|_| start_worker) {
             if is_logged_in {
@@ -1611,8 +1655,71 @@ impl ZaloGuiApp {
         }
     }
 
+    fn cached_group_member_maps(&mut self, thread_id: &str) -> std::rc::Rc<MemberLookupMaps> {
+        let threads_len = self.threads.len();
+        let members_len = self
+            .group_members_map
+            .get(thread_id)
+            .map(Vec::len)
+            .unwrap_or_else(|| {
+                self.threads
+                    .get(self.selected_thread_index)
+                    .map(|t| t.presentation.members.len())
+                    .unwrap_or(0)
+            });
+        if let Some(cache) = &self.member_lookup_cache {
+            if cache.thread_id == thread_id
+                && cache.threads_len == threads_len
+                && cache.members_len == members_len
+            {
+                return std::rc::Rc::clone(&cache.maps);
+            }
+        }
+        let mut avas = HashMap::new();
+        let mut names = HashMap::new();
+        for th in self.threads.iter().filter(|th| !th.is_group) {
+            if let Some(ref ava) = th.avatar {
+                if !ava.is_empty() {
+                    avas.insert(th.id.clone(), ava.clone());
+                    avas.insert(th.name.clone(), ava.clone());
+                }
+            }
+            names.insert(th.id.clone(), th.name.clone());
+        }
+        let empty_vec = Vec::new();
+        let members = self.group_members_map.get(thread_id).unwrap_or_else(|| {
+            self.threads
+                .get(self.selected_thread_index)
+                .map(|t| &t.presentation.members)
+                .unwrap_or(&empty_vec)
+        });
+        for m in members {
+            if let Some(ref ava) = m.avatar {
+                if !ava.is_empty() {
+                    avas.insert(m.id.clone(), ava.clone());
+                    avas.insert(m.name.clone(), ava.clone());
+                }
+            }
+            if !m.name.is_empty() {
+                names.insert(m.id.clone(), m.name.clone());
+            }
+        }
+        let maps = std::rc::Rc::new(MemberLookupMaps {
+            avatar_by_key: avas,
+            name_by_uid: names,
+        });
+        self.member_lookup_cache = Some(MemberLookupCache {
+            thread_id: thread_id.to_owned(),
+            threads_len,
+            members_len,
+            maps: std::rc::Rc::clone(&maps),
+        });
+        maps
+    }
+
     fn check_events(&mut self, ctx: &egui::Context) {
         let mut image_uploads = 0;
+        let mut avatar_uploads = 0;
         let event_frame_start = std::time::Instant::now();
         let mut deferred = self.pending_gui_event.take();
         while let Some(event) = deferred.take().or_else(|| self.event_rx.try_recv().ok()) {
@@ -2513,13 +2620,22 @@ impl ZaloGuiApp {
                     });
                     if self.loading_stickers.complete(&key, &ticket, valid) && valid {
                         if let Ok(image) = result {
+                            let is_avatar = key.starts_with("ava_");
                             let tex = ctx.load_texture(&key, image.image, TextureOptions::LINEAR);
                             self.sticker_textures.insert(key, tex);
-                            image_uploads += 1;
-                            // Flush egui's upload delta before accepting more image buffers.
-                            if image_uploads >= 4 {
-                                ctx.request_repaint();
-                                break;
+                            if is_avatar {
+                                avatar_uploads += 1;
+                                if avatar_uploads >= 24 {
+                                    ctx.request_repaint();
+                                    break;
+                                }
+                            } else {
+                                image_uploads += 1;
+                                // Flush egui's upload delta before accepting more large image buffers.
+                                if image_uploads >= 4 {
+                                    ctx.request_repaint();
+                                    break;
+                                }
                             }
                         }
                     }
@@ -4701,6 +4817,141 @@ mod tests {
     }
 
     #[test]
+    fn legacy_green_accent_migrates_to_pink_while_custom_color_is_preserved() {
+        // Legacy v1 setting with neon green migrates to default pink #CBA6F7.
+        let mut green: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "appearance_version": 1,
+            "neon": { "enabled": true, "color_rgb": [0, 167, 2], "brightness": 35 }
+        }))
+        .unwrap();
+        assert!(green.migrate_appearance());
+        assert_eq!(green.appearance_version, 2);
+        assert_eq!(green.neon.color_rgb, [203, 166, 247]);
+
+        // Dark theme keeps black bubbles while primary decoration is #CBA6F7.
+        let pal = super::ThemePalette::dark().with_neon(green.neon);
+        assert_eq!(pal.primary, super::Color32::from_rgb(0xcb, 0xa6, 0xf7));
+        assert_eq!(pal.bg_chat_canvas, super::Color32::from_rgb(0x06, 0x06, 0x08));
+        assert_eq!(pal.bubble_out_bg, super::Color32::from_rgb(0x14, 0x14, 0x1b));
+        assert_eq!(pal.bubble_in_bg, super::Color32::from_rgb(0x10, 0x10, 0x15));
+
+        // Legacy v1 setting with a user-chosen non-green custom color (Sapphire) is preserved.
+        let mut custom: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "appearance_version": 1,
+            "neon": { "enabled": true, "color_rgb": [116, 199, 236], "brightness": 40 }
+        }))
+        .unwrap();
+        assert!(custom.migrate_appearance());
+        assert_eq!(custom.appearance_version, 2);
+        assert_eq!(custom.neon.color_rgb, [116, 199, 236]);
+
+        // Explicit green chosen AFTER migration (appearance_version == 2) is preserved.
+        let mut post_v2_green: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "appearance_version": 2,
+            "neon": { "enabled": true, "color_rgb": [0, 167, 2], "brightness": 35 }
+        }))
+        .unwrap();
+        assert!(!post_v2_green.migrate_appearance());
+        assert_eq!(post_v2_green.neon.color_rgb, [0, 167, 2]);
+    }
+
+    #[test]
+    fn repeated_chat_switches_keep_avatars_cached_and_measure_frame_time() {
+        let ctx = super::egui::Context::default();
+        super::setup_custom_fonts(&ctx);
+        let mut app = super::ZaloGuiApp::test_stub(&ctx);
+        app.is_logged_in = true;
+        app.user_name = "Nguyễn Văn Minh Khang".into();
+        app.user_uin = "900012345678901234".into();
+        app.cached_palette = super::ThemePalette::dark();
+        app.cached_palette.apply_to_ctx(&ctx);
+
+        let mut avatar_keys = Vec::new();
+        for i in 0..12 {
+            let ava_url = format!("https://s120-ava-talk.zadn.vn/switch_bench_{i}.jpg");
+            let file_key = crate::chat::avatar_file_key(Some(&ava_url))
+                .unwrap_or_else(|| ava_url.clone());
+            let tex_key = format!("ava_{}", crate::crypto::md5_hex(&file_key));
+            let tex = ctx.load_texture(
+                &tex_key,
+                super::egui::ColorImage::new([48, 48], super::Color32::from_rgb(203, 166, 247)),
+                super::TextureOptions::LINEAR,
+            );
+            app.sticker_textures.insert(tex_key.clone(), tex);
+            avatar_keys.push(tex_key);
+
+            let messages = (0..80)
+                .map(|m| super::ChatMessage {
+                    id: format!("t{i}-m{m}"),
+                    sender: format!("Thành viên {}", m % 5),
+                    text: format!("Tin nhắn thử nghiệm số {m} trong hội thoại {i}"),
+                    is_outgoing: m % 3 == 0,
+                    time: "09:42".into(),
+                    ts: 1760000000000 + (m as i64) * 1000,
+                    ..Default::default()
+                })
+                .collect();
+            app.threads.push(super::Thread {
+                id: format!("bench-thread-{i}"),
+                name: format!("Nhóm thử nghiệm {i}"),
+                avatar: Some(ava_url),
+                is_group: i % 2 == 0,
+                messages,
+                ..Default::default()
+            });
+        }
+
+        // Inject 20 large 1024x1024 chat photos (~80 MiB total, exceeding the 64 MiB photo LRU).
+        for p in 0..20 {
+            let key = format!("msg_bench_photo_{p}");
+            let tex = ctx.load_texture(
+                &key,
+                super::egui::ColorImage::new([1024, 1024], super::Color32::DARK_GRAY),
+                super::TextureOptions::LINEAR,
+            );
+            app.sticker_textures.insert(key, tex);
+        }
+
+        let screen = super::Rect::from_min_size(super::Pos2::ZERO, super::Vec2::new(1280.0, 800.0));
+        let mut frame_us = Vec::with_capacity(50);
+        for step in 0..50 {
+            app.selected_thread_index = step % app.threads.len();
+            app.chat_render_window = (
+                app.threads[app.selected_thread_index].id.clone(),
+                super::CHAT_RENDER_STEP,
+            );
+            let started = std::time::Instant::now();
+            let pal = app.cached_palette;
+            let _ = ctx.run(
+                super::egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.render_chat_workspace(ctx, &pal);
+                },
+            );
+            frame_us.push(started.elapsed().as_micros());
+        }
+
+        for key in &avatar_keys {
+            assert!(
+                app.sticker_textures.contains_key(key),
+                "avatar texture {key} was evicted after 50 chat switches"
+            );
+        }
+        let avg_us: u128 = frame_us.iter().sum::<u128>() / frame_us.len() as u128;
+        let max_us: u128 = *frame_us.iter().max().unwrap_or(&0);
+        println!(
+            "chat-switch-50: avg_frame_ms={:.2}, max_frame_ms={:.2}, avatars_retained={}/{}",
+            avg_us as f64 / 1000.0,
+            max_us as f64 / 1000.0,
+            avatar_keys.len(),
+            avatar_keys.len()
+        );
+    }
+
+    #[test]
     fn theme_defaults_to_catppuccin_dark_and_preserves_saved_choice() {
         let settings: super::AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.theme_mode, "dark");
@@ -5015,6 +5266,170 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
         ];
         app.settings.neon.color_rgb = [116, 199, 236];
         app.settings.keyboard.enabled = true;
+    }
+    if std::env::args().any(|arg| arg == "--qa-0310") {
+        app.user_name = "Nguyễn Văn Minh Khang".into();
+        app.user_uin = "900012345678901234".into();
+        // Pre-configure synthetic hidden-chat PIN "1234"
+        if let Ok(verifier) = ctdozlite_security::Verifier::create_hidden_chat("1234") {
+            let verifier_json = serde_json::json!({
+                "900012345678901234": verifier
+            });
+            if let Ok(pins) = serde_json::from_value(verifier_json) {
+                app.settings.hidden_chat_pins = pins;
+            }
+        }
+        // Build 6 synthetic threads with distinct pre-loaded avatar textures (`ava_*`)
+        let palette_colors = [
+            Color32::from_rgb(203, 166, 247),
+            Color32::from_rgb(137, 180, 250),
+            Color32::from_rgb(166, 227, 161),
+            Color32::from_rgb(249, 226, 175),
+            Color32::from_rgb(243, 139, 168),
+            Color32::from_rgb(148, 226, 213),
+        ];
+        let thread_specs = [
+            ("qa-thread-0", "Nhóm Lớp Hóa 11", true, false),
+            ("qa-thread-1", "Trần Quốc Bảo", false, false),
+            ("qa-thread-2", "Lê Hoàng Anh", false, false),
+            ("qa-thread-3", "Nhóm Đọc Sách Cuối Tuần", true, false),
+            ("qa-thread-4", "Phạm Minh Châu", false, false),
+            ("qa-thread-5", "Cloud của tôi (Lưu trữ)", false, false),
+            ("qa-thread-hidden", "Hội thoại bí mật", true, true),
+        ];
+        app.threads.clear();
+        for (i, (tid, name, is_group, hidden)) in thread_specs.into_iter().enumerate() {
+            let ava_url = format!("https://s120-ava-talk.zadn.vn/synthetic_{i}.jpg");
+            let file_key = crate::chat::avatar_file_key(Some(&ava_url))
+                .unwrap_or_else(|| ava_url.clone());
+            let tex_key = format!("ava_{}", crate::crypto::md5_hex(&file_key));
+            let col = palette_colors[i % palette_colors.len()];
+            let img = egui::ColorImage::new([48, 48], col);
+            let tex = cc
+                .egui_ctx
+                .load_texture(&tex_key, img, TextureOptions::LINEAR);
+            app.sticker_textures.insert(tex_key, tex);
+
+            let mut messages = vec![
+                ChatMessage {
+                    id: format!("{tid}-m0"),
+                    sender: "Linh".into(),
+                    text: format!("Xin chào @Linh trong {name}!"),
+                    is_outgoing: false,
+                    time: "09:30".into(),
+                    ts: 1760000000000 + (i as i64) * 10000,
+                    delivery: crate::message_model::DeliveryState::Read,
+                    ..Default::default()
+                },
+                ChatMessage {
+                    id: format!("{tid}-m1"),
+                    sender: app.user_name.clone(),
+                    text: "Đã nhận được tài liệu rồi nhé!".into(),
+                    is_outgoing: true,
+                    time: "09:32".into(),
+                    ts: 1760000005000 + (i as i64) * 10000,
+                    delivery: crate::message_model::DeliveryState::Read,
+                    ..Default::default()
+                },
+            ];
+            if i == 0 {
+                messages.push(ChatMessage {
+                    id: "qa-doc-1".into(),
+                    sender: "Cô giáo".into(),
+                    text: "[Tập tin] DAP_AN_DE_ON_TAP_HKI_HOA_11.pdf".into(),
+                    link_url: Some("https://example.zdn.vn/DAP_AN_DE_ON_TAP_HKI_HOA_11.pdf".into()),
+                    is_outgoing: false,
+                    time: "15:03".into(),
+                    ts: 1760000020000,
+                    delivery: crate::message_model::DeliveryState::Read,
+                    ..Default::default()
+                });
+                messages.push(ChatMessage {
+                    id: "qa-kahoot-1".into(),
+                    sender: app.user_name.clone(),
+                    text: "https://play.kahoot.it/v2?quizId=test".into(),
+                    is_outgoing: true,
+                    time: "15:05".into(),
+                    ts: 1760000030000,
+                    delivery: crate::message_model::DeliveryState::Read,
+                    ..Default::default()
+                });
+                messages.push(ChatMessage {
+                    id: "qa-zalo-link-1".into(),
+                    sender: "Linh".into(),
+                    text: "Tham gia nhóm tại https://zalo.me/g/testgroup nhé @Linh".into(),
+                    is_outgoing: false,
+                    time: "15:06".into(),
+                    ts: 1760000040000,
+                    delivery: crate::message_model::DeliveryState::Read,
+                    ..Default::default()
+                });
+            }
+            if i == 1 {
+                // Media-heavy thread for #7 avatar eviction testing
+                for m in 0..16 {
+                    let photo_key = format!("msg_qa_photo_{m}");
+                    let photo_img = egui::ColorImage::new([256, 256], Color32::from_rgb(40, 42, 60));
+                    let photo_tex = cc
+                        .egui_ctx
+                        .load_texture(&photo_key, photo_img, TextureOptions::LINEAR);
+                    app.sticker_textures.insert(photo_key, photo_tex);
+                    messages.push(ChatMessage {
+                        id: format!("qa-media-{m}"),
+                        sender: "Trần Quốc Bảo".into(),
+                        text: "[Hình ảnh]".into(),
+                        is_outgoing: m % 2 == 0,
+                        time: format!("10:{:02}", m),
+                        ts: 1760000100000 + m as i64 * 1000,
+                        delivery: crate::message_model::DeliveryState::Read,
+                        ..Default::default()
+                    });
+                }
+            }
+            let mut thread = Thread {
+                id: tid.into(),
+                name: name.into(),
+                avatar: Some(ava_url),
+                is_group,
+                presentation: crate::chat::SidebarPresentation {
+                    hidden,
+                    member_count: if is_group { Some(12) } else { None },
+                    ..Default::default()
+                },
+                unread: Default::default(),
+                preview: messages.last().map(|m| m.text.clone()).unwrap_or_default(),
+                time: "15:06".into(),
+                messages,
+            };
+            if hidden {
+                thread.presentation.hidden = true;
+                app.settings
+                    .hidden_chat_threads
+                    .entry(app.user_uin.clone())
+                    .or_default()
+                    .insert(tid.into());
+            }
+            app.threads.push(thread);
+        }
+        app.selected_thread_index = 0;
+    }
+    if std::env::args().any(|arg| arg == "--settings-account") {
+        app.settings_modal_open = true;
+        app.settings_tab = SettingsTab::Account;
+    }
+    if std::env::args().any(|arg| arg == "--settings-privacy") {
+        app.settings_modal_open = true;
+        app.settings_tab = SettingsTab::Privacy;
+    }
+    if std::env::args().any(|arg| arg == "--doc-preview") {
+        app.open_doc_preview_synthetic(
+            "DAP_AN_DE_ON_TAP_HKI_HOA_11.pdf",
+            "https://example.zdn.vn/DAP_AN_DE_ON_TAP_HKI_HOA_11.pdf",
+            Some("unsupported"),
+        );
+    }
+    if std::env::args().any(|arg| arg == "--search-pin") {
+        app.search_query = "1234".into();
     }
     if std::env::args().any(|arg| arg == "--light") {
         app.dark_mode = false;
