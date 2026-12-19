@@ -1391,3 +1391,10 @@ Entry template:
 - Changes: scope poll detection to the wire type and require an ID for numeric archive notices. Connect the existing card to detail and vote requests with confirmed options and account/request guards. Reserve stable image geometry, admit inline photo loads only in the viewport, snap to the bottom on chat switches, anchor older messages by row identity, and scan only the rendered tail in ordinary chats. Record the local state, QA tickets and roadmaps in `PROJECT_STATE.md` and `docs/ZA_LITE_ROADMAP.md`.
 - Verification: the unmodified 0.3.10 parser failed the synthetic photo/title regression. The isolated Windows x64 GNU candidate ran 524 passing library tests, zero failures and three ignored. The authenticated Zalo vote handshake and matched Windows release resource measurements remain open.
 - Status: local working-tree patch on `fix/chat-stability-0310`.
+
+## 2026-12-19 — Publish Windows 0.3.10 Preview 2 (agent: Codex)
+- Request: push the patch, run Windows Actions, publish a downloadable EXE, and open version 0.3.10 on the user's PC.
+- Delivery: `fix/chat-stability-0310` source `ab8d7bbf5147453a49c7470001de3dd60ab9d04c` built in Actions `50466623447`. Verified upload run `50468348182` and published prerelease `v0.3.10-windows-preview.2` with ZIP and standalone EXE.
+- Verification: Actions returned 524 Windows library tests passed, zero failed, three ignored, an x64 MSVC release build, and a passing `--version` probe. The hosted runner lacks OpenGL 2.0+, so all three native close/restore probes failed. The downloaded EXE matches `BUILD_INFO.json` and release SHA-256 `6a44a84df66e9cd32a865a4abd9fc11541f49df154308c594fca1aefb3d4b35e`.
+- Correction: the regular EXE ignores the offline example's QA flags. Earlier native idle measurements were from the QR login screen with a disposable profile. The local demonstration was relaunched with the normal ZaLite profile and a responsive window was verified. No live vote was sent for verification.
+- Status: published as a preview. The release tag pins the verified runtime source. This subsequent follow-up only corrects and records the verification evidence.

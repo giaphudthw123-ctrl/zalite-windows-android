@@ -3,7 +3,7 @@
 Bản gốc là tag `v0.3.10-windows-preview.1` (`642edf9`). Bản vá nằm trên nhánh cục bộ `fix/chat-stability-0310`.
 
 - **Tái hiện BUG-01:** bản gốc thất bại khi `chat.photo` có trường `title`, khiến parser trả thẻ bình chọn.
-- **Bản vá:** Windows x64 GNU, Rust 1.100.1. `cargo test --locked --offline --lib` đạt 524 ca, lỗi 0, bỏ qua 3. Bộ kiểm thử kiểm tra dữ liệu dạng tin cũ, ID phương án bấm được, lá phiếu xác nhận khi lỗi, ảnh tải muộn/ảnh hết hạn và vị trí cuối chat khi chuyển lại. Build Windows debug và khởi chạy nhóm chat tổng hợp đều thành công.
+- **Bản vá:** Windows x64 GNU, Rust 1.100.1. `cargo test --locked --offline --lib` đạt 524 ca, lỗi 0, bỏ qua 3. Bộ kiểm thử kiểm tra dữ liệu dạng tin cũ, ID phương án bấm được, lá phiếu xác nhận khi lỗi, ảnh tải muộn/ảnh hết hạn và vị trí cuối chat khi chuyển lại. EXE Windows debug khởi chạy thành công.
 - **Tính toàn vẹn:** `git diff --check` đạt. Diff mã nguồn được kiểm bằng `git apply --reverse --check` trên cây đã áp dụng.
 
 ## Đổi chat trong kiểm thử egui
@@ -17,9 +17,9 @@ Mỗi lượt chạy 50 lần đổi chat với cùng fixture 12 hội thoại. 
 
 Ba lượt dao động và phép đo này chưa cho thấy render nhanh hơn. Nó dùng tin chữ, nên chưa đo lợi ích của việc bỏ tải ảnh ngoài vùng nhìn.
 
-## Để yên sau khi mở nhóm chat tổng hợp
+## Để yên ở màn hình đăng nhập
 
-Hai EXE debug dùng cùng Rust và cấu hình x64 GNU. Mỗi lượt mở nhóm tổng hợp với thư mục dữ liệu mới, đợi 10 giây sau khi có cửa sổ rồi lấy mẫu từ 12,9 đến 14,9 giây. Cả bốn lượt đều mở được cửa sổ và phản hồi. Các giá trị CPU được chuẩn hóa theo một lõi. Bộ đếm GPU lấy giá trị cao nhất của các engine thuộc đúng PID trong lượt đo.
+Hai EXE debug dùng cùng Rust và cấu hình x64 GNU. Mỗi lượt dùng thư mục dữ liệu rỗng và proxy loopback, đợi 10 giây sau khi có cửa sổ rồi lấy mẫu từ 12,9 đến 14,9 giây. Cả bốn lượt đều mở màn hình đăng nhập và phản hồi. Cờ `--qa-0310` chỉ được xử lý trong ví dụ offline `compact-chat-preview`; EXE chính đã bỏ qua cờ khi đo. Báo cáo trước đó ghi sai các lượt này là chạy nhóm chat giả. Các giá trị CPU được chuẩn hóa theo một lõi và chỉ số GPU lấy giá trị cao nhất của các engine thuộc đúng PID.
 
 | Thứ tự | Bản | CPU trên một lõi | Working set cuối lượt | Private bytes cuối lượt | Đỉnh GPU Engine |
 | --- | --- | --- | --- | --- | --- |
@@ -29,6 +29,12 @@ Hai EXE debug dùng cùng Rust và cấu hình x64 GNU. Mỗi lượt mở nhóm
 | 4 | Gốc | 0,59% | 158,1 MiB | 87,2 MiB | 0% |
 
 Mức dùng CPU của bản vá cao hơn nhẹ trong hai mẫu để yên. Private bytes gần như ngang nhau. Bốn lượt này chưa tái hiện mức tải CPU được báo cáo khi dùng Zalo thực tế.
+
+## Gói Windows Preview 2
+
+[GitHub Release](https://github.com/giaphudthw123-ctrl/zalite-windows-android/releases/tag/v0.3.10-windows-preview.2) trỏ tới `ab8d7bbf5147453a49c7470001de3dd60ab9d04c`. [Actions Windows](https://github.com/giaphudthw123-ctrl/zalite-windows-android/actions/runs/50466623447) chạy 524 ca đạt, 0 ca lỗi và 3 ca được bỏ qua. Build release x64 MSVC và `--version` đạt. Runner thiếu OpenGL 2.0+, nên cả ba ca đóng/khôi phục cửa sổ ghi thất bại trong `BUILD_INFO.json`.
+
+EXE tải từ release đã đối chiếu đúng SHA-256 `6a44a84df66e9cd32a865a4abd9fc11541f49df154308c594fca1aefb3d4b35e`.
 
 ## Cổng nghiệm thu còn mở
 
