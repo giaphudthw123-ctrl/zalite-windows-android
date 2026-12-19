@@ -1,0 +1,25 @@
+# PROJECT_STATE
+
+- **Ứng dụng:** ZaLite, ứng dụng Zalo nhẹ trên Windows và Android.
+- **Mốc Windows:** `v0.3.10-windows-preview.1` (`642edf9`), nhánh vá cục bộ `fix/chat-stability-0310`.
+- **Windows:** Rust, egui/eframe, worker Tokio và SQLite. `src/gui/` xử lý hiển thị và tương tác. `src/chat.rs` và `src/poll.rs` xử lý tin nhắn và bình chọn.
+- **Android:** Java, JNI và Rust. `android/app/` xử lý màn hình và vòng đời, `android/native/` nối ứng dụng với Rust.
+
+## LOCKED
+
+- [x] Giao diện Mocha, theme, cài đặt, font và bố cục ngoài phần hành vi lỗi được nêu trong phiếu QA.
+- [x] Đăng nhập, khóa PIN, lưu phiên, mã hóa, cập nhật, thông báo và cơ chế đồng bộ.
+- [x] Schema lịch sử, giao thức gửi tin/ảnh, giải mã media và giới hạn cache hiện hành.
+
+## ĐANG XỬ LÝ
+
+- [ ] BUG-01/02: mã đã vá, kiểm thử dữ liệu giả đạt. Còn xác nhận bình chọn trong nhóm Zalo thử.
+- [ ] BUG-03/04: mã đã vá, kiểm thử layout giả đạt. Còn đo CPU, GPU và RAM trên hai bản Windows release cùng điều kiện.
+- **Kiểm thử Windows:** `cargo test --locked --offline --lib` đạt 524, lỗi 0, bỏ qua 3.
+- [ ] Android: nghiệm thu dữ liệu mẫu trước, sau đó kiểm thử tài khoản và thiết bị thật trong đợt riêng.
+
+## QUY TẮC
+
+- Một nhóm lỗi mỗi lượt QA/Coder, lưu nhánh gốc và ghi nguy cơ hồi quy trước khi vá.
+- QA độc lập xuất phiếu. Coder bàn giao diff cục bộ và các bước kiểm thử.
+- Chỉ chuyển một mục sang LOCKED khi các tiêu chí nghiệm thu tương ứng đã được kiểm chứng.

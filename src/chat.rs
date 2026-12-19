@@ -5665,7 +5665,6 @@ fn normalize_msg_type(it: &Value) -> String {
             Some(20 | 31) => "chat.undo".into(),
             Some(24) => "chat.location".into(),
             Some(25) => "chat.ecard".into(),
-            Some(26) => "group.poll".into(),
             Some(40) => "chat.link".into(),
             Some(52) => "chat.webcontent".into(),
             Some(53) => "chat.webcontent.v2".into(),
@@ -6068,7 +6067,8 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
         .and_then(extract_content_text)
         .unwrap_or_default();
 
-    let is_poll_msg = matches!(msg_type.as_str(), "group.poll" | "26");
+    let is_poll_msg = msg_type == "group.poll"
+        || (msg_type == "26" && raw_content_val.is_some_and(poll::has_archive_poll_payload));
     let is_voice_msg = matches!(msg_type.as_str(), "chat.voice" | "voice" | "3");
     if is_voice_msg {
         link_src = Some("Thoại Zalo".into());
@@ -6195,7 +6195,7 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
 
     if content.is_empty() {
         content = match msg_type.as_str() {
-            "group.poll" | "26" => "[Bình chọn]".to_string(),
+            _ if is_poll_msg => "[Bình chọn]".to_string(),
             "chat.sticker" | "sticker" | "5" | "13" => "[Nhãn dán]".to_string(),
             "chat.photo" | "photo" | "2" | "11" => "[Hình ảnh]".to_string(),
             "chat.gif" | "gif" | "7" => "[GIF]".to_string(),

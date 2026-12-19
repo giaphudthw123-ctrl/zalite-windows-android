@@ -119,6 +119,12 @@ async fn cache_notification_avatar(
 }
 
 pub enum WorkerCmd {
+    GroupPoll {
+        owner_uid: String,
+        request_id: u64,
+        poll_id: String,
+        vote: Option<(crate::chat::poll::PollCardData, Vec<i64>)>,
+    },
     /// Save the last settings snapshot in command order before acknowledging quit.
     PrepareAppQuit {
         json: String,
@@ -3481,6 +3487,34 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     }
                                 }
                                 ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::GroupPoll { owner_uid, request_id, poll_id, vote } => {
+                            let request = session.lock().await.clone();
+                            let live = session.clone();
+                            let tx = gui_tx.clone();
+                            tokio::spawn(async move {
+                                use crate::chat::poll::{fetch_poll_detail, vote_in_poll};
+                                let mut result = if request.login.as_ref().is_some_and(|login| login.uin == owner_uid)
+                                    && same_active_login(&*live.lock().await, &request)
+                                {
+                                    let voting = vote.is_some();
+                                    let operation = async {
+                                        match vote {
+                                            Some((poll, ids)) => vote_in_poll(&request, poll, ids).await,
+                                            None => fetch_poll_detail(&request, &poll_id).await,
+                                        }
+                                    };
+                                    match tokio::time::timeout(Duration::from_secs(15), operation).await {
+                                        Ok(Ok(poll)) => Ok(poll),
+                                        Ok(Err(_)) | Err(_) if voting => Err("Chưa xác nhận được lá phiếu. Hãy tải lại bình chọn trước khi thử lại.".into()),
+                                        _ => Err("Không tải được bình chọn. Hãy thử lại.".into()),
+                                    }
+                                } else { Err("Tài khoản đã thay đổi. Hãy mở lại bình chọn.".into()) };
+                                if !same_active_login(&*live.lock().await, &request) {
+                                    result = Err("Phiên đăng nhập đã thay đổi. Hãy mở lại bình chọn.".into());
+                                }
+                                let _ = tx.send(GuiEvent::GroupPollFinished { owner_uid, request_id, result });
                             });
                         }
                         WorkerCmd::LoadOwnProfile { owner_uid, request_id } => {

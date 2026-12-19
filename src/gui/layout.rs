@@ -14,6 +14,7 @@ pub(super) fn show_chat_timeline<R>(
     height: f32,
     sticky: bool,
     align_short: bool,
+    snap_to_bottom: bool,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     // One active measurement, not a growing cache of messages or conversations.
@@ -21,12 +22,14 @@ pub(super) fn show_chat_timeline<R>(
     let measured = ui.ctx().data(|data| data.get_temp::<TimelineMeasurement>(slot))
         .filter(|last| last.id == id);
     let mut padding_change = 0.0;
+    let mut rendered_offset = 0.0;
     let mut out = egui::ScrollArea::vertical()
         .id_salt(id)
         .max_height(height)
         .auto_shrink([false, false])
         .stick_to_bottom(sticky)
         .show_viewport(ui, |ui, viewport| {
+            rendered_offset = viewport.min.y;
             let padding = if align_short {
                 measured.map(|last| (viewport.height() - last.height).max(0.0)).unwrap_or(0.0)
             } else { 0.0 };
@@ -38,15 +41,25 @@ pub(super) fn show_chat_timeline<R>(
             padding_change = wanted - padding;
             result
         });
-    if padding_change.abs() > 0.5 {
+    if snap_to_bottom || padding_change.abs() > 0.5 {
         // Remove the obsolete spacer from the offset before the sizing retry.
         // Otherwise sticky scrolling can retain a phantom offset after media grows.
         out.content_size.y += padding_change;
         let max_offset = (out.content_size.y - out.inner_rect.height()).max(0.0);
-        out.state.offset.y = (out.state.offset.y + padding_change).clamp(0.0, max_offset);
+        let bottom_moved = snap_to_bottom && (rendered_offset - max_offset).abs() > 0.5;
+        if snap_to_bottom {
+            if bottom_moved {
+                out.state = egui::scroll_area::State::default();
+            }
+            out.state.offset.y = max_offset;
+        } else {
+            out.state.offset.y = (out.state.offset.y + padding_change).clamp(0.0, max_offset);
+        }
         out.state.store(ui.ctx(), out.id);
-        ui.ctx().request_discard("chat timeline height changed");
-        if !ui.ctx().will_discard() { ui.ctx().request_repaint(); }
+        if bottom_moved || padding_change.abs() > 0.5 {
+            ui.ctx().request_discard("chat timeline position changed");
+            if !ui.ctx().will_discard() { ui.ctx().request_repaint(); }
+        }
     }
     out
 }
@@ -75,7 +88,7 @@ mod timeline_regression {
                 ..Default::default()
             }, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let out = show_chat_timeline(ui, Id::new(thread), viewport, true, true, |ui| {
+                    let out = show_chat_timeline(ui, Id::new(thread), viewport, true, true, false, |ui| {
                         for _ in 0..rows {
                             let (rect, _) = ui.allocate_exact_size(Vec2::new(220.0, row_height), Sense::hover());
                             last_bottom = rect.bottom();
@@ -109,7 +122,7 @@ mod timeline_regression {
                     time:Some(frame as f64),events,..Default::default()
                 },|ctx| {
                     egui::CentralPanel::default().show(ctx,|ui| {
-                        let out=show_chat_timeline(ui,Id::new("reading"),350.0,true,true,|ui| {
+                        let out=show_chat_timeline(ui,Id::new("reading"),350.0,true,true,false,|ui| {
                             for _ in 0..if mode==1 && frame==4 {101}else{100} {
                                 ui.allocate_exact_size(Vec2::new(220.0,30.0),Sense::hover());
                             }
@@ -145,7 +158,7 @@ mod timeline_regression {
                     let response=ui.button("Thao tác thử");
                     button=response.rect.center();
                     if response.clicked() {activations+=1;}
-                    show_chat_timeline(ui,Id::new("click-retry"),300.0,true,true,|ui| {
+                    show_chat_timeline(ui,Id::new("click-retry"),300.0,true,true,false,|ui| {
                         ui.allocate_exact_size(Vec2::new(220.0,if frame==0 {40.0}else{80.0}),Sense::hover());
                     });
                 });
@@ -153,6 +166,43 @@ mod timeline_regression {
             if frame==1 { assert_eq!(output.platform_output.num_completed_passes,2); }
         }
         assert_eq!(activations,1,"sizing must not replay a user action");
+    }
+
+    #[test]
+    fn returning_to_a_thread_resolves_the_bottom_target_without_animation() {
+        let ctx = egui::Context::default();
+        for frame in 0..4 {
+            let events = if frame == 1 {
+                vec![
+                    egui::Event::PointerMoved(Pos2::new(50.0, 50.0)),
+                    egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, 2000.0), modifiers: Default::default() },
+                ]
+            } else {
+                Vec::new()
+            };
+            let _ = ctx.run(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                time: Some(frame as f64),
+                events,
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let id = Id::new(if frame == 2 { "chat-b" } else { "chat-a" });
+                    let out = show_chat_timeline(ui, id, 220.0, true, true, frame == 3, |ui| {
+                        for _ in 0..30 {
+                            ui.allocate_exact_size(Vec2::new(100.0, 24.0), Sense::hover());
+                        }
+                    });
+                    let end = out.content_size.y - out.inner_rect.height();
+                    if frame == 1 {
+                        assert!(end - out.state.offset.y > 50.0, "fixture must scroll away from bottom");
+                    }
+                    if frame == 3 {
+                        assert!((end - out.state.offset.y).abs() < 2.0, "scroll target must settle in one layout pass");
+                    }
+                });
+            });
+        }
     }
 }
 

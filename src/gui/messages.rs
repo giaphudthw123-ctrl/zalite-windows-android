@@ -1262,6 +1262,37 @@ fn photo_display_size(available: f32, [width, height]: [usize; 2]) -> Vec2 {
     source * scale
 }
 
+fn photo_preview_size(message: &ChatMessage, available: f32) -> Vec2 {
+    use serde_json::Value;
+    let decode = |value: &Value| {
+        value.as_str().filter(|text| text.trim_start().starts_with('{'))
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    };
+    let read_size = |value: &Value| {
+        let dimension = |key| {
+            let raw = value.get(key)?;
+            let number = raw.as_u64().or_else(|| raw.as_str()?.parse().ok())?;
+            (number > 0 && number <= u32::MAX as u64).then_some(number as usize)
+        };
+        Some([dimension("width")?, dimension("height")?])
+    };
+    let fields = &message.wire_ref.fields;
+    let content = fields.get("content")
+        .or_else(|| fields.get("message").map(|value| value.get("content").unwrap_or(value)))
+        .or_else(|| fields.get("msg"));
+    let size = [content, message.history_source.as_ref()].into_iter().flatten().find_map(|content| {
+        let decoded = decode(content);
+        let content = decoded.as_ref().unwrap_or(content);
+        read_size(content).or_else(|| {
+            let params = content.get("params")?;
+            let decoded = decode(params);
+            read_size(decoded.as_ref().unwrap_or(params))
+        })
+    });
+    size.map(|size| photo_display_size(available, size))
+        .unwrap_or_else(|| Vec2::new(available.min(280.0), 150.0))
+}
+
 fn link_thumbnail_size(available: f32, [width, height]: [usize; 2]) -> Vec2 {
     if width == 0 || height == 0 {
         return Vec2::ZERO;
@@ -2918,22 +2949,26 @@ fn handle_link_click(url: &str, title: &str) -> Option<BubbleAction> {
 fn render_poll_card(
     ui: &mut egui::Ui,
     poll: &crate::chat::poll::PollCardData,
+    poll_id: Option<&str>,
+    can_vote: bool,
+    loading: bool,
     pal: &ThemePalette,
     outgoing: bool,
     max_text_width: f32,
-) {
+) -> Option<BubbleAction> {
     let (text_col, meta_col) = if outgoing {
         (pal.bubble_out_text, pal.bubble_out_meta)
     } else {
         (pal.bubble_in_text, pal.bubble_in_meta)
     };
-    let card_w = max_text_width.clamp(240.0, 310.0);
-    let inner_w = (card_w - 24.0).max(216.0);
+    let inner_w = (max_text_width.min(310.0) - 24.0).max(1.0);
     let card_bg = if pal.is_dark {
         Color32::from_rgb(24, 24, 34)
     } else {
         pal.bg_elevated
     };
+    let mut action = None;
+    let hide_votes = poll.hide_vote_preview && !poll.closed;
     egui::Frame::none()
         .fill(card_bg)
         .stroke(Stroke::new(1.0_f32, pal.border))
@@ -2980,14 +3015,21 @@ fn render_poll_card(
                     .unwrap_or(0)
                     .max(1);
                 for opt in &poll.options {
-                    let frac = if poll.total_votes > 0 {
+                    let frac = if !hide_votes && poll.total_votes > 0 {
                         (opt.votes as f32 / max_votes as f32).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
                     let row_w = inner_w;
                     let row_h = 28.0_f32;
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+                    let enabled = can_vote && !poll.closed && opt.option_id > 0;
+                    let sense = if enabled { Sense::click() } else { Sense::hover() };
+                    let (rect, response) = ui.allocate_exact_size(Vec2::new(row_w, row_h), sense);
+                    if enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        action = poll_id.map(|id| BubbleAction::GroupPoll {
+                            poll_id: id.to_owned(), option_id: Some(opt.option_id),
+                        });
+                    }
                     let bar_bg = if pal.is_dark {
                         Color32::from_rgb(32, 32, 44)
                     } else {
@@ -3011,20 +3053,23 @@ fn render_poll_card(
                     );
                     let prefix = if opt.voted { "✓ " } else { "" };
                     let opt_label = format!("{prefix}{}", truncate_chars(&opt.content, 38));
-                    ui.painter().text(
+                    let label_clip = Rect::from_min_max(rect.min, Pos2::new((rect.right() - 32.0).max(rect.left()), rect.bottom()));
+                    ui.painter().with_clip_rect(label_clip).text(
                         Pos2::new(rect.left() + 8.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         opt_label,
                         FontId::proportional(12.4),
                         text_col,
                     );
-                    ui.painter().text(
-                        Pos2::new(rect.right() - 8.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        format!("{}", opt.votes),
-                        FontId::proportional(12.0),
-                        if opt.voted { pal.primary } else { meta_col },
-                    );
+                    if !hide_votes {
+                        ui.painter().text(
+                            Pos2::new(rect.right() - 8.0, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            format!("{}", opt.votes),
+                            FontId::proportional(12.0),
+                            if opt.voted { pal.primary } else { meta_col },
+                        );
+                    }
                     ui.add_space(4.0);
                 }
             } else if !poll.question.trim().is_empty() && poll.notice_text != poll.question {
@@ -3035,13 +3080,28 @@ fn render_poll_card(
                 );
             }
             ui.add_space(2.0);
-            let footer = if poll.total_votes > 0 {
+            let footer = if loading {
+                "Đang xử lý bình chọn…".to_owned()
+            } else if poll_id.is_some() && !can_vote && !poll.closed {
+                "Bấm để tải bình chọn".to_owned()
+            } else if !hide_votes && poll.total_votes > 0 {
                 format!("{} lượt bình chọn", poll.total_votes)
             } else {
                 "Bình chọn nhóm".to_string()
             };
-            ui.label(RichText::new(footer).size(11.2).color(meta_col));
+            let footer = RichText::new(footer).size(11.2).color(meta_col);
+            if let Some(id) = poll_id.filter(|_| !loading) {
+                if ui.add(egui::Label::new(footer).sense(Sense::click()))
+                    .on_hover_text("Tải lại chi tiết bình chọn")
+                    .on_hover_cursor(CursorIcon::PointingHand).clicked()
+                {
+                    action = Some(BubbleAction::GroupPoll { poll_id: id.to_owned(), option_id: None });
+                }
+            } else {
+                ui.label(footer);
+            }
         });
+    action
 }
 
 pub(super) fn render_message_body(
@@ -3054,6 +3114,7 @@ pub(super) fn render_message_body(
     sticker_textures: &media_cache::TextureCache,
     loading_stickers: &mut media_cache::PendingImages,
     emoji_textures: &HashMap<String, TextureHandle>,
+    poll_scope: Option<(&str, &group_polls::GroupPollPanel)>,
 ) -> Option<BubbleAction> {
     let mut body_action = None;
     let mention_texts = message_mention_texts(msg);
@@ -3089,9 +3150,15 @@ pub(super) fn render_message_body(
         ui.add_space(2.0);
     }
 
-    if let Some(poll) = crate::chat::poll::parse_poll_from_message(msg) {
-        render_poll_card(ui, &poll, pal, outgoing, max_text_width);
-        return None;
+    if let Some(notice) = crate::chat::poll::parse_poll_from_message(msg) {
+        let poll_id = notice.poll_id.as_deref().filter(|id| id.parse::<i64>().is_ok_and(|id| id > 0));
+        let panel = poll_scope.and_then(|(thread_id, panel)| panel.for_thread(thread_id));
+        let confirmed = panel.and_then(|panel| panel.confirmed(poll_id?)).filter(|_| !notice.closed);
+        let poll = confirmed.unwrap_or(&notice);
+        let can_vote = confirmed.is_some() && !notice.closed && panel.is_some_and(|panel| panel.can_vote());
+        let loading = panel.is_some_and(|panel| poll_id.is_some_and(|id| panel.is_pending(id)));
+        let click_id = poll_id.filter(|_| poll_scope.is_some_and(|(_, panel)| !panel.pending || loading));
+        return render_poll_card(ui, poll, click_id, can_vote, loading, pal, outgoing, max_text_width);
     }
 
     if let Some(profile) = shared_zalo_profile(msg) {
@@ -3117,6 +3184,8 @@ pub(super) fn render_message_body(
     let is_zalo_photo = is_zalo_photo_message(msg);
     if is_zalo_photo {
         if let Some(primary_url) = photo_primary_url(msg) {
+            let slot = photo_preview_size(msg, max_text_width);
+            let (slot_rect, response) = ui.allocate_exact_size(slot, Sense::click());
             let retry_id = Id::new(("photo_retry_gen", &msg.id, msg.ts));
             let retry_gen = ui.ctx().data(|d| d.get_temp::<u32>(retry_id)).unwrap_or(0);
             let fallback_thumb = msg.link_thumb.as_deref().filter(|u| {
@@ -3136,8 +3205,10 @@ pub(super) fn render_message_body(
                     retry_gen
                 )
             };
-            if !sticker_textures.contains_key(&key) && loading_stickers.insert(key.clone()) {
-                if let Some(tx) = WORKER_TX.get() {
+            let visible = ui.is_rect_visible(slot_rect);
+            let texture = if visible { sticker_textures.get(&key) } else { None };
+            if visible && texture.is_none() {
+                if let Some(tx) = WORKER_TX.get().filter(|_| loading_stickers.insert(key.clone())) {
                     let _ = tx.send(WorkerCmd::FetchStickerImage {
                         ticket: loading_stickers.ticket(&key),
                         key: key.clone(),
@@ -3170,41 +3241,18 @@ pub(super) fn render_message_body(
                 .unwrap_or("Hình ảnh")
                 .to_string();
 
-            if let Some(tex) = sticker_textures.get(&key) {
+            if let Some(tex) = texture {
                 let [tw, th] = tex.size();
                 if tw <= 2 || th <= 2 {
                     // Expired or empty tombstone image on Zalo CDN (e.g. 1x1 jpeg)
-                    let ph_w = max_text_width.min(260.0);
-                    let ph_frame = egui::Frame::none()
-                        .fill(text_col.linear_multiply(0.05))
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .rounding(Rounding::same(12.0))
-                        .inner_margin(Margin::symmetric(16.0, 14.0))
-                        .show(ui, |ui| {
-                            ui.set_width((ph_w - 32.0).max(0.0));
-                            ui.vertical_centered(|ui| {
-                                let (ir, _) =
-                                    ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                                draw_icon_image(
-                                    ui.painter(),
-                                    ir.center(),
-                                    22.0,
-                                    text_col.linear_multiply(0.4),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("Ảnh đã hết hạn trên Zalo")
-                                        .size(12.5)
-                                        .color(text_col.linear_multiply(0.6)),
-                                );
-                            });
-                        });
-                    if ui
-                        .interact(
-                            ph_frame.response.rect,
-                            Id::new(("photo_exp_click", &msg.id, msg.ts)),
-                            Sense::click(),
-                        )
+                    let rect = slot_rect;
+                    let painter = ui.painter().with_clip_rect(rect);
+                    painter.rect_filled(rect, Rounding::same(12.0), text_col.linear_multiply(0.05));
+                    painter.rect_stroke(rect, Rounding::same(12.0), Stroke::new(1.0_f32, pal.border));
+                    draw_icon_image(&painter, rect.center() - Vec2::new(0.0, 14.0), 22.0, text_col.linear_multiply(0.4));
+                    painter.text(rect.center() + Vec2::new(0.0, 20.0), egui::Align2::CENTER_CENTER,
+                        "Ảnh đã hết hạn trên Zalo", FontId::proportional(12.5), text_col.linear_multiply(0.6));
+                    if response
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text("Bấm để thử mở liên kết ảnh gốc")
                         .clicked()
@@ -3212,28 +3260,25 @@ pub(super) fn render_message_body(
                         open_external_url(&open_target);
                     }
                 } else {
-                    let size = photo_display_size(max_text_width, [tw, th]);
-                    let img = egui::Image::new(tex)
-                        .fit_to_exact_size(size)
-                        .rounding(Rounding::same(12.0))
-                        .sense(Sense::click());
-                    let resp = ui
-                        .add(img)
+                    let scale = (slot.x / tw as f32).min(slot.y / th as f32).min(1.0);
+                    let image_rect = Rect::from_center_size(slot_rect.center(), Vec2::new(tw as f32, th as f32) * scale);
+                    egui::Image::new(tex).rounding(Rounding::same(12.0)).paint_at(ui, image_rect);
+                    let resp = response
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text("Bấm để xem ảnh phóng to trong ứng dụng");
                     ui.painter().rect_stroke(
-                        resp.rect.shrink(0.35),
+                        image_rect.shrink(0.35),
                         Rounding::same(12.0),
                         Stroke::new(0.7_f32, pal.border),
                     );
                     if resp.hovered() {
                         ui.painter().rect_filled(
-                            resp.rect,
+                            image_rect,
                             Rounding::same(12.0),
                             Color32::from_rgba_unmultiplied(6, 10, 20, 88),
                         );
                         let pill_r =
-                            Rect::from_center_size(resp.rect.center(), Vec2::new(108.0, 26.0));
+                            Rect::from_center_size(image_rect.center(), Vec2::new(108.0, 26.0));
                         ui.painter().rect_filled(
                             pill_r,
                             Rounding::same(13.0),
@@ -3257,15 +3302,12 @@ pub(super) fn render_message_body(
                         });
                     }
                 }
-            } else {
+            } else if visible {
                 // Loading / Failed placeholder frame with visual image icon and click-to-retry (#3).
                 // Use `is_pending` rather than `contains` so failed keys leave the loading state
                 // and expose click-to-retry.
                 let is_loading_now = loading_stickers.is_pending(&key);
-                let disp_w = max_text_width.min(280.0);
-                let disp_h = 150.0_f32;
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(disp_w, disp_h), Sense::click());
+                let (rect, resp) = (slot_rect, response);
                 let is_hover = resp.hovered();
                 let bg_col = if is_hover {
                     text_col.linear_multiply(0.09)
@@ -3298,7 +3340,7 @@ pub(super) fn render_message_body(
                 } else {
                     "Không tải được ảnh · Bấm để thử lại"
                 };
-                ui.painter().text(
+                ui.painter().with_clip_rect(rect).text(
                     rect.center() + Vec2::new(0.0, 20.0),
                     egui::Align2::CENTER_CENTER,
                     label_text,
@@ -4226,11 +4268,13 @@ pub(super) fn render_chat_bubble(
     emoji_textures: &HashMap<String, TextureHandle>,
     idx: usize,
     reactor_name: &dyn Fn(&str) -> String,
+    poll_scope: Option<(&str, &group_polls::GroupPollPanel)>,
 ) -> Option<BubbleAction> {
     let avail_w = ui.available_width();
     let max_bubble_width = layout::bubble_width(avail_w);
     let has_sticker = is_sticker_message(msg).is_some();
-    let is_photo_card = !has_sticker && is_zalo_photo_message(msg);
+    let is_poll_card = crate::chat::poll::parse_poll_from_message(msg).is_some();
+    let is_photo_card = !has_sticker && !is_poll_card && is_zalo_photo_message(msg);
     let bubble_padding = (max_bubble_width * 0.15).min(if is_photo_card { 7.0 } else { 16.0 });
     let max_text_width = (max_bubble_width - bubble_padding * 2.0).max(0.0);
     if max_text_width < 1.0 {
@@ -4243,7 +4287,7 @@ pub(super) fn render_chat_bubble(
     let has_link_card =
         !has_sticker && !is_photo_card && !is_file_card && extract_message_link_view(msg).is_some();
     let has_interactive_card =
-        is_call_card || has_link_card || is_photo_card || has_voice_card || is_file_card;
+        is_call_card || has_link_card || is_poll_card || is_photo_card || has_voice_card || is_file_card;
 
     let show_timestamp = !msg.time.is_empty()
         && (!next_same_sender
@@ -4279,23 +4323,14 @@ pub(super) fn render_chat_bubble(
     // photo, and call card hugs its content tightly without horizontal overflow or inner/outer frame mismatch.
     let content_width = if has_sticker {
         116.0_f32
+    } else if is_poll_card {
+        max_text_width.min(310.0)
     } else if is_call_card {
         max_text_width.min(256.0)
     } else if has_voice_card {
         max_text_width.min(292.0)
     } else if is_photo_card {
-        let thumb_u = photo_primary_url(msg).unwrap_or("");
-        let tkey = format!("thumb_{}", crate::crypto::md5_hex(thumb_u));
-        let photo_w = if let Some(tex) = sticker_textures.get(&tkey) {
-            let [tw, th] = tex.size();
-            if tw <= 2 || th <= 2 {
-                max_text_width.min(260.0)
-            } else {
-                photo_display_size(max_text_width, [tw, th]).x
-            }
-        } else {
-            max_text_width.min(280.0)
-        };
+        let photo_w = photo_preview_size(msg, max_text_width).x;
         if let Some(cap_str) = photo_caption {
             let cap_w = ui.fonts(|f| {
                 f.layout(
@@ -4534,6 +4569,7 @@ pub(super) fn render_chat_bubble(
                                     sticker_textures,
                                     loading_stickers,
                                     emoji_textures,
+                                    poll_scope,
                                 );
                             }
                             if show_timestamp && !has_sticker && !is_frameless_photo {
@@ -4569,7 +4605,7 @@ pub(super) fn render_chat_bubble(
                 if let Some(selecting) = multi_select_overlay(ui, &fr.response, msg, pal) {
                     return selecting;
                 }
-                if fr.response.double_clicked() {
+                if fr.response.double_clicked() && !is_poll_card {
                     return Some(BubbleAction::Reply);
                 }
                 if let Some(act) = hover_action_bar(ui, &fr.response, msg, idx, pal) {
@@ -4695,6 +4731,7 @@ pub(super) fn render_chat_bubble(
                                     sticker_textures,
                                     loading_stickers,
                                     emoji_textures,
+                                    poll_scope,
                                 );
                             }
                             if show_timestamp && !has_sticker && !is_frameless_photo {
@@ -4728,7 +4765,7 @@ pub(super) fn render_chat_bubble(
                 if let Some(selecting) = multi_select_overlay(ui, &fr.response, msg, pal) {
                     return selecting;
                 }
-                if fr.response.double_clicked() {
+                if fr.response.double_clicked() && !is_poll_card {
                     return Some(BubbleAction::Reply);
                 }
                 if let Some(act) = hover_action_bar(ui, &fr.response, msg, idx, pal) {
@@ -4759,6 +4796,7 @@ pub(super) fn render_chat_bubble(
 #[derive(Clone, PartialEq)]
 pub(super) enum BubbleAction {
     Reply,
+    GroupPoll { poll_id: String, option_id: Option<i64> },
     /// Enter multi-select mode with this message selected.
     StartMultiSelect,
     /// Toggle this message while in multi-select mode.
@@ -5991,6 +6029,7 @@ mod quote_navigation_tests {
                                 &HashMap::new(),
                                 0,
                                 &|id: &str| id.to_string(),
+                                None,
                             );
                         });
                     },
@@ -6626,6 +6665,7 @@ mod cyberpunk_regressions {
                                 &HashMap::new(),
                                 0,
                                 &|id| id.to_string(),
+                                None,
                             );
                             assert!(
                                 ui.min_rect().width() <= available + 1.0,
@@ -6676,6 +6716,7 @@ mod body_measurement_regression {
                             &HashMap::new(),
                             0,
                             &|id| id.to_string(),
+                            None,
                         );
                     });
                 },
@@ -6801,6 +6842,7 @@ mod timeline_content_regressions {
                         &HashMap::new(),
                         0,
                         &|id| id.to_string(),
+                        None,
                     );
                     next_top = ui
                         .allocate_exact_size(Vec2::new(60.0, 40.0), Sense::hover())
@@ -6907,6 +6949,7 @@ mod timeline_content_regressions {
                                 &HashMap::new(),
                                 0,
                                 &|id| id.to_string(),
+                                None,
                             );
                             if matches!(action, Some(BubbleAction::ShowReactions)) {
                                 clicks += 1;
@@ -6975,9 +7018,42 @@ mod timeline_content_regressions {
                     &textures,
                     &mut loading,
                     &HashMap::new(),
+                    None,
                 );
             });
         });
+    }
+
+    #[test]
+    fn clicking_an_open_poll_option_emits_the_real_option_id() {
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let poll = crate::chat::poll::parse_poll_payload(&serde_json::json!({
+            "poll_id": 77, "question": "Ăn gì?", "options": [{"option_id": 48, "content": "Phở"}]
+        }), "").expect("fixture poll");
+        let mut action = None;
+        let mut draw = |events| ctx.run(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+            events,
+            ..Default::default()
+        }, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                action = render_poll_card(ui, &poll, Some("77"), true, false, &ThemePalette::dark(), false, 180.0);
+            });
+        });
+        let first = draw(Vec::new());
+        let target = first.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::epaint::Shape::Text(text) if text.galley.job.text == "Phở" => {
+                Some(text.pos + Vec2::new(6.0, 6.0))
+            }
+            _ => None,
+        }).expect("option is visible");
+        draw(vec![
+            egui::Event::PointerMoved(target),
+            egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+        ]);
+        assert!(matches!(action, Some(BubbleAction::GroupPoll { poll_id, option_id: Some(48) }) if poll_id == "77"));
     }
 
     #[test]
@@ -6999,6 +7075,42 @@ mod timeline_content_regressions {
             pending.ticket(&key).is_cancelled(),
             "failed key must have cancelled ticket so UI shows retry instead of stuck loading"
         );
+    }
+
+    #[test]
+    fn delayed_photo_texture_keeps_the_next_row_at_the_same_y() {
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let url = "https://test.zdn.vn/photo.jpg";
+        for dimensions in [serde_json::json!({}), serde_json::json!({"params": "{\"width\":640,\"height\":1280}"})] {
+            let msg = ChatMessage {
+                id: "photo-fixture".into(),
+                text: "Ảnh đi chơi 🇻🇳".into(),
+                link_url: Some(url.into()),
+                wire_ref: crate::message_model::WireMessageRef::from_raw(&serde_json::json!({
+                    "msgType": "chat.photo", "content": dimensions
+                })),
+                ..Default::default()
+            };
+            let mut positions = Vec::new();
+            for pixels in [None, Some([80, 200]), Some([1, 1]), None] {
+                let mut cache = media_cache::TextureCache::default();
+                if let Some(pixels) = pixels {
+                    let texture = ctx.load_texture("photo-fixture", egui::ColorImage::new(pixels, Color32::WHITE), Default::default());
+                    cache.insert(format!("thumb_{}", crate::crypto::md5_hex(url)), texture);
+                }
+                let mut content_bottom = 0.0;
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = render_message_body(ui, &msg, "Nhóm lớp", &ThemePalette::dark(), false, 300.0,
+                            &cache, &mut media_cache::PendingImages::default(), &HashMap::new(), None);
+                        content_bottom = ui.next_widget_position().y;
+                    });
+                });
+                positions.push(content_bottom);
+            }
+            assert!(positions.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.1), "{positions:?}");
+        }
     }
 
     #[test]
@@ -7072,6 +7184,7 @@ mod timeline_content_regressions {
                     &textures,
                     &mut loading,
                     &HashMap::new(),
+                    None,
                 );
             });
         });

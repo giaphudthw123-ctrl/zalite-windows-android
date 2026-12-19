@@ -1685,7 +1685,6 @@ impl ZaloGuiApp {
                         self.cancel_reply();
                         self.filter_starred_only = false;
                         self.force_scroll_to_bottom = true;
-                        self.chat_render_window = (tid.clone(), CHAT_RENDER_STEP);
                     }
                     self.selected_thread_index = resolved_idx;
                     if self.unread_counts.remove(&tid).is_some() {
@@ -4102,9 +4101,11 @@ impl ZaloGuiApp {
                     let mut custom_toast: Option<String> = None;
                     // each frame, so a 2 000-message group re-laid out 2 000 galleys per repaint.
                     // "Tải thêm tin nhắn cũ" widens the window before asking the server.
-                    if self.chat_render_window.0 != thread_id {
+                    let switched_thread = self.chat_render_window.0 != thread_id;
+                    if switched_thread {
                         self.chat_render_window = (thread_id.clone(), CHAT_RENDER_STEP);
                         self.chat_bottom_stack_h = 0.0;
+                        self.history_prepend_anchor = None;
                         self.telex_state.invalidate();
                     }
                     let jump_index = self.quote_jump.as_ref().and_then(|jump| {
@@ -4173,9 +4174,25 @@ impl ZaloGuiApp {
                     let align_short = !self.in_chat_search_open && !self.filter_starred_only
                         && self.threads.get(self.selected_thread_index)
                             .is_some_and(|thread| thread.messages.iter().any(message_has_timeline_content));
+                    let jump_to_bottom = self.force_scroll_to_bottom;
+                    let instant_switch = switched_thread && jump_to_bottom && jump_index.is_none();
+                    if instant_switch {
+                        self.force_scroll_to_bottom = false;
+                    }
+                    if self.in_chat_search_open || self.filter_starred_only || jump_index.is_some() {
+                        self.history_prepend_anchor = None;
+                    }
+                    let requested_anchor = self.history_prepend_anchor.as_ref()
+                        .filter(|(tid, _)| tid == &thread_id).map(|(_, mid)| mid.clone());
+                    let mut first_row = None;
+                    let mut prepended_height = None;
+                    let scroll_up_at = ctx.input(|input| {
+                        (input.smooth_scroll_delta.y > 0.0 || input.pointer.is_decidedly_dragging())
+                            .then(|| input.pointer.hover_pos()).flatten()
+                    });
                     let chat_scroll_out = layout::show_chat_timeline(
                         ui, Id::new(("chat_scroll", &thread_id)), msg_area_height,
-                        jump_index.is_none(), align_short, |ui| {
+                        jump_index.is_none(), align_short, instant_switch, |ui| {
                             egui::Frame::none()
                                 .inner_margin(Margin::symmetric(18.0, 12.0))
                                 .show(ui, |ui| {
@@ -4255,15 +4272,6 @@ impl ZaloGuiApp {
                                                                 let new_count = (render_limit + CHAT_RENDER_STEP).min(thread.messages.len());
                                                                 custom_toast = Some(format!("Đã hiển thị thêm tin nhắn cũ ({new_count}/{})", thread.messages.len()));
                                                             } else {
-                                                                if let Some(tx) = WORKER_TX.get() {
-                                                                    let _ = tx.send(
-                                                                        WorkerCmd::LoadGroupHistory {
-                                                                            group_id: thread_id.clone(),
-                                                                            is_group,
-                                                                            have: thread.messages.len(),
-                                                                        },
-                                                                    );
-                                                                }
                                                                 load_older_clicked = true;
                                                             }
                                                         }
@@ -4280,7 +4288,7 @@ impl ZaloGuiApp {
                                                 String::new()
                                             };
                                             let in_chat_folded = fold_vn_search(&in_chat_q);
-                                            let visible_indices: Vec<usize> = thread
+                                            let timeline_indices = thread
                                                 .messages
                                                 .iter()
                                                 .enumerate()
@@ -4299,17 +4307,15 @@ impl ZaloGuiApp {
                                                                 &in_chat_folded,
                                                             ))
                                                 })
-                                                .map(|(i, _)| i)
-                                                .collect();
+                                                .map(|(i, _)| i);
                                             // Search and the starred filter still scan everything.
                                             let visible_indices: Vec<usize> =
                                                 if only_starred || !in_chat_q.is_empty() {
-                                                    visible_indices
+                                                    timeline_indices.collect()
                                                 } else {
-                                                    let skip = visible_indices
-                                                        .len()
-                                                        .saturating_sub(render_limit);
-                                                    visible_indices[skip..].to_vec()
+                                                    let mut tail: Vec<_> = timeline_indices.rev().take(render_limit).collect();
+                                                    tail.reverse();
+                                                    tail
                                                 };
                                             if visible_indices.is_empty() && !in_chat_q.is_empty() {
                                                 ui.vertical_centered(|ui| {
@@ -4336,6 +4342,11 @@ impl ZaloGuiApp {
 
                                             for (pos, &idx) in visible_indices.iter().enumerate() {
                                                 let msg = &thread.messages[idx];
+                                                let top = ui.next_widget_position().y;
+                                                let (_, first_top) = first_row.get_or_insert_with(|| (msg.id.clone(), top));
+                                                if pos > 0 && requested_anchor.as_deref() == Some(msg.id.as_str()) {
+                                                    prepended_height = Some(top - *first_top);
+                                                }
                                                 let prev_msg = pos
                                                     .checked_sub(1)
                                                     .and_then(|p| visible_indices.get(p))
@@ -4423,6 +4434,8 @@ impl ZaloGuiApp {
                                                         &self.emoji_textures,
                                                         idx,
                                                         &reactor_name,
+                                                        (is_group && self.is_logged_in && !self.user_uin.is_empty())
+                                                            .then_some((thread_id.as_str(), &self.group_poll)),
                                                     ) {
                                                         pending_action = Some((idx, action));
                                                     }
@@ -4499,22 +4512,14 @@ impl ZaloGuiApp {
                             });
                     }
                     // Preserve reading scroll offset after older messages are prepended.
-                    if let Some((anchor_tid, prev_h)) = self.history_prepend_anchor.clone() {
-                        if anchor_tid == thread_id {
-                            let delta = chat_scroll_out.content_size.y - prev_h;
-                            if delta > 1.0 {
-                                let mut state = chat_scroll_out.state;
-                                let max_off = (chat_scroll_out.content_size.y
-                                    - chat_scroll_out.inner_rect.height())
-                                .max(0.0);
-                                state.offset.y = (state.offset.y + delta).clamp(0.0, max_off);
-                                state.store(ctx, chat_scroll_out.id);
-                                self.history_prepend_anchor = None;
-                                ctx.request_repaint();
-                            }
-                        } else {
-                            self.history_prepend_anchor = None;
-                        }
+                    if let Some(delta) = prepended_height {
+                        let mut state = chat_scroll_out.state;
+                        let max_offset = (chat_scroll_out.content_size.y - chat_scroll_out.inner_rect.height()).max(0.0);
+                        state.offset.y = (state.offset.y + delta).clamp(0.0, max_offset);
+                        state.store(ctx, chat_scroll_out.id);
+                        self.history_prepend_anchor = None;
+                        ctx.request_discard("chat history was prepended");
+                        if !ctx.will_discard() { ctx.request_repaint(); }
                     }
 
                     // Auto-load older messages smoothly when the user scrolls near the top.
@@ -4533,34 +4538,24 @@ impl ZaloGuiApp {
                     let can_auto_load = !self.in_chat_search_open
                         && !self.filter_starred_only
                         && jump_index.is_none()
-                        && !self.force_scroll_to_bottom
+                        && !switched_thread
+                        && !jump_to_bottom
+                        && prepended_height.is_none()
+                        && scroll_up_at.is_some_and(|pos| chat_scroll_out.inner_rect.expand(12.0).contains(pos))
                         && msg_total > 0
                         && chat_scroll_out.content_size.y
                             > chat_scroll_out.inner_rect.height() + 40.0
                         && chat_scroll_out.state.offset.y <= 90.0;
-                    if can_auto_load {
-                        let has_more_in_memory = msg_total > render_limit;
-                        let reached_start = self.history_reached_start.contains(&thread_id);
-                        if has_more_in_memory {
-                            widen_window = true;
-                            self.history_prepend_anchor =
-                                Some((thread_id.clone(), chat_scroll_out.content_size.y));
-                        } else if !reached_start
-                            && self.history_auto_load_inflight.is_none()
-                            && !load_older_clicked
-                        {
-                            self.history_auto_load_inflight =
-                                Some((thread_id.clone(), msg_total));
-                            self.history_prepend_anchor =
-                                Some((thread_id.clone(), chat_scroll_out.content_size.y));
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::LoadGroupHistory {
-                                    group_id: thread_id.clone(),
-                                    is_group,
-                                    have: msg_total,
-                                });
-                            }
-                        }
+                    let has_more_in_memory = msg_total > render_limit;
+                    widen_window |= can_auto_load && has_more_in_memory;
+                    let should_request_history = (load_older_clicked || (can_auto_load && !has_more_in_memory))
+                        && !self.history_reached_start.contains(&thread_id)
+                        && self.history_auto_load_inflight.is_none();
+                    let requested_history = should_request_history && WORKER_TX.get().is_some_and(|tx| {
+                        tx.send(WorkerCmd::LoadGroupHistory { group_id: thread_id.clone(), is_group, have: msg_total }).is_ok()
+                    });
+                    if requested_history {
+                        self.history_auto_load_inflight = Some((thread_id.clone(), msg_total));
                     }
 
                     if jump_scrolled {
@@ -4569,15 +4564,15 @@ impl ZaloGuiApp {
                         }
                     }
                     if widen_window {
-                        if self.history_prepend_anchor.is_none() {
-                            self.history_prepend_anchor =
-                                Some((thread_id.clone(), chat_scroll_out.content_size.y));
-                        }
                         self.chat_render_window.1 += CHAT_RENDER_STEP;
+                        ctx.request_repaint();
+                    }
+                    if (widen_window || requested_history) && self.history_prepend_anchor.is_none() {
+                        self.history_prepend_anchor = first_row.map(|(mid, _)| (thread_id.clone(), mid));
                     }
                     if let Some(msg) = custom_toast {
                         self.show_toast(msg);
-                    } else if load_older_clicked {
+                    } else if load_older_clicked && requested_history {
                         self.show_toast("Đang kiểm tra tin nhắn cũ từ máy chủ Zalo…");
                     }
                     if let Some((idx, action)) = pending_action {
@@ -4588,6 +4583,11 @@ impl ZaloGuiApp {
                             .cloned();
                         if let Some(m) = target {
                             match action {
+                                BubbleAction::GroupPoll { poll_id, option_id } => {
+                                    if is_group {
+                                        self.request_group_poll(&thread_id, poll_id, option_id);
+                                    }
+                                }
                                 BubbleAction::Reply => {
                                     let tag = if is_group && !m.is_outgoing {
                                         reply_mention_for(&m, member_name_by_uid, &self.user_uin)
@@ -6159,7 +6159,8 @@ impl ZaloGuiApp {
                         + ui.spacing().item_spacing.y;
                     if (measured_bottom - self.chat_bottom_stack_h).abs() > 0.5 {
                         self.chat_bottom_stack_h = measured_bottom;
-                        ctx.request_repaint();
+                        ctx.request_discard("chat composer height changed");
+                        if !ctx.will_discard() { ctx.request_repaint(); }
                     }
 
                     // 4b. OS file drag & drop: the message area sends at once ("Gửi nhanh"),

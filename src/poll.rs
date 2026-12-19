@@ -31,6 +31,10 @@ pub struct PollCardData {
     pub total_votes: u64,
     pub is_anonymous: bool,
     pub closed: bool,
+    #[serde(default)]
+    pub allow_multi_choices: bool,
+    #[serde(default)]
+    pub hide_vote_preview: bool,
 }
 
 fn value_as_string(v: Option<&Value>) -> Option<String> {
@@ -82,11 +86,11 @@ fn parse_poll_options(raw: Option<&Value>) -> Vec<PollOption> {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(arr.len());
-    for (idx, item) in arr.iter().enumerate() {
+    for item in arr {
         let Some(obj) = item.as_object() else {
             if let Some(text) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 out.push(PollOption {
-                    option_id: idx as i64 + 1,
+                    option_id: 0,
                     content: text.to_string(),
                     votes: 0,
                     voted: false,
@@ -103,7 +107,7 @@ fn parse_poll_options(raw: Option<&Value>) -> Vec<PollOption> {
                 Value::String(s) => s.trim().parse::<i64>().ok(),
                 _ => None,
             })
-            .unwrap_or(idx as i64 + 1);
+            .unwrap_or_default();
         let Some(content) = value_as_string(
             obj.get("content")
                 .or_else(|| obj.get("text"))
@@ -223,7 +227,6 @@ pub fn parse_poll_payload(content_val: &Value, fallback_actor: &str) -> Option<P
         return None;
     }
 
-    let options_vote_sum: u64 = options.iter().map(|o| o.votes).sum();
     let total_votes = value_as_u64(
         params_obj
             .get("num_vote")
@@ -232,8 +235,7 @@ pub fn parse_poll_payload(content_val: &Value, fallback_actor: &str) -> Option<P
             .or_else(|| params_obj.get("totalVotes"))
             .or_else(|| content_obj.get("num_vote")),
     )
-    .unwrap_or(options_vote_sum)
-    .max(options_vote_sum);
+    .unwrap_or_else(|| options.iter().map(|o| o.votes).fold(0, u64::saturating_add));
     let is_anonymous = value_as_bool(
         params_obj
             .get("isAnonymous")
@@ -259,43 +261,39 @@ pub fn parse_poll_payload(content_val: &Value, fallback_actor: &str) -> Option<P
         total_votes,
         is_anonymous,
         closed,
+        allow_multi_choices: value_as_bool(params_obj.get("allow_multi_choices")),
+        hide_vote_preview: value_as_bool(params_obj.get("is_hide_vote_preview")),
     })
+}
+
+/// Classify an archive poll only when its content includes a stable poll ID.
+pub(crate) fn has_archive_poll_payload(content: &Value) -> bool {
+    parse_poll_payload(content, "").is_some_and(|poll| poll.poll_id.is_some())
 }
 
 /// Extract structured poll data from a `ChatMessage`, including repairing cached rows that were
 /// previously stored with `text == "[Hình ảnh]"` while preserving `wire_ref.original_type == "group.poll"`.
 pub fn parse_poll_from_message(msg: &ChatMessage) -> Option<PollCardData> {
-    let is_poll_type = msg
-        .wire_ref
-        .original_type
-        .as_ref()
-        .is_some_and(|v| match v {
-            Value::String(s) => s.eq_ignore_ascii_case("group.poll") || s == "26",
-            Value::Number(n) => n.as_i64() == Some(26),
-            _ => false,
-        })
-        || msg
-            .wire_ref
-            .fields
-            .get("msgType")
-            .and_then(|v| match v {
-                Value::String(s) => Some(s.eq_ignore_ascii_case("group.poll") || s == "26"),
-                Value::Number(n) => Some(n.as_i64() == Some(26)),
-                _ => None,
-            })
-            .unwrap_or(false);
+    let wire_type = msg.wire_ref.original_type.as_ref()
+        .or_else(|| msg.wire_ref.fields.get("msgType"))?;
+    let named_poll = wire_type.as_str().is_some_and(|ty| ty.eq_ignore_ascii_case("group.poll"));
+    let archive_poll = wire_type.as_i64() == Some(26) || wire_type.as_str() == Some("26");
+    if !named_poll && !archive_poll {
+        return None;
+    }
 
-    if let Some(src) = msg.history_source.as_ref() {
-        if let Some(poll) = parse_poll_payload(src, &msg.sender) {
-            return Some(poll);
-        }
-    }
-    if let Some(content) = msg.wire_ref.fields.get("content") {
+    let fields = &msg.wire_ref.fields;
+    let wire_content = fields.get("content")
+        .or_else(|| fields.get("message").map(|value| value.get("content").unwrap_or(value)))
+        .or_else(|| fields.get("msg"));
+    for content in [wire_content, msg.history_source.as_ref()].into_iter().flatten() {
         if let Some(poll) = parse_poll_payload(content, &msg.sender) {
-            return Some(poll);
+            if named_poll || poll.poll_id.is_some() {
+                return Some(poll);
+            }
         }
     }
-    if is_poll_type {
+    if named_poll {
         let trimmed = msg.text.trim();
         let question = if !trimmed.is_empty() && trimmed != "[Hình ảnh]" && trimmed != "[Bình chọn]"
         {
@@ -314,50 +312,90 @@ pub fn parse_poll_from_message(msg: &ChatMessage) -> Option<PollCardData> {
             total_votes: 0,
             is_anonymous: false,
             closed: false,
+            allow_multi_choices: false,
+            hide_vote_preview: false,
         });
     }
     None
 }
 
-/// Fetch full poll detail (`GET {group}/api/poll/detail`) through Zalo's standard encrypted
-/// request pipeline (`ParamCipher v2` + `signkey` + session cookies).
+/// Fetch authoritative options for a group poll.
+///
+/// # Errors
+/// Returns an error if the request fails or the response does not match the poll.
 pub async fn fetch_poll_detail(s: &Session, poll_id: &str) -> Result<PollCardData> {
-    if s.login.is_none() {
-        anyhow::bail!("chưa đăng nhập");
-    }
-    let clean_id = poll_id.trim();
-    if clean_id.is_empty() {
-        anyhow::bail!("Thiếu mã bình chọn");
-    }
-    let poll_id_val = clean_id
-        .parse::<i64>()
-        .map(|n| json!(n))
-        .unwrap_or_else(|_| json!(clean_id));
-    let body = json!({
-        "poll_id": poll_id_val,
-        "imei": s.imei,
-    });
+    let id = poll_id.parse::<i64>()?;
+    anyhow::ensure!(id > 0, "Mã bình chọn không hợp lệ");
+    let body = json!({"poll_id": id, "imei": s.imei});
     let enc = s.encoded_params(&body)?;
+    let host = poll_host(s)?;
+    let url = format!("{host}/api/poll/detail?{}", s.common_params());
+    let response = s.post_form(&url, format!("params={enc}")).await?;
+    let data = poll_response_data(s, response).await?;
+    let poll = parse_poll_payload(&data, "").ok_or_else(|| anyhow::anyhow!("Dữ liệu bình chọn không hợp lệ"))?;
+    anyhow::ensure!(poll.poll_id.as_deref() == Some(poll_id), "Phản hồi thuộc bình chọn khác");
+    Ok(poll)
+}
+
+/// Return the complete set of selected IDs after toggling an authoritative option.
+pub(crate) fn toggled_option_ids(poll: &PollCardData, option_id: i64) -> Option<Vec<i64>> {
+    if poll.closed || option_id <= 0 {
+        return None;
+    }
+    let choice = poll.options.iter().find(|option| option.option_id == option_id)?;
+    let mut selected: Vec<_> = poll.options.iter()
+        .filter(|opt| poll.allow_multi_choices && opt.voted && opt.option_id > 0 && opt.option_id != option_id)
+        .map(|opt| opt.option_id)
+        .collect();
+    if !choice.voted {
+        selected.push(option_id);
+    }
+    Some(selected)
+}
+
+/// Replace the chosen options for this poll and apply the option counts returned by Zalo.
+///
+/// # Errors
+/// Returns an error if the request fails or has no authoritative option list.
+pub(crate) async fn vote_in_poll(s: &Session, mut poll: PollCardData, option_ids: Vec<i64>) -> Result<PollCardData> {
+    let id = poll.poll_id.as_deref().and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0)
+        .ok_or_else(|| anyhow::anyhow!("Mã bình chọn không hợp lệ"))?;
+    let body = json!({"poll_id": id, "option_ids": option_ids, "imei": s.imei});
+    let params = s.encoded_params(&body)?;
+    let host = poll_host(s)?;
+    let url = format!("{host}/api/poll/vote?{}&params={params}", s.common_params());
+    let response = s.get(&url).await?;
+    let data = poll_response_data(s, response).await?;
+    let options = parse_poll_options(data.get("options"));
+    anyhow::ensure!(!options.is_empty() && options.iter().all(|option| option.option_id > 0), "Phản hồi bình chọn thiếu phương án");
+    let was_joined = poll.options.iter().any(|option| option.voted);
+    let is_joined = options.iter().any(|option| option.voted);
+    poll.total_votes = value_as_u64(data.get("num_vote")).unwrap_or_else(|| match (was_joined, is_joined) {
+        (false, true) => poll.total_votes.saturating_add(1),
+        (true, false) => poll.total_votes.saturating_sub(1),
+        _ => poll.total_votes,
+    });
+    poll.options = options;
+    Ok(poll)
+}
+
+fn poll_host(s: &Session) -> Result<&str> {
+    anyhow::ensure!(s.login.is_some(), "Chưa đăng nhập");
     let host = if !s.domains.group.is_empty() {
         s.domains.group.trim_end_matches('/')
     } else {
         crate::endpoints::service("group")
             .ok_or_else(|| anyhow::anyhow!("Thiếu máy chủ nhóm trong endpoints.rs"))?
     };
-    let url = format!("{host}/api/poll/detail?{}&params={enc}", s.common_params());
-    let resp = s.get(&url).await?;
+    Ok(host)
+}
+
+async fn poll_response_data(s: &Session, resp: Value) -> Result<Value> {
     let dec = s.maybe_decrypt(resp, s.session_key_bytes()).await;
-    if let Some(code) = dec.get("error_code").and_then(Value::as_i64) {
-        if code != 0 {
-            let msg = dec
-                .get("error_message")
-                .and_then(Value::as_str)
-                .unwrap_or("Không thể tải chi tiết bình chọn");
-            anyhow::bail!("{msg} (mã {code})");
-        }
+    if let Some(code) = dec.get("error_code").and_then(Value::as_i64).filter(|code| *code != 0) {
+        anyhow::bail!("Máy chủ từ chối yêu cầu bình chọn (mã {code})");
     }
-    let data = dec.get("data").unwrap_or(&dec);
-    parse_poll_payload(data, "").ok_or_else(|| anyhow::anyhow!("Dữ liệu bình chọn không hợp lệ"))
+    Ok(dec.get("data").cloned().unwrap_or(dec))
 }
 
 #[cfg(test)]
@@ -442,5 +480,51 @@ mod tests {
             ..Default::default()
         };
         assert!(parse_poll_from_message(&msg).is_none());
+    }
+
+    #[test]
+    fn photo_and_link_titles_do_not_become_poll_questions() {
+        for wire_type in [json!("chat.photo"), json!("chat.webcontent"), json!(26)] {
+            let raw = json!({
+                "msgType": wire_type,
+                "content": { "title": "@Bạn gửi ảnh nhé 🇻🇳", "href": "https://example.test/image.jpg" }
+            });
+            let message = ChatMessage {
+                wire_ref: WireMessageRef::from_raw(&raw),
+                text: "@Bạn gửi ảnh nhé 🇻🇳".into(),
+                ..Default::default()
+            };
+            assert!(parse_poll_from_message(&message).is_none(), "{wire_type}");
+        }
+    }
+
+    #[test]
+    fn archive_poll_requires_a_poll_id_in_its_payload() {
+        let raw = json!({ "msgType": 26, "content": { "pollId": 77, "title": "Món ăn?" } });
+        let message = ChatMessage {
+            wire_ref: WireMessageRef::from_raw(&raw),
+            ..Default::default()
+        };
+        assert_eq!(parse_poll_from_message(&message).and_then(|p| p.poll_id).as_deref(), Some("77"));
+    }
+
+    #[test]
+    fn toggles_only_real_option_ids_and_preserves_other_multi_choice_votes() {
+        let mut poll = parse_poll_payload(&json!({
+            "poll_id": 77, "question": "Ăn gì?", "allow_multi_choices": true, "num_vote": 2,
+            "options": [
+                {"option_id": 4, "content": "Bún", "votes": 2, "voted": true},
+                {"option_id": 8, "content": "Phở", "votes": 2},
+                {"content": "Thiếu ID"}
+            ]
+        }), "").expect("fixture poll");
+        assert_eq!(poll.total_votes, 2);
+        assert_eq!(toggled_option_ids(&poll, 8), Some(vec![4, 8]));
+        assert_eq!(toggled_option_ids(&poll, 4), Some(vec![]));
+        assert_eq!(toggled_option_ids(&poll, 0), None);
+        poll.allow_multi_choices = false;
+        assert_eq!(toggled_option_ids(&poll, 8), Some(vec![8]));
+        poll.closed = true;
+        assert_eq!(toggled_option_ids(&poll, 8), None);
     }
 }

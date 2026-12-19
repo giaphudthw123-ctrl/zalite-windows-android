@@ -30,6 +30,7 @@ mod capture_guard;
 mod composer_tools;
 mod doc_preview_ui;
 mod emoji_input;
+mod group_polls;
 mod hidden_chat;
 mod icons;
 mod incoming;
@@ -77,6 +78,11 @@ fn merge_sent_message(thread: &mut Thread, message: ChatMessage) {
 pub enum GuiEvent {
     /// Ordered settings persistence finished; the UI may now complete an explicit quit.
     AppQuitPrepared(bool),
+    GroupPollFinished {
+        owner_uid: String,
+        request_id: u64,
+        result: Result<crate::chat::poll::PollCardData, String>,
+    },
     VoiceProgress {
         account: String,
         generation: u64,
@@ -888,6 +894,7 @@ pub struct ZaloGuiApp {
     keyboard_editor: Option<keyboard_settings::KeyboardEditorState>,
     telex_state: crate::vietnamese_input::TelexState,
     own_profile: profile_editor::ProfileEditorState,
+    group_poll: group_polls::GroupPollPanel,
     theme_dirty: bool,
 
     // Session state
@@ -983,7 +990,7 @@ pub struct ZaloGuiApp {
     media_archive_tab: MediaArchiveTab,
     media_archive_filter: String,
     history_auto_load_inflight: Option<(String, usize)>,
-    history_prepend_anchor: Option<(String, f32)>,
+    history_prepend_anchor: Option<(String, String)>,
     // Sticker picker & image cache state
     sticker_picker_open: bool,
     sticker_tab: StickerTab,
@@ -1352,6 +1359,7 @@ impl ZaloGuiApp {
             keyboard_editor: None,
             telex_state: Default::default(),
             own_profile: Default::default(),
+            group_poll: Default::default(),
             theme_dirty: false,
             is_logged_in,
             user_name,
@@ -2331,6 +2339,13 @@ impl ZaloGuiApp {
                     }
                     self.status_msg = format!("Đã gửi đính kèm lúc {}", crate::ui::clock());
                 }
+                GuiEvent::GroupPollFinished { owner_uid, request_id, result } => {
+                    if self.is_logged_in && owner_uid == self.user_uin {
+                        if let Some(error) = self.group_poll.finish(request_id, result) {
+                            self.show_toast(error);
+                        }
+                    }
+                }
                 GuiEvent::OwnProfileLoaded {
                     owner_uid,
                     request_id,
@@ -3049,6 +3064,9 @@ impl ZaloGuiApp {
                         .is_some_and(|(t, _)| t == &tid)
                     {
                         self.history_auto_load_inflight = None;
+                    }
+                    if self.history_prepend_anchor.as_ref().is_some_and(|(thread, _)| thread == &tid) {
+                        self.history_prepend_anchor = None;
                     }
                     self.history_reached_start.insert(tid);
                     self.show_toast("Đã hiển thị toàn bộ lịch sử tin nhắn của cuộc trò chuyện này");
@@ -4479,6 +4497,7 @@ impl ZaloGuiApp {
 
     fn reset_account_editors(&mut self) {
         self.own_profile.close();
+        self.group_poll.reset();
         self.contact_card_picker = None;
         self.schedule_modal_open = false;
         self.schedule_time = None;
