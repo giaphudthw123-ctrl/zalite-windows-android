@@ -1,6 +1,115 @@
 use super::*;
 
+type ArchiveMedia = (String, String, String, String, bool, Option<String>);
+type ArchiveFile = (String, String, String, String, String);
+
+/// Read-only projection for the selected conversation's Media, Files and Links tabs.
+#[derive(Default)]
+pub(super) struct SharedArchive {
+    media: Vec<ArchiveMedia>,
+    files: Vec<ArchiveFile>,
+    links: Vec<ArchiveFile>,
+}
+
+impl SharedArchive {
+    fn from_thread(t: &Thread) -> Self {
+        let mut media = Vec::new();
+        let mut files: Vec<(String, String, String, String, String)> = Vec::new();
+        let mut links: Vec<(String, String, String, String, String)> = Vec::new();
+        for m in t.messages.iter().rev() {
+            if is_sticker_message(m).is_some() {
+                continue;
+            }
+            let trimmed = m.text.trim();
+            if is_zalo_file_or_video_message(m) {
+                let url = m.link_url.as_deref().unwrap_or_default();
+                if is_video_card(m, trimmed) {
+                    let thumb = m
+                        .link_thumb
+                        .as_deref()
+                        .filter(|u| !u.is_empty())
+                        .unwrap_or(url);
+                    if !thumb.is_empty() || !url.is_empty() {
+                        let tkey = format!(
+                            "video_thumb_{}",
+                            crate::crypto::md5_hex(thumb)
+                        );
+                        let title = m
+                            .link_title
+                            .clone()
+                            .unwrap_or_else(|| "Video đã chia sẻ".into());
+                        media.push((
+                            tkey,
+                            thumb.to_string(),
+                            url.to_string(),
+                            title,
+                            true,
+                            None,
+                        ));
+                    }
+                } else if !url.is_empty() {
+                    let fname = crate::chat::resolve_attachment_file_name(
+                        m.link_title.as_deref(),
+                        trimmed,
+                        url,
+                    );
+                    files.push((
+                        m.id.clone(),
+                        fname,
+                        url.to_string(),
+                        m.sender.clone(),
+                        m.time.clone(),
+                    ));
+                }
+            } else if is_zalo_photo_message(m) {
+                if let Some(primary) = photo_primary_url(m) {
+                    let full = m
+                        .link_url
+                        .as_deref()
+                        .filter(|u| !u.is_empty())
+                        .unwrap_or(primary);
+                    let title = m
+                        .link_title
+                        .clone()
+                        .unwrap_or_else(|| "Hình ảnh đã chia sẻ".into());
+                    media.push((
+                        format!("thumb_{}", crate::crypto::md5_hex(primary)),
+                        primary.to_string(),
+                        full.to_string(),
+                        title,
+                        false,
+                        photo_fallback_url(m, primary).map(str::to_owned),
+                    ));
+                }
+            } else if let Some((_, url, domain)) = extract_message_link_view(m) {
+                let title = m
+                    .link_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&domain)
+                    .to_string();
+                links.push((title, domain, url, m.sender.clone(), m.time.clone()));
+            }
+        }
+        Self { media, files, links }
+    }
+}
+
 impl ZaloGuiApp {
+    pub(super) fn shared_archive_for(&mut self, thread_id: &str) -> std::rc::Rc<SharedArchive> {
+        let thread = self.threads.get(self.selected_thread_index).filter(|thread| thread.id == thread_id);
+        let count = thread.map_or(0, |thread| thread.messages.len());
+        if let Some((cached_id, cached_count, archive)) = &self.shared_archive_cache {
+            if cached_id == thread_id && *cached_count == count {
+                return std::rc::Rc::clone(archive);
+            }
+        }
+        let archive = std::rc::Rc::new(thread.map(SharedArchive::from_thread).unwrap_or_default());
+        self.shared_archive_cache = Some((thread_id.to_owned(), count, std::rc::Rc::clone(&archive)));
+        archive
+    }
+
     /// Start loading the full-resolution texture the image viewer shows. Message bubbles and
     /// the media grid keep a 480 px copy; the `hd_` key keeps this one (and its disk cache) apart.
     pub(super) fn request_hd_texture(&mut self, full_url: &str) -> Option<String> {
@@ -173,7 +282,7 @@ impl ZaloGuiApp {
                             pal.nav_icon
                         },
                     );
-                    let nav_unread: usize = self.unread_counts.values().sum();
+                    let nav_unread = self.total_unread_count();
                     if nav_unread > 0 {
                         let badge_txt = if nav_unread > 99 {
                             "99+".to_string()
@@ -876,7 +985,7 @@ impl ZaloGuiApp {
                             let pass_filter = match self.thread_filter {
                                 ThreadFilter::All => true,
                                 ThreadFilter::Unread => {
-                                    self.unread_counts.get(&t.id).copied().unwrap_or(0) > 0
+                                    self.shown_unread_count(t) > 0
                                 }
                                 ThreadFilter::Direct => !t.is_group,
                                 ThreadFilter::Groups => t.is_group,
@@ -911,13 +1020,7 @@ impl ZaloGuiApp {
                         .map(|idx| {
                             let t = &self.threads[idx];
                             let pinned = t.name.contains("Cloud của tôi")
-                                || t.presentation.pinned
-                                || self.settings.pinned_threads.contains(&t.id)
-                                || crate::chat::is_pinned_in_list(
-                                    &t.id,
-                                    t.is_group,
-                                    &self.settings.pinned_threads,
-                                );
+                                || t.presentation.pinned;
                             let last_ts = t
                                 .messages
                                 .last()
@@ -994,13 +1097,7 @@ impl ZaloGuiApp {
                         for &i in &filtered_indices {
                             let t = &self.threads[i];
                             let is_selected = i == self.selected_thread_index;
-                            let is_user_pinned = t.presentation.pinned
-                                || self.settings.pinned_threads.contains(&t.id)
-                                || crate::chat::is_pinned_in_list(
-                                    &t.id,
-                                    t.is_group,
-                                    &self.settings.pinned_threads,
-                                );
+                            let is_user_pinned = t.presentation.pinned;
                             let is_pinned_cloud =
                                 t.name.contains("Cloud của tôi") || is_user_pinned;
                             let is_muted = self
@@ -1213,7 +1310,7 @@ impl ZaloGuiApp {
                                         clean_prev.to_string()
                                     }
                                 };
-                                let unread_n = self.unread_counts.get(&t.id).copied().unwrap_or(0);
+                                let unread_n = self.shown_unread_count(t);
                                 layout::elided_label(
                                     ui,
                                     &raw_preview,
@@ -1260,7 +1357,7 @@ impl ZaloGuiApp {
                             let tname_cl = t.name.clone();
                             let tgroup_cl = t.is_group;
                             let unread_now =
-                                self.unread_counts.get(&t.id).copied().unwrap_or(0) > 0;
+                                self.shown_unread_count(t) > 0;
                             let last_msg_id_cl =
                                 t.messages.last().map(|m| m.id.clone()).unwrap_or_default();
                             row_resp.context_menu(|ui| {
@@ -1694,7 +1791,8 @@ impl ZaloGuiApp {
                     }
                     self.selected_thread_index = resolved_idx;
                     if self.unread_counts.remove(&tid).is_some() {
-                        let total_unread: usize = self.unread_counts.values().sum();
+                        self.thread_state_sync.consumed_arrivals(&tid);
+                        let total_unread = self.total_unread_count();
                         let title = if total_unread > 0 {
                             format!("({total_unread}) {}", crate::APP_DISPLAY_NAME)
                         } else {
@@ -1702,27 +1800,34 @@ impl ZaloGuiApp {
                         };
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                     }
-                    // Persist the read-point so reopening the app does not recount read messages (#119).
-                    if let Some(t) = self.threads.get_mut(resolved_idx) {
-                        if let Some(last) = t.messages.last() {
-                            let mid = last.id.clone();
-                            t.unread.last_seen_id = Some(mid.clone());
-                            let tid_c = tid.clone();
-                            let uin_c = self.user_uin.clone();
-                            std::thread::spawn(move || {
-                                let db = crate::store::db_path_for_account(&uin_c);
-                                if let Ok(mut store) = crate::store::MessageStore::open(&db) {
-                                    let _ = store.set_thread_read(&tid_c, &mid);
+                    let mut cleared_manual_mark = false;
+                    if let Some(thread) = self.threads.get_mut(resolved_idx) {
+                        let cursor = thread_state::read_cursor(thread).map(str::to_owned);
+                        cleared_manual_mark = std::mem::take(&mut thread.unread.marked_unread);
+                        if let Some(message_id) = cursor {
+                            let previous = thread.unread.last_seen_id.clone();
+                            thread.unread.advance_seen(&message_id);
+                            if previous != thread.unread.last_seen_id {
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::RecordThreadRead {
+                                        owner_uid: self.user_uin.clone(),
+                                        thread_id: tid.clone(),
+                                        message_id,
+                                    });
                                 }
-                            });
+                            }
                         }
+                    }
+                    if cleared_manual_mark {
+                        self.thread_state_sync.remember_unread(&tid, false);
+                        self.persist_threads_async();
                     }
                     if !self.settings.block_seen {
                         let last_mid = self
                             .threads
                             .get(resolved_idx)
-                            .and_then(|t| t.messages.last())
-                            .map(|m| m.id.clone())
+                            .and_then(thread_state::read_cursor)
+                            .map(str::to_owned)
                             .unwrap_or_default();
                         if !last_mid.is_empty() {
                             if let Some(tx) = WORKER_TX.get() {
@@ -1756,50 +1861,10 @@ impl ZaloGuiApp {
                 if let Some(act) = pending_ctx_action {
                     match act {
                         ThreadCtxAction::TogglePin(tid, is_group, pin) => {
-                            if pin {
-                                if !self.settings.pinned_threads.contains(&tid) {
-                                    self.settings.pinned_threads.push(tid.clone());
-                                }
-                                self.show_toast("📌 Đã ghim hội thoại");
-                            } else {
-                                self.settings.pinned_threads.retain(|x| x != &tid);
-                                self.show_toast("Đã bỏ ghim hội thoại");
-                            }
-                            if let Some(th) = self.threads.iter_mut().find(|t| t.id == tid) {
-                                th.presentation.pinned = pin;
-                            }
-                            self.settings.save();
-                            self.persist_threads_async();
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::PinThread {
-                                    thread_id: tid,
-                                    is_group,
-                                    pin,
-                                });
-                            }
+                            self.request_thread_change(tid, is_group, thread_state::ThreadChange::Pin(pin));
                         }
                         ThreadCtxAction::ToggleUnread(tid, is_group, unread) => {
-                            if unread {
-                                self.unread_counts.insert(tid.clone(), 1);
-                                self.show_toast("Đã đánh dấu chưa đọc");
-                            } else {
-                                self.unread_counts.remove(&tid);
-                                self.show_toast("Đã đánh dấu đã đọc");
-                            }
-                            let total_unread: usize = self.unread_counts.values().sum();
-                            let title = if total_unread > 0 {
-                                format!("({total_unread}) {}", crate::APP_DISPLAY_NAME)
-                            } else {
-                                crate::APP_DISPLAY_NAME.to_string()
-                            };
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::MarkThreadUnread {
-                                    thread_id: tid,
-                                    is_group,
-                                    unread,
-                                });
-                            }
+                            self.request_thread_change(tid, is_group, thread_state::ThreadChange::Unread(unread));
                         }
                         ThreadCtxAction::SetMute(tid, is_group, dur_opt, toast_txt) => {
                             let (dur_sec, mute) = match dur_opt {
@@ -1914,92 +1979,10 @@ impl ZaloGuiApp {
 
         if show_info_drawer {
             if let Some((ref d_id, ref d_name, ref d_ava, d_is_group, d_msg_count)) = thread_meta {
-                let (shared_media, shared_files, shared_links) = self
-                    .threads
-                    .get(self.selected_thread_index)
-                    .map(|t| {
-                        let mut media = Vec::new();
-                        let mut files: Vec<(String, String, String, String, String)> = Vec::new();
-                        let mut links: Vec<(String, String, String, String, String)> = Vec::new();
-                        for m in t.messages.iter().rev() {
-                            if is_sticker_message(m).is_some() {
-                                continue;
-                            }
-                            let trimmed = m.text.trim();
-                            if is_zalo_file_or_video_message(m) {
-                                let url = m.link_url.as_deref().unwrap_or_default();
-                                if is_video_card(m, trimmed) {
-                                    let thumb = m
-                                        .link_thumb
-                                        .as_deref()
-                                        .filter(|u| !u.is_empty())
-                                        .unwrap_or(url);
-                                    if !thumb.is_empty() || !url.is_empty() {
-                                        let tkey = format!(
-                                            "video_thumb_{}",
-                                            crate::crypto::md5_hex(thumb)
-                                        );
-                                        let title = m
-                                            .link_title
-                                            .clone()
-                                            .unwrap_or_else(|| "Video đã chia sẻ".into());
-                                        media.push((
-                                            tkey,
-                                            thumb.to_string(),
-                                            url.to_string(),
-                                            title,
-                                            true,
-                                            None,
-                                        ));
-                                    }
-                                } else if !url.is_empty() {
-                                    let fname = crate::chat::resolve_attachment_file_name(
-                                        m.link_title.as_deref(),
-                                        trimmed,
-                                        url,
-                                    );
-                                    files.push((
-                                        m.id.clone(),
-                                        fname,
-                                        url.to_string(),
-                                        m.sender.clone(),
-                                        m.time.clone(),
-                                    ));
-                                }
-                            } else if is_zalo_photo_message(m) {
-                                if let Some(primary) = photo_primary_url(m) {
-                                    let full = m
-                                        .link_url
-                                        .as_deref()
-                                        .filter(|u| !u.is_empty())
-                                        .unwrap_or(primary);
-                                    let title = m
-                                        .link_title
-                                        .clone()
-                                        .unwrap_or_else(|| "Hình ảnh đã chia sẻ".into());
-                                    media.push((
-                                        format!("thumb_{}", crate::crypto::md5_hex(primary)),
-                                        primary.to_string(),
-                                        full.to_string(),
-                                        title,
-                                        false,
-                                        photo_fallback_url(m, primary).map(str::to_owned),
-                                    ));
-                                }
-                            } else if let Some((_, url, domain)) = extract_message_link_view(m) {
-                                let title = m
-                                    .link_title
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(&domain)
-                                    .to_string();
-                                links.push((title, domain, url, m.sender.clone(), m.time.clone()));
-                            }
-                        }
-                        (media, files, links)
-                    })
-                    .unwrap_or_default();
+                let archive = self.shared_archive_for(d_id);
+                let shared_media = &archive.media;
+                let shared_files = &archive.files;
+                let shared_links = &archive.links;
 
                 egui::SidePanel::right("conversation_info_drawer")
                     .resizable(false)
@@ -2150,16 +2133,7 @@ impl ZaloGuiApp {
 
                         // Group Members List (`Thành viên nhóm`)
                         if d_is_group {
-                            let group_members = self
-                                .group_members_map
-                                .get(d_id)
-                                .cloned()
-                                .or_else(|| {
-                                    self.threads
-                                        .get(self.selected_thread_index)
-                                        .map(|t| t.presentation.members.clone())
-                                })
-                                .unwrap_or_default();
+                            let member_count = self.group_members(d_id).len();
                             let is_fetching = self.fetching_group_members.contains(d_id);
 
                             egui::Frame::none()
@@ -2202,20 +2176,13 @@ impl ZaloGuiApp {
                                                     .on_hover_cursor(CursorIcon::PointingHand)
                                                     .on_hover_text("Tải lại danh sách thành viên");
                                                 if refresh_resp.clicked() {
-                                                    if let Some(tx) = WORKER_TX.get() {
-                                                        let _ =
-                                                            tx.send(WorkerCmd::FetchGroupMembers {
-                                                                group_id: d_id.clone(),
-                                                            });
-                                                    }
-                                                    self.fetching_group_members
-                                                        .insert(d_id.clone());
+                                                    self.fetch_group_members_once(d_id);
                                                 }
 
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "({})",
-                                                        group_members.len()
+                                                        member_count
                                                     ))
                                                     .size(11.5)
                                                     .color(pal.primary_hover),
@@ -2224,6 +2191,7 @@ impl ZaloGuiApp {
                                         );
                                     });
                                     if self.group_members_expanded {
+                                        let group_members = self.group_members(d_id).to_vec();
                                         ui.add_space(8.0);
 
                                         if is_fetching && group_members.is_empty() {
@@ -2245,12 +2213,7 @@ impl ZaloGuiApp {
                                             .stroke(Stroke::new(1.0_f32, pal.primary))
                                             .rounding(Rounding::same(6.0));
                                             if ui.add(load_btn).clicked() {
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ = tx.send(WorkerCmd::FetchGroupMembers {
-                                                        group_id: d_id.clone(),
-                                                    });
-                                                }
-                                                self.fetching_group_members.insert(d_id.clone());
+                                                self.fetch_group_members_once(d_id);
                                             }
                                         } else {
                                             if group_members.len() > 5 {
@@ -2819,15 +2782,8 @@ impl ZaloGuiApp {
                             });
                         }
                     }
-                    if is_group
-                        && !self.group_members_map.contains_key(&thread_id)
-                        && self.fetching_group_members.insert(thread_id.clone())
-                    {
-                        if let Some(tx) = WORKER_TX.get() {
-                            let _ = tx.send(WorkerCmd::FetchGroupMembers {
-                                group_id: thread_id.clone(),
-                            });
-                        }
+                    if is_group && !self.group_members_map.contains_key(&thread_id) {
+                        self.fetch_group_members_once(&thread_id);
                     }
                     let cur_friendship = if is_group || is_cloud_thread {
                         crate::chat::FriendshipStatus::Friend
@@ -2861,6 +2817,12 @@ impl ZaloGuiApp {
                                     &self.sticker_textures,
                                     &mut self.loading_stickers,
                                 );
+                                let mut member_count = self.group_members(&thread_id).len();
+                                if is_group && member_count == 0 {
+                                    member_count = self.threads.get(self.selected_thread_index)
+                                        .and_then(|thread| thread.presentation.member_count)
+                                        .unwrap_or(0) as usize;
+                                }
                                 let cur_onl = self.user_online_map.get(&thread_id);
                                 if !is_group
                                     && cur_onl.map(|(onl, _)| *onl).unwrap_or(false)
@@ -2898,12 +2860,8 @@ impl ZaloGuiApp {
                                                 let who = self.typing_map.get(&thread_id).map(|(w, _)| w.as_str()).unwrap_or("Đang");
                                                 (format!("✍ {who} đang soạn thảo…"), pal.primary)
                                             } else if is_group {
-                                                let m_cnt = self.group_members_map.get(&thread_id)
-                                                    .map(|m| m.len())
-                                                    .or(self.threads.get(self.selected_thread_index).and_then(|t| t.presentation.member_count).map(|c| c as usize))
-                                                    .unwrap_or(0);
-                                                let txt = if m_cnt > 0 {
-                                                    format!("👥 {m_cnt} thành viên")
+                                                let txt = if member_count > 0 {
+                                                    format!("👥 {member_count} thành viên")
                                                 } else if self.fetching_group_members.contains(&thread_id) {
                                                     "👥 Đang tải thành viên…".into()
                                                 } else {
@@ -4029,11 +3987,7 @@ impl ZaloGuiApp {
                                     });
                                 }
 
-                                let members: Vec<crate::chat::SidebarMember> = self
-                                    .group_members_map
-                                    .get(&thread_id)
-                                    .cloned()
-                                    .unwrap_or_default();
+                                let members = self.group_members(&thread_id).to_vec();
                                 if members.is_empty() {
                                     // A failed/empty fetch used to be cached forever, leaving only
                                     // "@All". Retry at most every 20 s while the popover is open.
@@ -4041,14 +3995,10 @@ impl ZaloGuiApp {
                                         .mention_member_retry_at
                                         .get(&thread_id)
                                         .map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(20));
-                                    if due && self.fetching_group_members.insert(thread_id.clone()) {
+                                    if due {
                                         self.mention_member_retry_at
                                             .insert(thread_id.clone(), std::time::Instant::now());
-                                        if let Some(tx) = WORKER_TX.get() {
-                                            let _ = tx.send(WorkerCmd::FetchGroupMembers {
-                                                group_id: thread_id.clone(),
-                                            });
-                                        }
+                                        self.fetch_group_members_once(&thread_id);
                                     }
                                 }
                                 let pool = if members.is_empty() {

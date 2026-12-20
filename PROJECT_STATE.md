@@ -17,7 +17,9 @@
 - [ ] BUG-03/04: mã đã vá, kiểm thử layout giả đạt. Còn đo CPU, GPU và RAM trên hai bản Windows release cùng điều kiện.
 - [ ] PC01-01/PC02-01: đã vá vùng vẽ khi tải bù và yêu cầu thumbnail ngoài vùng nhìn thấy. Còn benchmark đổi chat bằng EXE Release và xác nhận tài khoản thật.
 - [ ] PC02-02/03/05/06: yêu cầu ảnh đã có đường phục hồi tự động và khóa xem trước chung. Còn xác nhận lại bằng tài khoản thật và đo đổi chat 30 lần trên Release.
-- **Kiểm thử Windows:** `cargo test --locked --offline --lib` đạt 531, lỗi 0, bỏ qua 3.
+- [ ] SYNC-02–06: cache thành viên, trạng thái đọc/ghim, ghi lịch sử và Kho đã có bản vá. Còn kiểm tra hai thiết bị và đo trước–sau.
+- [ ] SYNC-07: tin gửi đã xác nhận được giữ khi làm mới trên Android. Còn kiểm trên APK và tài khoản thử.
+- **Kiểm thử:** Windows đạt 538, lỗi 0, bỏ qua 3. Rust Android đạt 8 ca hội thoại gần đây và Java đạt 2 ca hòa giải tin trên máy phát triển.
 - [ ] Android: nghiệm thu dữ liệu mẫu trước, sau đó kiểm thử tài khoản và thiết bị thật trong đợt riêng.
 
 ## QUY TẮC

@@ -31,6 +31,7 @@ mod composer_tools;
 mod doc_preview_ui;
 mod emoji_input;
 mod group_polls;
+mod thread_state;
 mod hidden_chat;
 mod icons;
 mod incoming;
@@ -273,8 +274,12 @@ pub enum GuiEvent {
         keyword: String,
         items: Vec<crate::chat::StickerItem>,
     },
-    LinkPreviewReady(crate::chat::LinkMetadata),
+    LinkPreviewReady {
+        owner_uid: String,
+        meta: crate::chat::LinkMetadata,
+    },
     GroupMembersLoaded {
+        owner_uid: String,
         group_id: String,
         members: Vec<crate::chat::SidebarMember>,
     },
@@ -372,7 +377,23 @@ pub enum GuiEvent {
     },
     UpdateAppliedAndRestarting(String),
     MuteSnapshotSynced(HashMap<String, i64>),
-    PinnedSnapshotSynced(Vec<String>),
+    PinnedSnapshotSynced {
+        owner_uid: String,
+        requested_at: std::time::Instant,
+        pins: Vec<String>,
+    },
+    ManualUnreadSnapshotSynced {
+        owner_uid: String,
+        requested_at: std::time::Instant,
+        marks: Vec<crate::unread::ManualUnreadMark>,
+    },
+    ThreadStateChanged {
+        owner_uid: String,
+        request_id: u64,
+        thread_id: String,
+        change: thread_state::ThreadChange,
+        confirmed: bool,
+    },
     MuteEventsReceived(Vec<crate::chat::MuteControlEvent>),
     PhoneSyncProgress {
         account_uin: String,
@@ -830,8 +851,6 @@ struct MemberLookupMaps {
 
 struct MemberLookupCache {
     thread_id: String,
-    threads_len: usize,
-    members_len: usize,
     maps: std::rc::Rc<MemberLookupMaps>,
 }
 
@@ -1141,6 +1160,10 @@ pub struct ZaloGuiApp {
     history_reached_start: HashSet<String>,
     force_scroll_to_bottom: bool,
     member_lookup_cache: Option<MemberLookupCache>,
+    thread_state_sync: thread_state::ThreadStateSync,
+    thread_events_in_progress: bool,
+    thread_persist_pending: bool,
+    shared_archive_cache: Option<(String, usize, std::rc::Rc<workspace::SharedArchive>)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1568,6 +1591,10 @@ impl ZaloGuiApp {
             history_reached_start: HashSet::new(),
             force_scroll_to_bottom: false,
             member_lookup_cache: None,
+            thread_state_sync: Default::default(),
+            thread_events_in_progress: false,
+            thread_persist_pending: false,
+            shared_archive_cache: None,
         };
         let mut app = app;
         let _ = app.reload_custom_sticker_packs();
@@ -1667,31 +1694,52 @@ impl ZaloGuiApp {
     /// socket control events (`pin_message` / `unpin_topic`) instead.
     fn maybe_refresh_board_pins(&mut self) {}
 
-    fn persist_threads_async(&self) {
+    fn persist_threads_async(&mut self) {
+        self.shared_archive_cache = None;
+        self.member_lookup_cache = None;
+        self.thread_persist_pending = true;
+        if !self.thread_events_in_progress {
+            self.flush_thread_persist();
+        }
+    }
+
+    fn flush_thread_persist(&mut self) {
+        if !std::mem::take(&mut self.thread_persist_pending) {
+            return;
+        }
         self.publish_known_threads();
-        let snapshot = self.threads.clone();
         if let Some(wtx) = WORKER_TX.get() {
-            let _ = wtx.send(WorkerCmd::PersistThreads(snapshot));
+            let _ = wtx.send(WorkerCmd::PersistThreads {
+                owner_uid: self.user_uin.clone(),
+                threads: self.threads.clone(),
+            });
+        }
+    }
+
+    fn group_members(&self, thread_id: &str) -> &[crate::chat::SidebarMember] {
+        self.group_members_map.get(thread_id)
+            .filter(|members| !members.is_empty())
+            .or_else(|| self.threads.get(self.selected_thread_index)
+                .filter(|thread| thread.id == thread_id)
+                .map(|thread| &thread.presentation.members))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn fetch_group_members_once(&mut self, thread_id: &str) {
+        if self.fetching_group_members.contains(thread_id) {
+            return;
+        }
+        if WORKER_TX.get().is_some_and(|tx| tx.send(WorkerCmd::FetchGroupMembers {
+            group_id: thread_id.to_owned(),
+        }).is_ok()) {
+            self.fetching_group_members.insert(thread_id.to_owned());
         }
     }
 
     fn cached_group_member_maps(&mut self, thread_id: &str) -> std::rc::Rc<MemberLookupMaps> {
-        let threads_len = self.threads.len();
-        let members_len = self
-            .group_members_map
-            .get(thread_id)
-            .map(Vec::len)
-            .unwrap_or_else(|| {
-                self.threads
-                    .get(self.selected_thread_index)
-                    .map(|t| t.presentation.members.len())
-                    .unwrap_or(0)
-            });
         if let Some(cache) = &self.member_lookup_cache {
-            if cache.thread_id == thread_id
-                && cache.threads_len == threads_len
-                && cache.members_len == members_len
-            {
+            if cache.thread_id == thread_id {
                 return std::rc::Rc::clone(&cache.maps);
             }
         }
@@ -1706,14 +1754,7 @@ impl ZaloGuiApp {
             }
             names.insert(th.id.clone(), th.name.clone());
         }
-        let empty_vec = Vec::new();
-        let members = self.group_members_map.get(thread_id).unwrap_or_else(|| {
-            self.threads
-                .get(self.selected_thread_index)
-                .map(|t| &t.presentation.members)
-                .unwrap_or(&empty_vec)
-        });
-        for m in members {
+        for m in self.group_members(thread_id) {
             if let Some(ref ava) = m.avatar {
                 if !ava.is_empty() {
                     avas.insert(m.id.clone(), ava.clone());
@@ -1730,14 +1771,13 @@ impl ZaloGuiApp {
         });
         self.member_lookup_cache = Some(MemberLookupCache {
             thread_id: thread_id.to_owned(),
-            threads_len,
-            members_len,
             maps: std::rc::Rc::clone(&maps),
         });
         maps
     }
 
     fn check_events(&mut self, ctx: &egui::Context) {
+        self.thread_events_in_progress = true;
         let mut image_uploads = 0;
         let mut avatar_uploads = 0;
         let event_frame_start = std::time::Instant::now();
@@ -2059,6 +2099,7 @@ impl ZaloGuiApp {
                                     },
                                 );
                                 if viewing && self.unread_counts.remove(&existing.id).is_some() {
+                                    self.thread_state_sync.consumed_arrivals(&existing.id);
                                     let total: usize = self.unread_counts.values().sum();
                                     let title = if total == 0 {
                                         crate::APP_DISPLAY_NAME.to_owned()
@@ -2192,6 +2233,8 @@ impl ZaloGuiApp {
                             }
                         }
                         crate::chat::deduplicate_threads(&mut self.threads, Some(&live_ids));
+                        self.thread_state_sync.apply_pins(&mut self.threads);
+                        self.thread_state_sync.apply_manual_marks(&mut self.threads);
 
                         // Restore selected thread by exact `id` first so contacts sharing the
                         // same Zalo display name never jump to each other's chat window (#63).
@@ -2863,7 +2906,10 @@ impl ZaloGuiApp {
                     self.composer_sticker_loading.remove(&keyword);
                     self.composer_sticker_cache.insert(keyword, items);
                 }
-                GuiEvent::LinkPreviewReady(meta) => {
+                GuiEvent::LinkPreviewReady { owner_uid, meta } => {
+                    if !self.is_logged_in || owner_uid != self.user_uin {
+                        continue;
+                    }
                     self.loading_link_previews.remove(&meta.url);
                     if !meta.thumb.is_empty() {
                         let key = format!("thumb_{}", crate::crypto::md5_hex(&meta.thumb));
@@ -2879,58 +2925,17 @@ impl ZaloGuiApp {
                             }
                         }
                     }
-                    let mut updated_any = false;
-                    for t in &mut self.threads {
-                        for m in &mut t.messages {
-                            let matches_url = m.link_url.as_deref() == Some(meta.url.as_str())
-                                || crate::chat::extract_first_url(&m.text).as_deref()
-                                    == Some(meta.url.as_str());
-                            if matches_url {
-                                if m.link_url.is_none() {
-                                    m.link_url = Some(meta.url.clone());
-                                    updated_any = true;
-                                }
-                                if (m.link_title.is_none()
-                                    || m.link_title.as_deref() == Some(meta.url.as_str()))
-                                    && !meta.title.is_empty()
-                                {
-                                    m.link_title = Some(meta.title.clone());
-                                    updated_any = true;
-                                }
-                                if m.link_desc.is_none() && !meta.desc.is_empty() {
-                                    m.link_desc = Some(meta.desc.clone());
-                                    updated_any = true;
-                                }
-                                let old_thumb_expired = m
-                                    .link_thumb
-                                    .as_deref()
-                                    .map(|th| {
-                                        th.is_empty()
-                                            || (th.contains("zpcloud.zdn.vn")
-                                                && !self.sticker_textures.contains_key(&format!(
-                                                    "thumb_{}",
-                                                    crate::crypto::md5_hex(th)
-                                                )))
-                                    })
-                                    .unwrap_or(true);
-                                if old_thumb_expired && !meta.thumb.is_empty() {
-                                    m.link_thumb = Some(meta.thumb.clone());
-                                    updated_any = true;
-                                }
-                                if m.link_src.is_none() && !meta.src.is_empty() {
-                                    m.link_src = Some(meta.src.clone());
-                                    updated_any = true;
-                                }
-                            }
-                        }
-                    }
                     self.link_metadata_cache.insert(meta.url.clone(), meta);
-                    if updated_any {
-                        self.persist_threads_async();
-                    }
                 }
-                GuiEvent::GroupMembersLoaded { group_id, members } => {
+                GuiEvent::GroupMembersLoaded { owner_uid, group_id, members } => {
+                    if !self.is_logged_in || owner_uid != self.user_uin {
+                        continue;
+                    }
                     self.fetching_group_members.remove(&group_id);
+                    if members.is_empty() {
+                        self.group_members_map.entry(group_id).or_default();
+                        continue;
+                    }
                     for m in &members {
                         if let Some(ref ava_url) = m.avatar {
                             if ava_url.starts_with("http") {
@@ -2959,6 +2964,7 @@ impl ZaloGuiApp {
                         t.presentation.member_count = Some(members.len() as u64);
                     }
                     self.group_members_map.insert(group_id, members);
+                    self.persist_threads_async();
                 }
                 GuiEvent::FriendStatusChecked {
                     user_id,
@@ -3259,23 +3265,28 @@ impl ZaloGuiApp {
                     }
                     self.persist_threads_async();
                 }
-                GuiEvent::PinnedSnapshotSynced(pinned_ids) => {
-                    for pid in &pinned_ids {
-                        let clean = pid
-                            .trim_start_matches("group_")
-                            .trim_start_matches('g')
-                            .trim_start_matches('G')
-                            .trim_start_matches('u')
-                            .trim_start_matches('U')
-                            .trim()
-                            .to_string();
-                        if !clean.is_empty() && !self.settings.pinned_threads.contains(&clean) {
-                            self.settings.pinned_threads.push(clean);
+                GuiEvent::PinnedSnapshotSynced { owner_uid, requested_at, pins } => {
+                    if self.is_logged_in && owner_uid == self.user_uin
+                        && self.thread_state_sync.accept_pins(requested_at, pins)
+                    {
+                        if self.thread_state_sync.apply_pins(&mut self.threads) {
+                            self.persist_threads_async();
                         }
                     }
-                    crate::chat::apply_pinned_threads(&mut self.threads, &pinned_ids);
-                    self.settings.save();
-                    self.persist_threads_async();
+                }
+                GuiEvent::ManualUnreadSnapshotSynced { owner_uid, requested_at, marks } => {
+                    if self.is_logged_in && owner_uid == self.user_uin
+                        && self.thread_state_sync.accept_manual_marks(requested_at, marks)
+                    {
+                        if self.thread_state_sync.apply_manual_marks(&mut self.threads) {
+                            self.persist_threads_async();
+                        }
+                    }
+                }
+                GuiEvent::ThreadStateChanged { owner_uid, request_id, thread_id, change, confirmed } => {
+                    if self.is_logged_in && owner_uid == self.user_uin {
+                        self.finish_thread_change(ctx, &thread_id, request_id, change, confirmed);
+                    }
                 }
                 GuiEvent::MuteEventsReceived(events) => {
                     let mut changed = false;
@@ -3356,39 +3367,15 @@ impl ZaloGuiApp {
                     self.phone_sync_progress = 0.0;
                     if !threads.is_empty() {
                         for nt in threads {
-                            let is_pinned = nt.presentation.pinned
-                                || self.settings.pinned_threads.contains(&nt.id)
-                                || crate::chat::is_pinned_in_list(
-                                    &nt.id,
-                                    nt.is_group,
-                                    &self.settings.pinned_threads,
-                                );
-                            if is_pinned {
-                                let clean = nt
-                                    .id
-                                    .trim_start_matches("group_")
-                                    .trim_start_matches('g')
-                                    .trim_start_matches('G')
-                                    .trim_start_matches('u')
-                                    .trim_start_matches('U')
-                                    .trim()
-                                    .to_string();
-                                if !clean.is_empty()
-                                    && !self.settings.pinned_threads.contains(&clean)
-                                {
-                                    self.settings.pinned_threads.push(clean);
-                                }
-                            }
                             if let Some(existing) = self.threads.iter_mut().find(|t| t.id == nt.id)
                             {
                                 crate::chat::merge_thread_into(existing, nt, true);
-                                if is_pinned {
-                                    existing.presentation.pinned = true;
-                                }
                             } else if !nt.id.is_empty() && nt.id != "0" {
                                 self.threads.push(nt);
                             }
                         }
+                        self.thread_state_sync.apply_pins(&mut self.threads);
+                        self.thread_state_sync.apply_manual_marks(&mut self.threads);
                         self.settings.save();
                         self.persist_threads_async();
                     }
@@ -3548,6 +3535,8 @@ impl ZaloGuiApp {
             }
         }
         self.pending_gui_event = deferred;
+        self.thread_events_in_progress = false;
+        self.flush_thread_persist();
     }
 }
 
@@ -3987,9 +3976,14 @@ impl ZaloGuiApp {
 
     fn render_custom_title_bar(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let total_unread: usize = self.unread_counts.values().sum();
+        let total_unread = self.total_unread_count();
         if self.last_synced_icon_unread != Some(total_unread) {
             self.last_synced_icon_unread = Some(total_unread);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(if total_unread == 0 {
+                crate::APP_DISPLAY_NAME.to_owned()
+            } else {
+                format!("({total_unread}) {}", crate::APP_DISPLAY_NAME)
+            }));
             if let Some(icon) = crate::gui::theme::load_app_icon_with_badge(total_unread) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(icon))));
             }
@@ -4527,6 +4521,16 @@ impl ZaloGuiApp {
     }
 
     fn reset_account_editors(&mut self) {
+        self.thread_state_sync.reset();
+        self.link_metadata_cache.clear();
+        self.loading_link_previews.clear();
+        self.thread_persist_pending = false;
+        self.shared_archive_cache = None;
+        self.member_lookup_cache = None;
+        self.group_members_map.clear();
+        self.fetching_group_members.clear();
+        self.mention_member_retry_at.clear();
+        self.unread_counts.clear();
         self.own_profile.close();
         self.group_poll.reset();
         self.contact_card_picker = None;
@@ -4825,6 +4829,50 @@ impl ZaloGuiApp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn renamed_member_updates_cached_lookup_without_changing_member_count() {
+        let ctx = super::egui::Context::default();
+        let mut app = super::ZaloGuiApp::test_stub(&ctx);
+        app.is_logged_in = true;
+        app.user_uin = "owner".into();
+        let group = "group_test";
+        app.threads.push(super::Thread { id: group.into(), is_group: true, ..Default::default() });
+        let member = |name: &str, avatar: &str| crate::chat::SidebarMember {
+            id: "member".into(), name: name.into(), avatar: Some(avatar.into()), role: String::new(),
+        };
+        app.group_members_map.insert(group.into(), vec![member("Tên cũ", "old.png")]);
+        let first = app.cached_group_member_maps(group);
+        assert!(std::rc::Rc::ptr_eq(&first, &app.cached_group_member_maps(group)));
+        let _ = app.event_tx.send(super::GuiEvent::GroupMembersLoaded {
+            owner_uid: "owner".into(), group_id: group.into(), members: vec![member("Tên mới", "new.png")],
+        });
+        let _ = ctx.run(super::egui::RawInput::default(), |ctx| app.check_events(ctx));
+        let second = app.cached_group_member_maps(group);
+        assert_eq!(second.name_by_uid["member"], "Tên mới");
+        assert_eq!(second.avatar_by_key["member"], "new.png");
+        app.group_members_map.clear();
+        let _ = app.event_tx.send(super::GuiEvent::GroupMembersLoaded {
+            owner_uid: "owner".into(), group_id: group.into(), members: Vec::new(),
+        });
+        let _ = ctx.run(super::egui::RawInput::default(), |ctx| app.check_events(ctx));
+        assert_eq!(app.group_members(group)[0].name, "Tên mới");
+    }
+
+    #[test]
+    fn shared_archive_reuses_contents_until_history_changes() {
+        let ctx = super::egui::Context::default();
+        let mut app = super::ZaloGuiApp::test_stub(&ctx);
+        app.threads.push(super::Thread {
+            id: "room".into(), messages: vec![super::ChatMessage { id: "1".into(), ..Default::default() }],
+            ..Default::default()
+        });
+        let first = app.shared_archive_for("room");
+        assert!(std::rc::Rc::ptr_eq(&first, &app.shared_archive_for("room")));
+        app.threads[0].messages[0].text = "https://example.invalid".into();
+        app.persist_threads_async();
+        assert!(!std::rc::Rc::ptr_eq(&first, &app.shared_archive_for("room")));
+    }
+
     use super::{is_newer_semver, phone_sync_completion_message, video_position_seconds};
 
     #[test]

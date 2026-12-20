@@ -247,6 +247,13 @@ impl MessageStore {
                  last_ts = MAX(COALESCE(last_ts, 0), excluded.last_ts),
                  last_read_msg_id = CASE
                      WHEN excluded.last_read_msg_id IS NOT NULL AND excluded.last_read_msg_id != ''
+                         AND (
+                             threads.last_read_msg_id IS NULL OR threads.last_read_msg_id = ''
+                             OR threads.last_read_msg_id GLOB '*[^0-9]*'
+                             OR excluded.last_read_msg_id GLOB '*[^0-9]*'
+                             OR (length(ltrim(excluded.last_read_msg_id, '0')), ltrim(excluded.last_read_msg_id, '0'))
+                                >= (length(ltrim(threads.last_read_msg_id, '0')), ltrim(threads.last_read_msg_id, '0'))
+                         )
                      THEN excluded.last_read_msg_id
                      ELSE threads.last_read_msg_id
                  END",
@@ -267,7 +274,14 @@ impl MessageStore {
         self.conn.execute(
             "INSERT INTO threads (thread_id, last_read_msg_id)
              VALUES (?1, ?2)
-             ON CONFLICT(thread_id) DO UPDATE SET last_read_msg_id = excluded.last_read_msg_id",
+             ON CONFLICT(thread_id) DO UPDATE SET last_read_msg_id = excluded.last_read_msg_id
+             WHERE excluded.last_read_msg_id != '' AND (
+                 threads.last_read_msg_id IS NULL OR threads.last_read_msg_id = ''
+                 OR threads.last_read_msg_id GLOB '*[^0-9]*'
+                 OR excluded.last_read_msg_id GLOB '*[^0-9]*'
+                 OR (length(ltrim(excluded.last_read_msg_id, '0')), ltrim(excluded.last_read_msg_id, '0'))
+                    >= (length(ltrim(threads.last_read_msg_id, '0')), ltrim(threads.last_read_msg_id, '0'))
+             )",
             params![thread_id, last_msg_id],
         )?;
         Ok(())
@@ -1942,6 +1956,22 @@ mod tests {
         // Explicit new read-point updates.
         store.set_thread_read("t1", "msg-200").unwrap();
         assert_eq!(store.all_threads().unwrap()[0].last_read_msg_id, "msg-200");
+    }
+
+    #[test]
+    fn numeric_read_point_survives_out_of_order_writes() {
+        let mut store = MessageStore::open(":memory:").unwrap();
+        let newest = "99999999999999999999999";
+        store.set_thread_read("t1", newest).unwrap();
+        store.set_thread_read("t1", "0009").unwrap();
+        store.upsert_thread(&StoredThread {
+            thread_id: "t1".into(),
+            name: "Group".into(),
+            is_group: true,
+            last_ts: 1,
+            last_read_msg_id: "99999999999999999999998".into(),
+        }).unwrap();
+        assert_eq!(store.all_threads().unwrap()[0].last_read_msg_id, newest);
     }
 
     #[test]

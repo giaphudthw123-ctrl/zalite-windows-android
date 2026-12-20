@@ -7616,10 +7616,12 @@ impl ZaloGuiApp {
         if let Some(cached) = self.link_metadata_cache.get(&url).cloned() {
             return Some(cached);
         }
-        if self.loading_link_previews.insert(url.clone()) {
-            if let Some(tx) = WORKER_TX.get() {
-                let _ = tx.send(WorkerCmd::ParseLinkPreview { url: url.clone() });
-            }
+        if !self.loading_link_previews.contains(&url)
+            && WORKER_TX.get().is_some_and(|tx| tx.send(WorkerCmd::ParseLinkPreview {
+                owner_uid: self.user_uin.clone(), url: url.clone(),
+            }).is_ok())
+        {
+            self.loading_link_previews.insert(url.clone());
         }
         let domain = url
             .split("://")

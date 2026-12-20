@@ -37,8 +37,11 @@ final class MobileShell {
     void setRecentLoading(boolean loading) { recentLoading=loading;if(selected==0&&!inConversation&&body!=null)select(0); }
     void acceptRecent(org.json.JSONObject data,boolean isDemo) {
         String account=data.optString("account");
+        boolean sameAccount=!isDemo&&!demo&&!account.isEmpty()&&account.equals(conversationAccount);
         if(!isDemo&&!account.equals(conversationAccount)){drafts.clear();gifDrafts.clear();conversationAccount=account;}
-        conversations=data.optJSONArray("conversations");if(conversations==null)conversations=new org.json.JSONArray();
+        org.json.JSONArray incoming=data.optJSONArray("conversations");
+        if(incoming==null)incoming=new org.json.JSONArray();
+        conversations=sameAccount?RecentConversationMerge.merge(conversations,incoming):incoming;
         demo=isDemo;limited=data.optBoolean("limited");
         if((selected==0||selected==1)&&!inConversation&&body!=null)select(selected);
     }
@@ -284,7 +287,29 @@ final class MobileShell {
                 send.setEnabled(true);gif.setEnabled(true);quick.setEnabled(true);removeGif.setEnabled(true);String phase=value.optString("phase");result.setText(value.optString("message",SendStatus.describe(phase)));
                 boolean samePhoto=selectedGif==null||value.optString("kind").equals("gif")&&selectedGif.id.equals(value.optString("photo_hash"));
                 if((phase.equals("accepted")||phase.equals("local_demo"))&&demo==demoChat&&conversationAccount.equals(account)&&samePhoto){
-                    try{org.json.JSONArray list=entry.optJSONArray("messages");if(list==null){list=new org.json.JSONArray();entry.put("messages",list);}long now=System.currentTimeMillis();org.json.JSONObject message=new org.json.JSONObject().put("id",value.optString("ticket")).put("text",content).put("ts",now).put("outgoing",true).put("send_state",phase);if(selectedGif!=null){message.put("gif_id",selectedGif.id).put("gif_name",selectedGif.name);GifChoice current=gifDrafts.get(key);if(current==selectedGif)gifDrafts.remove(key);}list.put(message);while(list.length()>100){list.remove(0);limited=true;}entry.put("ts",now);if(drafts.getOrDefault(key,"").equals(content)&&(gifDrafts.get(key)==null||gifDrafts.get(key)==selectedGif)){drafts.remove(key);if(composition==composerGeneration)input.setText("");}if(inConversation&&activeConversationKey.equals(key))openConversation(entry);}catch(org.json.JSONException error){result.setText("Đã nhận kết quả nhưng không cập nhật được phần xem trước.");}
+                    try {
+                        String ticket=value.optString("ticket");
+                        org.json.JSONObject message=new org.json.JSONObject()
+                                .put("id",ticket).put("client_id",ticket).put("text",content)
+                                .put("ts",System.currentTimeMillis()).put("outgoing",true)
+                                .put("send_state",phase);
+                        if (selectedGif!=null) {
+                            message.put("gif_id",selectedGif.id).put("gif_name",selectedGif.name);
+                            if (gifDrafts.get(key)==selectedGif) gifDrafts.remove(key);
+                        }
+                        org.json.JSONObject current=RecentConversationMerge.find(conversations,key);
+                        org.json.JSONArray previous=current==null?null:current.optJSONArray("messages");
+                        if (previous!=null && previous.length()>=100) limited=true;
+                        current=RecentConversationMerge.appendReceipt(conversations,entry,message);
+                        if (drafts.getOrDefault(key,"").equals(content)
+                                && (gifDrafts.get(key)==null||gifDrafts.get(key)==selectedGif)) {
+                            drafts.remove(key);
+                            if (composition==composerGeneration) input.setText("");
+                        }
+                        if (inConversation&&activeConversationKey.equals(key)) openConversation(current);
+                    } catch (org.json.JSONException error) {
+                        result.setText("Đã nhận kết quả nhưng không cập nhật được phần xem trước.");
+                    }
                 }
             };
             if(selectedGif!=null)sends.requestPhoto(account,entry.optString("id"),entry.optBoolean("group"),entry.optString("name"),content,selectedGif,demoChat,completed);

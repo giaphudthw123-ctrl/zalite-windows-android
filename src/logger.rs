@@ -66,6 +66,16 @@ pub fn is_dev_mode() -> bool {
     LOGGER.lock().map(|s| s.dev_mode).unwrap_or(false)
 }
 
+fn utc_time_label() -> String {
+    let now = crate::login::unix_now();
+    format!(
+        "{:02}:{:02}:{:02}",
+        (now / 3600) % 24,
+        (now / 60) % 60,
+        now % 60
+    )
+}
+
 pub fn log_request(
     method: &str,
     url: &str,
@@ -78,13 +88,7 @@ pub fn log_request(
     if !is_dev_mode() {
         return;
     }
-    let now = crate::login::unix_now();
-    let time_str = format!(
-        "{:02}:{:02}:{:02}",
-        (now / 3600) % 24,
-        (now / 60) % 60,
-        now % 60
-    );
+    let time_str = utc_time_label();
 
     let is_error = status.map(|s| s >= 400).unwrap_or(false) || error_msg.is_some();
     let safe_url = url.split('?').next().unwrap_or("[invalid URL]");
@@ -130,7 +134,7 @@ pub fn log_download(category: &'static str, status: u16, bytes: usize, latency_m
     let id = state.counter;
     state.entries.push(LogEntry {
         id,
-        timestamp: chrono::Utc::now().format("%H:%M:%S").to_string(),
+        timestamp: utc_time_label(),
         method: "GET".into(),
         url: category.into(),
         status: Some(status),

@@ -60,6 +60,27 @@ fn persist_app_settings(path: &std::path::Path, json: &str) -> std::io::Result<(
     std::fs::write(path, json)
 }
 
+async fn sync_thread_metadata(session: &Session, tx: &GuiTx) {
+    let Some(login) = session.login.as_ref() else { return; };
+    let requested_at = std::time::Instant::now();
+    let (pins, unread) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(10), crate::chat::get_pinned(session)),
+        tokio::time::timeout(Duration::from_secs(10), crate::unread::fetch_manual_unread_marks(session)),
+    );
+    if let Ok(Ok(response)) = pins {
+        if let Some(pins) = super::thread_state::confirmed_pin_list(&response) {
+            let _ = tx.send(GuiEvent::PinnedSnapshotSynced {
+                owner_uid: login.uin.clone(), requested_at, pins,
+            });
+        }
+    }
+    if let Ok(Ok(marks)) = unread {
+        let _ = tx.send(GuiEvent::ManualUnreadSnapshotSynced {
+            owner_uid: login.uin.clone(), requested_at, marks,
+        });
+    }
+}
+
 async fn prepare_app_quit(path: std::path::PathBuf, json: String, tx: &GuiTx) {
     let saved = tokio::task::spawn_blocking(move || persist_app_settings(&path, &json)).await;
     let _ = tx.send(GuiEvent::AppQuitPrepared(matches!(saved, Ok(Ok(())))));
@@ -378,6 +399,7 @@ pub enum WorkerCmd {
         keyword: String,
     },
     ParseLinkPreview {
+        owner_uid: String,
         url: String,
     },
     LookupPhone {
@@ -430,7 +452,15 @@ pub enum WorkerCmd {
         user_id: String,
         user_name: String,
     },
-    PersistThreads(Vec<Thread>),
+    PersistThreads {
+        owner_uid: String,
+        threads: Vec<Thread>,
+    },
+    RecordThreadRead {
+        owner_uid: String,
+        thread_id: String,
+        message_id: String,
+    },
     CheckForUpdates {
         silent: bool,
     },
@@ -444,10 +474,12 @@ pub enum WorkerCmd {
     /// Delete local message data (`zalo_history.db` + `threads_cache.json`) without
     /// touching credentials. Separate from [`WorkerCmd::Logout`] by design (#21).
     WipeLocalData,
-    PinThread {
+    ChangeThreadState {
+        owner_uid: String,
+        request_id: u64,
         thread_id: String,
         is_group: bool,
-        pin: bool,
+        change: super::thread_state::ThreadChange,
     },
     /// Reload pinned board items for one conversation (server is the source of truth).
     RefreshBoardPins {
@@ -462,11 +494,6 @@ pub enum WorkerCmd {
         pin: bool,
         /// Board topic id, required to unpin a previously pinned message.
         topic_id: String,
-    },
-    MarkThreadUnread {
-        thread_id: String,
-        is_group: bool,
-        unread: bool,
     },
     MuteThread {
         thread_id: String,
@@ -1354,7 +1381,10 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 }
                             });
                         }
-                        WorkerCmd::PersistThreads(threads_snapshot) => {
+                        WorkerCmd::PersistThreads { owner_uid, threads: threads_snapshot } => {
+                            if !session.lock().await.login.as_ref().is_some_and(|login| login.uin == owner_uid) {
+                                continue;
+                            }
                             // Keep snapshots ordered with Saved mutations and account-file switches.
                             let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                                 let mut store = crate::store::MessageStore::open("zalo_history.db")?;
@@ -1364,6 +1394,18 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             }).await;
                             if !matches!(result, Ok(Ok(()))) {
                                 let _ = gui_tx.send(GuiEvent::StatusUpdate("Không thể lưu lịch sử trên máy.".into()));
+                            }
+                        }
+                        WorkerCmd::RecordThreadRead { owner_uid, thread_id, message_id } => {
+                            if !session.lock().await.login.as_ref().is_some_and(|login| login.uin == owner_uid) {
+                                continue;
+                            }
+                            let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                                let mut store = crate::store::MessageStore::open("zalo_history.db")?;
+                                store.set_thread_read(&thread_id, &message_id)
+                            }).await;
+                            if !matches!(result, Ok(Ok(()))) {
+                                let _ = gui_tx.send(GuiEvent::StatusUpdate("Không thể lưu mốc đã đọc trên máy.".into()));
                             }
                         }
                         WorkerCmd::Logout => {
@@ -1534,31 +1576,31 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 }
                             });
                         }
-                        WorkerCmd::PinThread {
+                        WorkerCmd::ChangeThreadState {
+                            owner_uid,
+                            request_id,
                             thread_id,
                             is_group,
-                            pin,
+                            change,
                         } => {
-                            let session_clone = session.clone();
+                            let request = session.lock().await.clone();
+                            let live = session.clone();
+                            let tx = gui_tx.clone();
                             tokio::spawn(async move {
-                                let s = session_clone.lock().await.clone();
-                                let _ = crate::chat::update_pinned_conversation(
-                                    &s, &thread_id, is_group, pin,
-                                )
-                                .await;
-                            });
-                        }
-                        WorkerCmd::MarkThreadUnread {
-                            thread_id,
-                            is_group,
-                            unread,
-                        } => {
-                            let session_clone = session.clone();
-                            tokio::spawn(async move {
-                                let s = session_clone.lock().await.clone();
-                                let _ =
-                                    crate::chat::set_unread_mark(&s, &thread_id, is_group, unread)
-                                        .await;
+                                use super::thread_state::ThreadChange;
+                                if !request.login.as_ref().is_some_and(|login| login.uin == owner_uid) {
+                                    return;
+                                }
+                                let response = tokio::time::timeout(Duration::from_secs(20), async {
+                                    match change {
+                                        ThreadChange::Pin(pin) => crate::chat::update_pinned_conversation(&request, &thread_id, is_group, pin).await,
+                                        ThreadChange::Unread(unread) => crate::chat::set_unread_mark(&request, &thread_id, is_group, unread).await,
+                                    }
+                                }).await;
+                                if same_active_login(&*live.lock().await, &request) {
+                                    let confirmed = matches!(response, Ok(Ok(ref value)) if super::thread_state::confirmed_response(value));
+                                    let _ = tx.send(GuiEvent::ThreadStateChanged { owner_uid, request_id, thread_id, change, confirmed });
+                                }
                             });
                         }
                         WorkerCmd::MuteThread {
@@ -1876,11 +1918,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                                 );
                                                             }
                                                         }
-                                                        if let Ok(pinned_resp) = crate::chat::get_pinned(&s).await {
-                                                            let pids = crate::chat::parse_pinned_conversations(&pinned_resp);
-                                                            crate::chat::apply_pinned_threads(&mut list, &pids);
-                                                            let _ = gui_tx_clone.send(GuiEvent::PinnedSnapshotSynced(pids));
-                                                        }
+                                                        let metadata_session = s.clone();
+                                                        let metadata_tx = gui_tx_clone.clone();
+                                                        tokio::spawn(async move {
+                                                            sync_thread_metadata(&metadata_session, &metadata_tx).await;
+                                                        });
                                                         let sync_snapshot = list.clone();
                                                         let _ = gui_tx_clone
                                                             .send(GuiEvent::ThreadsHydrated(list));
@@ -2069,11 +2111,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 .send(GuiEvent::MuteSnapshotSynced(mute_map));
                                         }
                                     }
-                                    if let Ok(pinned_resp) = crate::chat::get_pinned(&s).await {
-                                        let pids = crate::chat::parse_pinned_conversations(&pinned_resp);
-                                        crate::chat::apply_pinned_threads(&mut list, &pids);
-                                        let _ = gui_tx_clone.send(GuiEvent::PinnedSnapshotSynced(pids));
-                                    }
+                                    let metadata_session = s.clone();
+                                    let metadata_tx = gui_tx_clone.clone();
+                                    tokio::spawn(async move {
+                                        sync_thread_metadata(&metadata_session, &metadata_tx).await;
+                                    });
                                     let total_msgs: usize =
                                         list.iter().map(|t| t.messages.len()).sum();
                                     let n_threads = list.len();
@@ -2578,8 +2620,12 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             thumb: String::new(),
                                             src: "Liên kết".into(),
                                         });
-                                    let _ =
-                                        gui_tx_clone.send(GuiEvent::LinkPreviewReady(meta.clone()));
+                                    if let Some(login) = &s.login {
+                                        let _ = gui_tx_clone.send(GuiEvent::LinkPreviewReady {
+                                            owner_uid: login.uin.clone(),
+                                            meta: meta.clone(),
+                                        });
+                                    }
                                     match crate::chat::send_link_message_with_client_id(
                                         &s, &to_id, &text, &meta, is_group, client_id)
                                     .await
@@ -3438,16 +3484,18 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 ctx_clone.request_repaint();
                             });
                         }
-                        WorkerCmd::ParseLinkPreview { url } => {
-                            let session_clone = session.clone();
+                        WorkerCmd::ParseLinkPreview { owner_uid, url } => {
+                            let s = session.lock().await.clone();
                             let gui_tx_clone = gui_tx.clone();
-                            let ctx_clone = egui_ctx.clone();
                             tokio::spawn(async move {
-                                let s = session_clone.lock().await.clone();
-                                if let Ok(meta) = crate::chat::parse_link_metadata(&s, &url).await {
-                                    let _ = gui_tx_clone.send(GuiEvent::LinkPreviewReady(meta));
-                                    ctx_clone.request_repaint();
+                                if !s.login.as_ref().is_some_and(|login| login.uin == owner_uid) {
+                                    return;
                                 }
+                                let meta = crate::chat::parse_link_metadata(&s, &url).await
+                                    .unwrap_or_else(|_| crate::chat::LinkMetadata {
+                                        title: url.clone(), url, ..Default::default()
+                                    });
+                                let _ = gui_tx_clone.send(GuiEvent::LinkPreviewReady { owner_uid, meta });
                             });
                         }
                         WorkerCmd::PickAndSendAttachment {
@@ -4237,11 +4285,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             });
                         }
                         WorkerCmd::FetchGroupMembers { group_id } => {
-                            let session_clone = session.clone();
                             let gui_tx_clone = gui_tx.clone();
                             let ctx_clone = egui_ctx.clone();
+                            let s = session.lock().await.clone();
                             tokio::spawn(async move {
-                                let s = session_clone.lock().await.clone();
+                                let Some(owner_uid) = s.login.as_ref().map(|login| login.uin.clone()) else { return; };
                                 if let Ok((info_map, _)) = crate::chat::fetch_group_profiles(&s, &[group_id.clone()]).await {
                                     if let Some(info) = info_map.get(&group_id) {
                                         let mut member_uids: Vec<String> = Vec::new();
@@ -4312,6 +4360,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             });
                                         }
                                         let _ = gui_tx_clone.send(GuiEvent::GroupMembersLoaded {
+                                            owner_uid,
                                             group_id,
                                             members,
                                         });
@@ -4320,6 +4369,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     }
                                 }
                                 let _ = gui_tx_clone.send(GuiEvent::GroupMembersLoaded {
+                                    owner_uid,
                                     group_id,
                                     members: Vec::new(),
                                 });

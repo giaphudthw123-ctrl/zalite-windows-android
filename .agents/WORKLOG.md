@@ -1412,3 +1412,9 @@ Entry template:
 - Changes: publish the previous image recovery work and record the read-only findings in `docs/verification/2026-12-20-zalite-state-consistency.md`.
 - Verification: Windows library suite passed 531 tests, with 3 ignored. The optimized photo executable reported ZaLite v0.3.10. The 30-switch Release result and a live-account photo retry were not available at handoff.
 - Status: candidate and audit ready for the existing remote fix branch.
+
+## 2026-12-20 — Reconcile ZaLite cached conversation state (agent: Codex)
+- Request: address the seven state findings, with cached member profiles, read state and pins.
+- Changes: retain the existing shared preview key for SYNC-01. Reuse member data and invalidate lookups when profiles change. Confirm read and pin commands, accept newer authoritative snapshots, batch thread writes, retain monotonic read cursors and reuse the archive projection. Reconcile confirmed Android sends by exact client ID within the account and conversation. Reuse the existing UTC formatting in the shared logger so the mobile Rust crate compiles.
+- Verification: Windows library suite passed 538 tests with 3 ignored. All 8 mobile Rust recent snapshot tests and both Android host JUnit tests passed. The patch passed the whitespace and apply checks. Live Zalo, an installed APK and a matched CPU/RAM benchmark remain open.
+- Status: source patch for the local Windows and Android checkout.
