@@ -2492,7 +2492,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 std::slice::from_ref(&t),
                                             );
                                         }
-                                        let _ = gui_tx_clone.send(GuiEvent::ThreadsHydrated(vec![t]));
+                                        let _ = gui_tx_clone.send(GuiEvent::HistoryPageLoaded(t));
                                     }
                                     if cnt <= have {
                                         let _ = gui_tx_clone.send(GuiEvent::HistoryReachedStart(group_id.clone()));

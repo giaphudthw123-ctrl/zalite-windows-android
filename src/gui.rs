@@ -57,6 +57,8 @@ mod video_tools_ui;
 #[allow(dead_code)]
 mod voice_ui;
 mod worker;
+#[cfg(feature = "ui-preview")]
+mod workload_preview;
 mod workspace;
 
 use messages::*;
@@ -152,6 +154,8 @@ pub enum GuiEvent {
     DownloadDirectoryPicked(Option<std::path::PathBuf>),
     ThreadsUpdated(Vec<Thread>),
     ThreadsHydrated(Vec<Thread>),
+    /// History loaded by an explicit timeline pagination command.
+    HistoryPageLoaded(Thread),
     HiddenChatPinChecked {
         account: String,
         request: u64,
@@ -1130,6 +1134,7 @@ pub struct ZaloGuiApp {
     event_tx: Sender<GuiEvent>,
     /// (thread id, number of newest bubbles rendered) — see `CHAT_RENDER_STEP`.
     chat_render_window: (String, usize),
+    chat_reading_history: bool,
     quote_jump: Option<QuoteJump>,
     ime_active: bool,
     ime_just_committed: bool,
@@ -1556,6 +1561,7 @@ impl ZaloGuiApp {
             appearance_save_pending,
             event_tx: tx.clone(),
             chat_render_window: (String::new(), CHAT_RENDER_STEP),
+            chat_reading_history: false,
             quote_jump: None,
             ime_active: false,
             ime_just_committed: false,
@@ -1921,13 +1927,16 @@ impl ZaloGuiApp {
                 GuiEvent::DownloadDirectoryPicked(None) => {}
                 event @ (GuiEvent::ThreadsUpdated(_)
                 | GuiEvent::ThreadsHydrated(_)
+                | GuiEvent::HistoryPageLoaded(_)
                 | GuiEvent::MessageQueuesRefreshed { .. }) => {
-                    let (updates, realtime) = match event {
+                    let (updates, realtime, history_page) = match event {
                         GuiEvent::ThreadsUpdated(threads) => (
                             incoming::coalesce(threads, &self.event_rx, &mut deferred),
                             true,
+                            false,
                         ),
-                        GuiEvent::ThreadsHydrated(threads) => (threads, false),
+                        GuiEvent::ThreadsHydrated(threads) => (threads, false, false),
+                        GuiEvent::HistoryPageLoaded(thread) => (vec![thread], false, true),
                         GuiEvent::MessageQueuesRefreshed {
                             account_uin,
                             threads,
@@ -1935,7 +1944,7 @@ impl ZaloGuiApp {
                             if account_uin != self.user_uin {
                                 continue;
                             }
-                            (threads, false)
+                            (threads, false, false)
                         }
                         _ => unreachable!(),
                     };
@@ -1995,6 +2004,20 @@ impl ZaloGuiApp {
                                     || nt.presentation.muted
                                     || nt.unread.is_muted();
                                 let old_len = existing.messages.len();
+                                let timeline_matches = existing.id == self.chat_render_window.0;
+                                let requested_page = history_page
+                                    && self.history_auto_load_inflight.as_ref().is_some_and(
+                                        |(thread, _)| thread == &existing.id,
+                                    );
+                                let keep_visible_rows = timeline_matches
+                                    && !realtime
+                                    && (requested_page || self.chat_reading_history);
+                                let first_rendered = if keep_visible_rows && self.history_prepend_anchor.is_none() {
+                                    existing.messages.get(old_len.saturating_sub(self.chat_render_window.1))
+                                        .map(|message| message.id.clone())
+                                } else {
+                                    None
+                                };
                                 let last_seen =
                                     existing.unread.last_seen_id.clone().unwrap_or_default();
                                 let hidden = incoming_hidden || existing.presentation.hidden;
@@ -2106,11 +2129,19 @@ impl ZaloGuiApp {
                                             }
                                         }
                                     }
-                                    if added > 0
-                                        && !realtime
-                                        && existing.id == self.chat_render_window.0
-                                    {
+                                    if added > 0 && keep_visible_rows {
                                         self.chat_render_window.1 += added;
+                                        if let Some(anchor) = first_rendered {
+                                            let start = existing.messages.len()
+                                                .saturating_sub(self.chat_render_window.1);
+                                            if existing.messages.get(start)
+                                                .is_some_and(|first| first.id != anchor)
+                                            {
+                                                self.history_prepend_anchor = Some((existing.id.clone(), anchor));
+                                            }
+                                        }
+                                    }
+                                    if added > 0 && timeline_matches && history_page {
                                         self.show_toast(format!("Đã tải thêm {added} tin nhắn cũ"));
                                     }
                                 }
@@ -4887,6 +4918,183 @@ mod tests {
     }
 
     #[test]
+    fn archive_queues_thumbnails_only_when_their_tiles_are_visible() {
+        let ctx = super::egui::Context::default();
+        super::setup_custom_fonts(&ctx);
+        let mut app = super::ZaloGuiApp::test_stub(&ctx);
+        app.is_logged_in = true;
+        app.info_drawer_open = true;
+        let pal = super::ThemePalette::dark();
+        pal.apply_to_ctx(&ctx);
+
+        let photos = 52;
+        let url_for = |index| format!("https://f45-zpg-r.zdn.vn/fixture/workload-{index}.jpg");
+        app.threads.push(super::Thread {
+            id: "archive-test".into(),
+            name: "Nhóm thử kho ảnh".into(),
+            is_group: true,
+            messages: (0..1000)
+                .map(|index| super::ChatMessage {
+                    id: index.to_string(),
+                    sender: "Thành viên".into(),
+                    text: if index < photos {
+                        "[Hình ảnh]"
+                    } else {
+                        "Tin thử nghiệm"
+                    }
+                    .into(),
+                    link_url: (index < photos).then(|| url_for(index)),
+                    ts: 1760000000000 + i64::from(index) * 1000,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+
+        let screen = super::Rect::from_min_size(super::Pos2::ZERO, super::Vec2::new(1500.0, 900.0));
+        let draw = |app: &mut super::ZaloGuiApp, events| {
+            let _ = ctx.run(
+                super::egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.render_chat_workspace(ctx, &pal),
+            );
+        };
+        let keys: Vec<_> = (0..photos)
+            .map(|index| format!("thumb_{}", crate::crypto::md5_hex(&url_for(index))))
+            .collect();
+
+        draw(&mut app, Vec::new());
+        let initially_queued = keys
+            .iter()
+            .filter(|key| app.loading_stickers.is_pending(key))
+            .count();
+        println!("archive-initial: {initially_queued}/{photos} thumbnail requests");
+        assert!(
+            app.loading_stickers.is_pending(&keys[keys.len() - 1]),
+            "the newest visible tile must request a thumbnail"
+        );
+        assert!(
+            initially_queued <= 12,
+            "off-screen tiles must not request thumbnails"
+        );
+        assert!(
+            !app.loading_stickers.is_pending(&keys[0]),
+            "the oldest tile starts below the viewport"
+        );
+
+        for _ in 0..20 {
+            draw(
+                &mut app,
+                vec![
+                    super::egui::Event::PointerMoved(super::Pos2::new(1340.0, 440.0)),
+                    super::egui::Event::MouseWheel {
+                        unit: super::egui::MouseWheelUnit::Point,
+                        delta: super::Vec2::new(0.0, -340.0),
+                        modifiers: super::egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(
+            app.loading_stickers.is_pending(&keys[0]),
+            "scrolling must admit a newly visible thumbnail"
+        );
+    }
+
+    #[test]
+    fn catch_up_merges_overlapping_snapshots_without_widening_the_open_chat() {
+        let ctx = super::egui::Context::default();
+        super::setup_custom_fonts(&ctx);
+        let mut app = super::ZaloGuiApp::test_stub(&ctx);
+        app.is_logged_in = true;
+        let snapshot = |from: i64, to: i64| super::Thread {
+            id: "reconnect-fixture".into(),
+            name: "Nhóm thử khi có mạng lại".into(),
+            is_group: true,
+            messages: (from..to)
+                .map(|number| super::ChatMessage {
+                    id: (100000 + number).to_string(),
+                    ts: 1760000000000 + number * 1000,
+                    text: format!("Tin thử {number}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        app.threads.push(snapshot(0, 1));
+        app.chat_render_window = ("reconnect-fixture".into(), super::CHAT_RENDER_STEP);
+        for thread in [snapshot(0, 600), snapshot(400, 1000)] {
+            app.event_tx
+                .send(super::GuiEvent::ThreadsHydrated(vec![thread]))
+                .unwrap();
+        }
+        for _ in 0..3 {
+            let _ = ctx.run(super::egui::RawInput::default(), |ctx| app.check_events(ctx));
+        }
+
+        let active = &app.threads[app.selected_thread_index];
+        assert_eq!(active.id, "reconnect-fixture");
+        assert_eq!(active.messages.len(), 1000);
+        assert_eq!(active.messages.first().unwrap().id, "100000");
+        assert_eq!(active.messages.last().unwrap().id, "100999");
+        assert!(
+            app.unread_counts.is_empty(),
+            "replayed history is not new unread activity"
+        );
+        println!(
+            "reconnect: {} unique messages, {} timeline rows in render window",
+            active.messages.len(),
+            app.chat_render_window.1
+        );
+        assert_eq!(app.chat_render_window.1, super::CHAT_RENDER_STEP);
+    }
+
+    #[test]
+    fn pagination_and_catch_up_grow_the_window_when_needed_for_existing_rows() {
+        let ctx = super::egui::Context::default();
+        super::setup_custom_fonts(&ctx);
+        let mut app = super::ZaloGuiApp::test_stub(&ctx);
+        app.is_logged_in = true;
+        let sample = |thread: &str, number: i64| super::Thread {
+            id: thread.into(),
+            name: thread.into(),
+            is_group: true,
+            messages: vec![super::ChatMessage {
+                id: number.to_string(),
+                ts: 1760000000000 + number * 1000,
+                text: format!("Tin thử {number}"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.threads = vec![sample("a", 2), sample("b", 2)];
+        let initial_limit = super::CHAT_RENDER_STEP;
+        app.chat_render_window = ("a".into(), initial_limit);
+        let apply = |app: &mut super::ZaloGuiApp, event| {
+            app.event_tx.send(event).unwrap();
+            let _ = ctx.run(super::egui::RawInput::default(), |ctx| app.check_events(ctx));
+            app.chat_render_window.1
+        };
+
+        assert_eq!(apply(&mut app, super::GuiEvent::HistoryPageLoaded(sample("b", 1))), initial_limit);
+        assert_eq!(apply(&mut app, super::GuiEvent::HistoryPageLoaded(sample("a", 1))), initial_limit);
+        app.history_auto_load_inflight = Some(("a".into(), 2));
+        assert_eq!(apply(&mut app, super::GuiEvent::HistoryPageLoaded(sample("a", 0))), initial_limit + 1);
+        assert_eq!(app.history_prepend_anchor, Some(("a".into(), "1".into())));
+
+        app.history_auto_load_inflight = None;
+        app.history_prepend_anchor = None;
+        app.chat_reading_history = true;
+        assert_eq!(apply(&mut app, super::GuiEvent::ThreadsHydrated(vec![sample("a", 3)])), initial_limit + 2);
+        assert_eq!(app.history_prepend_anchor, None);
+        assert_eq!(apply(&mut app, super::GuiEvent::ThreadsHydrated(vec![sample("a", -1)])), initial_limit + 3);
+        assert_eq!(app.history_prepend_anchor, Some(("a".into(), "0".into())));
+    }
+
+    #[test]
     fn repeated_chat_switches_keep_avatars_cached_and_measure_frame_time() {
         let ctx = super::egui::Context::default();
         super::setup_custom_fonts(&ctx);
@@ -5548,6 +5756,9 @@ pub fn offline_compact_preview(cc: &eframe::CreationContext<'_>) -> anyhow::Resu
     }
     .with_neon(app.settings.neon);
     app.cached_palette.apply_to_ctx(&cc.egui_ctx);
+    if std::env::args().any(|arg| arg == "--workload") {
+        app.seed_workload_preview(&cc.egui_ctx);
+    }
     Ok(app)
 }
 

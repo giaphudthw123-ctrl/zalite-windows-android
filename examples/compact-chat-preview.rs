@@ -5,6 +5,7 @@ struct Preview {
     started: Instant,
     checkpoint: usize,
     burst: bool,
+    workload: bool,
     frames: usize,
 }
 impl eframe::App for Preview {
@@ -17,9 +18,14 @@ impl eframe::App for Preview {
             return;
         }
         if self.burst && self.started.elapsed() >= Duration::from_secs(5) {
-            self.app.preview_burst(ctx, 1000);
+            if self.workload {
+                self.app.preview_catch_up(ctx);
+                println!("preview-catch-up delivered=1148 overlap=200 unique_with_seed=1000");
+            } else {
+                self.app.preview_burst(ctx, 1000);
+                println!("preview-burst injected=1000");
+            }
             self.burst = false;
-            println!("preview-burst injected=1000");
         }
         eframe::App::update(&mut self.app, ctx, frame);
         self.frames += 1;
@@ -29,11 +35,12 @@ impl eframe::App for Preview {
             if self.started.elapsed() >= due {
                 let (count, height) = self.app.preview_metrics();
                 println!(
-                    "preview-metrics elapsed_ms={} messages={} composer_pt={:.1} frames={}",
+                    "preview-metrics elapsed_ms={} messages={} composer_pt={:.1} frames={} timeline_limit={}",
                     self.started.elapsed().as_millis(),
                     count,
                     height,
-                    self.frames
+                    self.frames,
+                    self.app.preview_timeline_limit(),
                 );
                 self.frames = 0;
                 self.checkpoint += 1;
@@ -52,10 +59,15 @@ impl eframe::App for Preview {
     }
 }
 fn main() -> anyhow::Result<()> {
-    let data = std::env::temp_dir().join("zalite-offline-compact-preview");
+    let workload = std::env::args().any(|a| a == "--workload");
+    let data = std::env::temp_dir().join(if workload {
+        "zalite-offline-workload-preview"
+    } else {
+        "zalite-offline-compact-preview"
+    });
     std::fs::create_dir_all(&data)?;
     std::env::set_current_dir(data)?;
-    let burst = std::env::args().any(|a| a == "--burst");
+    let burst = workload || std::env::args().any(|a| a == "--burst");
     let options = eframe::NativeOptions {
         persist_window: false,
         viewport: eframe::egui::ViewportBuilder::default()
@@ -74,6 +86,7 @@ fn main() -> anyhow::Result<()> {
                 started: Instant::now(),
                 checkpoint: 0,
                 burst,
+                workload,
                 frames: 0,
             }))
         }),

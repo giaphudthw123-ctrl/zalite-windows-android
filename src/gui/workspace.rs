@@ -2452,7 +2452,15 @@ impl ZaloGuiApp {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                                                     for (tkey, thumb_u, full_u, ptitle, is_vid) in items {
-                                                        if !self.sticker_textures.contains_key(tkey)
+                                                        let (cell_r, cell_resp) = ui.allocate_exact_size(
+                                                            Vec2::splat(74.0),
+                                                            Sense::click(),
+                                                        );
+                                                        if !ui.is_rect_visible(cell_r) {
+                                                            continue;
+                                                        }
+                                                        let texture = self.sticker_textures.get(tkey);
+                                                        if texture.is_none()
                                                             && !thumb_u.is_empty()
                                                             && self.loading_stickers.insert(tkey.clone())
                                                         {
@@ -2464,16 +2472,12 @@ impl ZaloGuiApp {
                                                                 });
                                                             }
                                                         }
-                                                        let (cell_r, cell_resp) = ui.allocate_exact_size(
-                                                            Vec2::splat(74.0),
-                                                            Sense::click(),
-                                                        );
                                                         ui.painter().rect_filled(
                                                             cell_r,
                                                             Rounding::same(8.0),
                                                             pal.bg_elevated,
                                                         );
-                                                        if let Some(tex) = self.sticker_textures.get(tkey) {
+                                                        if let Some(tex) = texture {
                                                             let [tw, th] = tex.size();
                                                             let uv = if tw > 0 && th > 0 {
                                                                 let w = tw as f32;
@@ -4104,6 +4108,7 @@ impl ZaloGuiApp {
                     let switched_thread = self.chat_render_window.0 != thread_id;
                     if switched_thread {
                         self.chat_render_window = (thread_id.clone(), CHAT_RENDER_STEP);
+                        self.chat_reading_history = false;
                         self.chat_bottom_stack_h = 0.0;
                         self.history_prepend_anchor = None;
                         self.telex_state.invalidate();
@@ -4468,6 +4473,7 @@ impl ZaloGuiApp {
                     let dist_from_bottom = (chat_scroll_out.content_size.y
                         - (chat_scroll_out.state.offset.y + chat_scroll_out.inner_rect.height()))
                         .max(0.0);
+                    self.chat_reading_history = dist_from_bottom > 1.0;
                     if dist_from_bottom > 180.0 {
                         let btn_size = 36.0;
                         let btn_pos = Pos2::new(
