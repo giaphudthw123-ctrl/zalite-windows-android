@@ -3186,34 +3186,18 @@ pub(super) fn render_message_body(
         if let Some(primary_url) = photo_primary_url(msg) {
             let slot = photo_preview_size(msg, max_text_width);
             let (slot_rect, response) = ui.allocate_exact_size(slot, Sense::click());
-            let retry_id = Id::new(("photo_retry_gen", &msg.id, msg.ts));
-            let retry_gen = ui.ctx().data(|d| d.get_temp::<u32>(retry_id)).unwrap_or(0);
-            let fallback_thumb = msg.link_thumb.as_deref().filter(|u| {
-                !u.is_empty() && *u != primary_url && crate::chat::is_zalo_photo_cdn_url(u)
-            });
-            let active_url = if retry_gen % 2 == 1 {
-                fallback_thumb.unwrap_or(primary_url)
-            } else {
-                primary_url
-            };
-            let key = if retry_gen == 0 {
-                format!("thumb_{}", crate::crypto::md5_hex(active_url))
-            } else {
-                format!(
-                    "thumb_{}_r{}",
-                    crate::crypto::md5_hex(active_url),
-                    retry_gen
-                )
+            let key = format!("thumb_{}", crate::crypto::md5_hex(primary_url));
+            let command = |loading: &media_cache::PendingImages| WorkerCmd::FetchChatPhoto {
+                ticket: loading.ticket(&key),
+                key: key.clone(),
+                url: primary_url.to_owned(),
+                thumbnail: photo_fallback_url(msg, primary_url).map(str::to_owned),
             };
             let visible = ui.is_rect_visible(slot_rect);
             let texture = if visible { sticker_textures.get(&key) } else { None };
             if visible && texture.is_none() {
                 if let Some(tx) = WORKER_TX.get().filter(|_| loading_stickers.insert(key.clone())) {
-                    let _ = tx.send(WorkerCmd::FetchStickerImage {
-                        ticket: loading_stickers.ticket(&key),
-                        key: key.clone(),
-                        url: active_url.to_string(),
-                    });
+                    let _ = tx.send(command(loading_stickers));
                 }
             }
             let open_target = msg
@@ -3362,23 +3346,8 @@ pub(super) fn render_message_body(
                     .clicked()
                 {
                     if !is_loading_now {
-                        let next_gen = retry_gen.wrapping_add(1);
-                        ui.ctx().data_mut(|d| d.insert_temp(retry_id, next_gen));
-                        let next_url = if next_gen % 2 == 1 {
-                            fallback_thumb.unwrap_or(primary_url)
-                        } else {
-                            primary_url
-                        };
-                        let next_key =
-                            format!("thumb_{}_r{}", crate::crypto::md5_hex(next_url), next_gen);
-                        if loading_stickers.retry(next_key.clone()) {
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::FetchStickerImage {
-                                    ticket: loading_stickers.ticket(&next_key),
-                                    key: next_key,
-                                    url: next_url.to_string(),
-                                });
-                            }
+                        if let Some(tx) = WORKER_TX.get().filter(|_| loading_stickers.retry(key.clone())) {
+                            let _ = tx.send(command(loading_stickers));
                         }
                         ui.ctx().request_repaint();
                     } else {
@@ -4069,6 +4038,12 @@ pub(super) fn photo_primary_url(msg: &ChatMessage) -> Option<&str> {
     None
 }
 
+pub(super) fn photo_fallback_url<'a>(msg: &'a ChatMessage, primary: &str) -> Option<&'a str> {
+    msg.link_thumb.as_deref().filter(|url| {
+        *url != primary && crate::chat::is_zalo_photo_cdn_url(url)
+    })
+}
+
 pub(super) fn is_zalo_photo_message(msg: &ChatMessage) -> bool {
     if is_sticker_message(msg).is_some()
         || is_zalo_file_or_video_message(msg)
@@ -4079,7 +4054,16 @@ pub(super) fn is_zalo_photo_message(msg: &ChatMessage) -> bool {
     // If link_url points to a non-image webpage (e.g. YouTube, Google Docs, News), it is a rich link card, not a photo message.
     if let Some(ref lu) = msg.link_url {
         if !lu.is_empty() && !crate::chat::is_zalo_photo_cdn_url(lu) {
-            return false;
+            let photo_type = msg.wire_ref.original_type.as_ref().is_some_and(|kind| {
+                matches!(kind.as_i64(), Some(2 | 11))
+                    || kind.as_str().is_some_and(|kind| {
+                        kind.eq_ignore_ascii_case("chat.photo")
+                            || kind.eq_ignore_ascii_case("photo")
+                            || matches!(kind, "2" | "11")
+                    })
+            });
+            return (matches!(msg.kind, crate::message_model::MessageKind::Photo) || photo_type)
+                && photo_fallback_url(msg, lu).is_some();
         }
     }
     let trimmed = msg.text.trim();
@@ -5929,6 +5913,27 @@ mod quote_navigation_tests {
         assert!(is_zalo_in_app_link("https://zalo.me/0912345678"));
         assert!(is_zalo_in_app_link("https://zaloapp.com/qr/p/abcdef"));
         assert!(!is_zalo_in_app_link("https://example.com/zalo.me"));
+    }
+
+    #[test]
+    fn typed_photo_keeps_a_valid_thumbnail_when_the_original_is_unrecognized() {
+        let msg = ChatMessage {
+            kind: crate::message_model::MessageKind::Photo,
+            link_url: Some("https://example.invalid/opaque-reference".into()),
+            link_thumb: Some("https://f45-zpg-r.zdn.vn/fixture/photo.jpg".into()),
+            text: "Ảnh với chú thích".into(),
+            ..Default::default()
+        };
+        assert!(is_zalo_photo_message(&msg));
+        assert_eq!(photo_primary_url(&msg), msg.link_thumb.as_deref());
+        let live = ChatMessage {
+            kind: crate::message_model::MessageKind::Unknown,
+            wire_ref: crate::message_model::WireMessageRef::from_raw(&serde_json::json!({"msgType": "chat.photo"})),
+            ..msg.clone()
+        };
+        assert!(is_zalo_photo_message(&live));
+        let link = ChatMessage { kind: crate::message_model::MessageKind::Link, ..msg };
+        assert!(!is_zalo_photo_message(&link));
     }
 
     #[test]

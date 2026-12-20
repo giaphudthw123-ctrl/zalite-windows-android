@@ -6,6 +6,7 @@ struct Preview {
     checkpoint: usize,
     burst: bool,
     workload: bool,
+    switches: Option<usize>,
     frames: usize,
 }
 impl eframe::App for Preview {
@@ -27,7 +28,24 @@ impl eframe::App for Preview {
             }
             self.burst = false;
         }
+        let mut switch = None;
+        if let Some(count) = self.switches {
+            let due = Duration::from_secs(3) + Duration::from_millis(450 * count as u64);
+            if count < 30 && self.started.elapsed() >= due {
+                self.app.preview_switch(ctx, count);
+                switch = Some((count + 1, Instant::now()));
+                self.switches = (count + 1 < 30).then_some(count + 1);
+            }
+            if let Some(next) = self.switches {
+                let next_due = Duration::from_secs(3) + Duration::from_millis(450 * next as u64);
+                ctx.request_repaint_after(next_due.saturating_sub(self.started.elapsed()));
+            }
+        }
         eframe::App::update(&mut self.app, ctx, frame);
+        if let Some((count, begin)) = switch {
+            println!("preview-switch count={count} frame_us={} thread={}",
+                begin.elapsed().as_micros(), self.app.preview_active_thread());
+        }
         self.frames += 1;
         let checkpoints = [2, 5, 7, 15, 30];
         if let Some(seconds) = checkpoints.get(self.checkpoint) {
@@ -60,6 +78,7 @@ impl eframe::App for Preview {
 }
 fn main() -> anyhow::Result<()> {
     let workload = std::env::args().any(|a| a == "--workload");
+    let switch_workload = std::env::args().any(|a| a == "--switch-workload");
     let data = std::env::temp_dir().join(if workload {
         "zalite-offline-workload-preview"
     } else {
@@ -67,7 +86,7 @@ fn main() -> anyhow::Result<()> {
     });
     std::fs::create_dir_all(&data)?;
     std::env::set_current_dir(data)?;
-    let burst = workload || std::env::args().any(|a| a == "--burst");
+    let burst = (workload && !switch_workload) || std::env::args().any(|a| a == "--burst");
     let options = eframe::NativeOptions {
         persist_window: false,
         viewport: eframe::egui::ViewportBuilder::default()
@@ -87,6 +106,7 @@ fn main() -> anyhow::Result<()> {
                 checkpoint: 0,
                 burst,
                 workload,
+                switches: switch_workload.then_some(0),
                 frames: 0,
             }))
         }),

@@ -1679,6 +1679,12 @@ impl ZaloGuiApp {
                         }
                     }
                 }
+                #[cfg(feature = "ui-preview")]
+                if let Some(id) = ctx.data_mut(|data| data.remove_temp::<String>(Id::new(workload_preview::SWITCH_TARGET))) {
+                    clicked_thread = self.threads.iter().enumerate()
+                        .find(|(_, thread)| thread.id == id)
+                        .map(|(index, thread)| (index, id, thread.is_group));
+                }
                 if let Some((idx, tid, is_group)) = clicked_thread {
                     let resolved_idx = self.threads.iter().position(|t| t.id == tid).unwrap_or(idx);
                     if self.selected_thread_index != resolved_idx {
@@ -1912,7 +1918,7 @@ impl ZaloGuiApp {
                     .threads
                     .get(self.selected_thread_index)
                     .map(|t| {
-                        let mut media: Vec<(String, String, String, String, bool)> = Vec::new();
+                        let mut media = Vec::new();
                         let mut files: Vec<(String, String, String, String, String)> = Vec::new();
                         let mut links: Vec<(String, String, String, String, String)> = Vec::new();
                         for m in t.messages.iter().rev() {
@@ -1943,6 +1949,7 @@ impl ZaloGuiApp {
                                             url.to_string(),
                                             title,
                                             true,
+                                            None,
                                         ));
                                     }
                                 } else if !url.is_empty() {
@@ -1976,6 +1983,7 @@ impl ZaloGuiApp {
                                         full.to_string(),
                                         title,
                                         false,
+                                        photo_fallback_url(m, primary).map(str::to_owned),
                                     ));
                                 }
                             } else if let Some((_, url, domain)) = extract_message_link_view(m) {
@@ -2440,7 +2448,7 @@ impl ZaloGuiApp {
                                         MediaArchiveTab::Media => {
                                             let items: Vec<_> = shared_media
                                                 .iter()
-                                                .filter(|(_, _, _, title, _)| matches_filter(title, ""))
+                                                .filter(|(_, _, _, title, _, _)| matches_filter(title, ""))
                                                 .collect();
                                             if items.is_empty() {
                                                 ui.label(
@@ -2451,7 +2459,7 @@ impl ZaloGuiApp {
                                             } else {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                                    for (tkey, thumb_u, full_u, ptitle, is_vid) in items {
+                                                    for (tkey, thumb_u, full_u, ptitle, is_vid, fallback) in items {
                                                         let (cell_r, cell_resp) = ui.allocate_exact_size(
                                                             Vec2::splat(74.0),
                                                             Sense::click(),
@@ -2465,11 +2473,13 @@ impl ZaloGuiApp {
                                                             && self.loading_stickers.insert(tkey.clone())
                                                         {
                                                             if let Some(tx) = WORKER_TX.get() {
-                                                                let _ = tx.send(WorkerCmd::FetchStickerImage {
-                                                                    ticket: self.loading_stickers.ticket(tkey),
-                                                                    key: tkey.clone(),
-                                                                    url: thumb_u.clone(),
-                                                                });
+                                                                let ticket = self.loading_stickers.ticket(tkey);
+                                                                let cmd = if *is_vid {
+                                                                    WorkerCmd::FetchStickerImage { ticket, key: tkey.clone(), url: thumb_u.clone() }
+                                                                } else {
+                                                                    WorkerCmd::FetchChatPhoto { ticket, key: tkey.clone(), url: thumb_u.clone(), thumbnail: fallback.clone() }
+                                                                };
+                                                                let _ = tx.send(cmd);
                                                             }
                                                         }
                                                         ui.painter().rect_filled(

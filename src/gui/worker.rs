@@ -348,6 +348,12 @@ pub enum WorkerCmd {
         key: String,
         url: String,
     },
+    FetchChatPhoto {
+        ticket: super::media_cache::MediaTicket,
+        key: String,
+        url: String,
+        thumbnail: Option<String>,
+    },
     #[cfg(target_os = "windows")]
     CopyChatImage {
         account: String,
@@ -3273,6 +3279,22 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 }
                             });
                         }
+                        WorkerCmd::FetchChatPhoto { key, url, thumbnail, ticket } => {
+                            let session = session.clone();
+                            let tx = gui_tx.clone();
+                            let ctx = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let http = session.lock().await.http.clone();
+                                let result = tokio::time::timeout(Duration::from_secs(30),
+                                    recover_chat_photo(&url, thumbnail.as_deref(), |candidate, exact| {
+                                        load_ticketed_image_with_photo_validation(&http, &key, candidate, &ticket, exact)
+                                    })
+                                ).await.unwrap_or(Err(crate::media_resources::MediaError::Timeout));
+                                if tx.send(GuiEvent::MediaImageFinished { key, ticket, result }).is_ok() {
+                                    ctx.request_repaint();
+                                }
+                            });
+                        }
                         WorkerCmd::RasterizeEmoji {
                             key,
                             cluster,
@@ -5345,6 +5367,111 @@ async fn load_ticketed_image(
     url: &str,
     ticket: &super::media_cache::MediaTicket,
 ) -> Result<super::media_cache::DecodedMedia, crate::media_resources::MediaError> {
+    load_ticketed_image_inner(http, key, url, ticket, false, false).await
+}
+
+async fn load_ticketed_image_with_photo_validation(
+    http: &reqwest::Client,
+    key: &str,
+    url: &str,
+    ticket: &super::media_cache::MediaTicket,
+    exact: bool,
+) -> Result<super::media_cache::DecodedMedia, crate::media_resources::MediaError> {
+    load_ticketed_image_inner(http, key, url, ticket, true, exact).await
+}
+
+/// Keep recovery behind the same UI ticket and stop after one extra candidate.
+pub(super) async fn recover_chat_photo<'a, T, F>(
+    primary: &'a str,
+    thumbnail: Option<&'a str>,
+    mut load: impl FnMut(&'a str, bool) -> F,
+) -> Result<T, crate::media_resources::MediaError>
+where
+    F: std::future::Future<Output = Result<T, crate::media_resources::MediaError>>,
+{
+    use crate::media_resources::MediaError;
+    let first = load(primary, false).await;
+    match first {
+        Ok(_) | Err(MediaError::Cancelled | MediaError::Http(429) | MediaError::AccountMismatch) => first,
+        Err(error) => {
+            if let Some(thumbnail) = thumbnail.filter(|url| *url != primary) {
+                return load(thumbnail, false).await;
+            }
+            if error == MediaError::Decoder && crate::store::jxl_to_jpg_url(primary) != primary {
+                return load(primary, true).await;
+            }
+            if matches!(error, MediaError::Timeout | MediaError::Offline | MediaError::Http(500..=599)) {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                return load(primary, false).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod photo_recovery_tests {
+    use super::recover_chat_photo;
+    use crate::media_resources::MediaError;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn mixed_photo_burst_uses_one_alternative_per_failed_original() {
+        let results = futures_util::future::join_all((0..20).map(|number| async move {
+            let mut requests = Vec::new();
+            let thumbnail = (number < 18).then_some("thumbnail");
+            let result = recover_chat_photo("original", thumbnail, |url, exact| {
+                requests.push((url, exact));
+                async move {
+                    tokio::task::yield_now().await;
+                    match (url, number) {
+                        ("original", 0..=5) => Ok("4K"),
+                        ("original", 6..=10) => Err(MediaError::NotFound),
+                        ("original", 11..=15) => Err(MediaError::Decoder),
+                        ("original", 16..=17) => Err(MediaError::Http(429)),
+                        ("original", _) => Err(MediaError::NotFound),
+                        _ => Ok("thumbnail"),
+                    }
+                }
+            }).await;
+            let expected_attempts = if (6..=15).contains(&number) { 2 } else { 1 };
+            assert_eq!(requests.len(), expected_attempts);
+            result
+        })).await;
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 16);
+    }
+
+    #[tokio::test]
+    async fn temporary_photo_failure_gets_one_retry() {
+        let mut attempts = 0;
+        let result = recover_chat_photo("original", None, |_, _| {
+            attempts += 1;
+            ready(if attempts == 1 { Err(MediaError::Timeout) } else { Ok(()) })
+        }).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn broken_compatibility_image_tries_the_original_variant_after_decoder_failure() {
+        let mut attempts = Vec::new();
+        let result = recover_chat_photo("https://f45-zpg-r.zdn.vn/jxl/fixture.jxl", None, |_, exact| {
+            attempts.push(exact);
+            ready(if exact { Ok(()) } else { Err(MediaError::Decoder) })
+        }).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(attempts, [false, true]);
+    }
+}
+
+async fn load_ticketed_image_inner(
+    http: &reqwest::Client,
+    key: &str,
+    url: &str,
+    ticket: &super::media_cache::MediaTicket,
+    reject_empty_photo: bool,
+    exact: bool,
+) -> Result<super::media_cache::DecodedMedia, crate::media_resources::MediaError> {
     use crate::media_resources::{MediaError, PREVIEW_LIMIT};
     if ticket.is_cancelled() {
         return Err(MediaError::Cancelled);
@@ -5397,7 +5524,7 @@ async fn load_ticketed_image(
     let (bytes, from_network) = if let Some(bytes) = cached {
         (bytes, false)
     } else {
-        let converted = crate::store::jxl_to_jpg_url(url);
+        let converted = if exact { url.to_owned() } else { crate::store::jxl_to_jpg_url(url) };
         let mut candidates = vec![converted.clone()];
         if converted != url {
             candidates.push(url.to_string());
@@ -5445,6 +5572,9 @@ async fn load_ticketed_image(
                     break;
                 }
                 Err(err) => {
+                    if reject_empty_photo && err == MediaError::Http(429) {
+                        return Err(err);
+                    }
                     last_err = err;
                 }
             }
@@ -5464,7 +5594,13 @@ async fn load_ticketed_image(
         if ticket.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
-        let image = match decode_media_preview(&bytes, &key) {
+        let decoded = decode_media_preview(&bytes, &key).and_then(|image| {
+            if reject_empty_photo && (image.size[0] <= 2 || image.size[1] <= 2) {
+                return Err(MediaError::Decoder);
+            }
+            Ok(image)
+        });
+        let image = match decoded {
             Ok(image) => image,
             Err(error) => {
                 // Best-effort cleanup allows an explicit retry to replace corrupt cached data.
