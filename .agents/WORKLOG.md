@@ -1405,3 +1405,10 @@ Entry template:
 - Changes: admit archive thumbnails after clipping. Distinguish explicit timeline history pages from background hydration, keep the recent window at the latest message, and reuse the row anchor when reading history. Add regression tests and an offline native fixture with simulated chat, uploads-free media and group polls.
 - Verification: 527 library tests passed, 3 ignored. Isolated archive fixture queued 12 of 52 thumbnails instead of 52. Paired native Debug catch-up CPU was 0.19–0.22 CPU seconds versus 0.95–1.55, with all 1,000 messages retained. Independent QA exercised archive, send/reply and vote. Coder verified visible photo retry. Details in `docs/verification/2026-12-19-pc-chat-workload.md`.
 - Status: local patch validated on synthetic Windows data. Release switch benchmark, live account and candidate PDF metadata fixture remain open.
+
+## 2026-12-20 — Photo recovery and state consistency audit (agent: Codex)
+- Request: document other state mismatches across ZaLite and push the existing candidate and report.
+- Context / root cause: QA reproduced a preview that recovered in chat while the archive used the failed canonical key. The review traced member cache freshness, read state, pins, persistence, archive rendering and Android send confirmations.
+- Changes: publish the previous image recovery work and record the read-only findings in `docs/verification/2026-12-20-zalite-state-consistency.md`.
+- Verification: Windows library suite passed 531 tests, with 3 ignored. The optimized photo executable reported ZaLite v0.3.10. The 30-switch Release result and a live-account photo retry were not available at handoff.
+- Status: candidate and audit ready for the existing remote fix branch.

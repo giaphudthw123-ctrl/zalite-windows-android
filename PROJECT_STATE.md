@@ -16,7 +16,8 @@
 - [ ] BUG-01/02: mã đã vá, kiểm thử dữ liệu giả đạt. Còn xác nhận bình chọn trong nhóm Zalo thử.
 - [ ] BUG-03/04: mã đã vá, kiểm thử layout giả đạt. Còn đo CPU, GPU và RAM trên hai bản Windows release cùng điều kiện.
 - [ ] PC01-01/PC02-01: đã vá vùng vẽ khi tải bù và yêu cầu thumbnail ngoài vùng nhìn thấy. Còn benchmark đổi chat bằng EXE Release và xác nhận tài khoản thật.
-- **Kiểm thử Windows:** `cargo test --locked --offline --lib` đạt 527, lỗi 0, bỏ qua 3.
+- [ ] PC02-02/03/05/06: yêu cầu ảnh đã có đường phục hồi tự động và khóa xem trước chung. Còn xác nhận lại bằng tài khoản thật và đo đổi chat 30 lần trên Release.
+- **Kiểm thử Windows:** `cargo test --locked --offline --lib` đạt 531, lỗi 0, bỏ qua 3.
 - [ ] Android: nghiệm thu dữ liệu mẫu trước, sau đó kiểm thử tài khoản và thiết bị thật trong đợt riêng.
 
 ## QUY TẮC
