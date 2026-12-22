@@ -137,10 +137,10 @@ impl MessageStore {
 
     /// Insert a message. Returns `true` if a new row was inserted, `false` if already existed.
     pub fn upsert_message(&mut self, msg: &StoredMessage) -> Result<bool> {
-        let rows = self.conn.execute(
+        let rows = self.conn.prepare_cached(
             "INSERT OR IGNORE INTO messages (msg_id, thread_id, sender_id, sender_name, text, msg_type, ts, is_outgoing, raw_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
+        )?.execute(params![
                 msg.msg_id,
                 msg.thread_id,
                 msg.sender_id,
@@ -150,13 +150,15 @@ impl MessageStore {
                 msg.ts,
                 if msg.is_outgoing { 1 } else { 0 },
                 msg.raw_json,
-            ],
-        )?;
+        ])?;
         if rows == 0 && !msg.raw_json.is_empty() {
-            let _ = self.conn.execute(
-                "UPDATE messages SET raw_json = ?1, msg_type = ?2, text = ?4 WHERE msg_id = ?3",
-                params![msg.raw_json, msg.msg_type, msg.msg_id, msg.text],
-            );
+            self.conn.prepare_cached(
+                "UPDATE messages SET raw_json = ?1, msg_type = ?2, text = ?4,
+                     ts = CASE WHEN ?5 > 0 THEN ?5 ELSE ts END
+                 WHERE msg_id = ?3 AND thread_id = ?6
+                 AND (raw_json IS NOT ?1 OR msg_type IS NOT ?2 OR text IS NOT ?4
+                      OR (?5 > 0 AND ts IS NOT ?5))",
+            )?.execute(params![msg.raw_json, msg.msg_type, msg.msg_id, msg.text, msg.ts, msg.thread_id])?;
         }
         Ok(rows > 0)
     }
@@ -247,6 +249,13 @@ impl MessageStore {
                  last_ts = MAX(COALESCE(last_ts, 0), excluded.last_ts),
                  last_read_msg_id = CASE
                      WHEN excluded.last_read_msg_id IS NOT NULL AND excluded.last_read_msg_id != ''
+                         AND (
+                             threads.last_read_msg_id IS NULL OR threads.last_read_msg_id = ''
+                             OR threads.last_read_msg_id GLOB '*[^0-9]*'
+                             OR excluded.last_read_msg_id GLOB '*[^0-9]*'
+                             OR (length(ltrim(excluded.last_read_msg_id, '0')), ltrim(excluded.last_read_msg_id, '0'))
+                                >= (length(ltrim(threads.last_read_msg_id, '0')), ltrim(threads.last_read_msg_id, '0'))
+                         )
                      THEN excluded.last_read_msg_id
                      ELSE threads.last_read_msg_id
                  END",
@@ -267,7 +276,14 @@ impl MessageStore {
         self.conn.execute(
             "INSERT INTO threads (thread_id, last_read_msg_id)
              VALUES (?1, ?2)
-             ON CONFLICT(thread_id) DO UPDATE SET last_read_msg_id = excluded.last_read_msg_id",
+             ON CONFLICT(thread_id) DO UPDATE SET last_read_msg_id = excluded.last_read_msg_id
+             WHERE excluded.last_read_msg_id != '' AND (
+                 threads.last_read_msg_id IS NULL OR threads.last_read_msg_id = ''
+                 OR threads.last_read_msg_id GLOB '*[^0-9]*'
+                 OR excluded.last_read_msg_id GLOB '*[^0-9]*'
+                 OR (length(ltrim(excluded.last_read_msg_id, '0')), ltrim(excluded.last_read_msg_id, '0'))
+                    >= (length(ltrim(threads.last_read_msg_id, '0')), ltrim(threads.last_read_msg_id, '0'))
+             )",
             params![thread_id, last_msg_id],
         )?;
         Ok(())
@@ -289,38 +305,105 @@ impl MessageStore {
 
     /// Retrieve the newest `limit` messages for a thread, ordered by timestamp ascending.
     pub fn messages_for(&self, thread_id: &str, limit: usize) -> Result<Vec<StoredMessage>> {
-        let mut stmt = self.conn.prepare(
-            // Newest `limit` rows, returned oldest-first. `ORDER BY ts ASC LIMIT` handed back the
-            // *oldest* rows, so a thread longer than the limit reopened on stale messages.
-            "SELECT msg_id, thread_id, sender_id, sender_name, text, msg_type, ts, is_outgoing, raw_json
-             FROM (
-                 SELECT msg_id, thread_id, sender_id, sender_name, text, msg_type, ts, is_outgoing, raw_json
-                 FROM messages
-                 WHERE thread_id = ?1
-                 ORDER BY ts DESC
-                 LIMIT ?2
-             ) ORDER BY ts ASC",
-        )?;
+        self.message_rows_for(thread_id, None, None, limit)
+    }
 
-        let rows = stmt.query_map(params![thread_id, limit as i64], |row| {
-            let is_outgoing_num: i64 = row.get(7)?;
-            Ok(StoredMessage {
-                msg_id: row.get(0)?,
-                thread_id: row.get(1)?,
-                sender_id: row.get(2).unwrap_or_default(),
-                sender_name: row.get(3).unwrap_or_default(),
-                text: row.get(4).unwrap_or_default(),
-                msg_type: row.get(5).unwrap_or_default(),
-                ts: row.get(6)?,
-                is_outgoing: is_outgoing_num != 0,
-                raw_json: row.get(8).unwrap_or_default(),
-            })
-        })?;
-
-        let mut list = Vec::new();
-        for r in rows {
-            list.push(r?);
+    /// Read one chat for history backfill without hydrating the rest of the account.
+    pub(crate) fn history_for_chat(&self, id: &str, limit: usize) -> Result<Thread> {
+        use rusqlite::OptionalExtension;
+        let mut thread = Thread { id: id.to_owned(), ..Default::default() };
+        let metadata = self.conn.query_row(
+            "SELECT name, COALESCE(is_group, 0), last_read_msg_id FROM threads WHERE thread_id = ?1",
+            params![id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?,
+                      row.get::<_, Option<String>>(2)?)),
+        ).optional()?;
+        if let Some((name, group, read)) = metadata {
+            thread.name = name.filter(|s| !crate::chat::is_generic_thread_name(s)).unwrap_or_default();
+            thread.is_group = group;
+            thread.unread.last_seen_id = read.filter(|id| !id.is_empty());
         }
+        thread.messages = self.timeline_page(id, None, limit)?;
+        if let Some(last) = thread.messages.last() {
+            thread.preview = last.text.replace('\n', " ");
+            thread.time = last.time.clone();
+        }
+        Ok(thread)
+    }
+
+    pub(crate) fn timeline_page(
+        &self,
+        thread_id: &str,
+        before: Option<(i64, &str)>,
+        limit: usize,
+    ) -> Result<Vec<ChatMessage>> {
+        Ok(self.message_rows_for(thread_id, before, None, limit)?
+            .into_iter().map(StoredMessage::into_chat_message).collect())
+    }
+
+    pub(crate) fn timeline_since(&self, thread_id: &str, from: i64) -> Result<Vec<ChatMessage>> {
+        Ok(self.message_rows_for(thread_id, None, Some(from), isize::MAX as usize)?
+            .into_iter().map(StoredMessage::into_chat_message).collect())
+    }
+
+    pub(crate) fn search_released_timeline(
+        &self,
+        earliest: &std::collections::HashMap<String, i64>,
+        mut matches: impl FnMut(&str) -> bool,
+    ) -> Result<Vec<(String, String, String, i64)>> {
+        let Some(minimum) = earliest.values().min() else { return Ok(Vec::new()); };
+        let mut stmt = self.conn.prepare(
+            "SELECT thread_id, msg_id, text, ts FROM messages
+             WHERE ts >= ?1 ORDER BY ts DESC, msg_id DESC",
+        )?;
+        let mut rows = stmt.query(params![minimum])?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let ts: i64 = row.get(3)?;
+            let thread_id: String = row.get(0)?;
+            if earliest.get(&thread_id).is_none_or(|&from| ts < from) {
+                continue;
+            }
+            let text: String = row.get(2)?;
+            if matches(&text) {
+                hits.push((thread_id, row.get(1)?, text, ts));
+                if hits.len() == 25 {
+                    break;
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    fn message_rows_for(
+        &self,
+        thread_id: &str,
+        before: Option<(i64, &str)>,
+        from: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        let boundary = match (before, from) {
+            (Some(_), _) => " AND (ts, msg_id) < (?3, ?4)",
+            (None, Some(_)) => " AND ts >= ?3",
+            (None, None) => "",
+        };
+        let sql = format!(
+            "SELECT msg_id, thread_id, sender_id, sender_name, text, msg_type, ts, is_outgoing, raw_json
+             FROM messages WHERE thread_id = ?1{boundary}
+             ORDER BY ts DESC, msg_id DESC LIMIT ?2",
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+
+        let read_row = StoredMessage::read_row;
+        let mut list = match (before, from) {
+            (Some((ts, id)), _) => stmt.query_map(params![thread_id, limit as i64, ts, id], read_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            (None, Some(ts)) => stmt.query_map(params![thread_id, limit as i64, ts], read_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            (None, None) => stmt.query_map(params![thread_id, limit as i64], read_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        list.reverse();
         Ok(list)
     }
 
@@ -460,142 +543,28 @@ impl MessageStore {
                 );
             }
             let saved_msgs = self.messages_for(&t.id, limit_per_thread)?;
+            let has_provisional = t.messages.iter().any(|m| m.id.starts_with("out_"));
             for sm in saved_msgs {
-                let time = if sm.ts > 0 {
-                    crate::clock::message_time(sm.ts)
-                } else {
-                    crate::ui::clock()
-                };
-                let mut sticker_id = None;
-                let mut sticker_cate_id = None;
-                let mut sticker_type = None;
-                let mut reply_to_id = None;
-                let mut reply_to_sender = None;
-                let mut reply_to_text = None;
-                let mut reactions = Vec::new();
-                let mut reaction_summaries = Vec::new();
-                let mut is_pinned = false;
-                let mut is_starred = false;
-                let mut link_url = None;
-                let mut link_title = None;
-                let mut link_desc = None;
-                let mut link_thumb = None;
-                let mut link_src = None;
-                if !sm.raw_json.is_empty() {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&sm.raw_json) {
-                        sticker_id = val
-                            .get("stickerId")
-                            .or_else(|| val.get("id"))
-                            .and_then(|v| v.as_u64());
-                        sticker_cate_id = val
-                            .get("cateId")
-                            .or_else(|| val.get("catId"))
-                            .and_then(|v| v.as_u64());
-                        sticker_type = val.get("type").and_then(|v| v.as_u64()).map(|n| n as u32);
-                        reply_to_id = val
-                            .get("reply_to_id")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        reply_to_sender = val
-                            .get("reply_to_sender")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        reply_to_text = val
-                            .get("reply_to_text")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        if let Some(arr) = val.get("reactions").and_then(|v| v.as_array()) {
-                            reactions = arr
-                                .iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect();
+                let mut cm = sm.into_chat_message();
+                // The startup cache can still contain a provisional send after SQLite
+                // committed its echo. Repeated text and nearby clocks are not identities.
+                if let Some(client) = has_provisional.then(|| crate::chat::confirmed_client_id(&cm)).flatten() {
+                    t.messages.retain(|m| {
+                        let superseded = m.is_outgoing && m.id.strip_prefix("out_") == Some(client.as_str())
+                            && m.client_message_id == client;
+                        if superseded {
+                            cm.restore_missing_text(m);
                         }
-                        if let Some(sums) = val.get("reaction_summaries") {
-                            if let Ok(parsed_sums) = serde_json::from_value::<
-                                Vec<crate::reactions::ReactionSummary>,
-                            >(sums.clone())
-                            {
-                                reaction_summaries = parsed_sums;
-                            }
-                        }
-                        if reaction_summaries.is_empty() && !reactions.is_empty() {
-                            reaction_summaries = reactions
-                                .iter()
-                                .map(|e| crate::reactions::ReactionSummary {
-                                    emoji: e.clone(),
-                                    count: 1,
-                                    ..Default::default()
-                                })
-                                .collect();
-                        }
-                        is_pinned = val
-                            .get("is_pinned")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        is_starred = val
-                            .get("is_starred")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        link_url = val
-                            .get("link_url")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        link_title = val
-                            .get("link_title")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        link_desc = val
-                            .get("link_desc")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        link_thumb = val
-                            .get("link_thumb")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        link_src = val
-                            .get("link_src")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                    }
+                        !superseded
+                    });
                 }
-                let cm = ChatMessage {
-                    id: sm.msg_id,
-                    sender: if !sm.sender_name.is_empty() {
-                        sm.sender_name
-                    } else {
-                        sm.sender_id
-                    },
-                    text: sm.text,
-                    time,
-                    is_outgoing: sm.is_outgoing,
-                    ts: sm.ts,
-                    sticker_id,
-                    sticker_cate_id,
-                    sticker_type,
-                    reply_to_id,
-                    reply_to_sender,
-                    reply_to_text,
-                    reactions,
-                    reaction_summaries,
-                    is_pinned,
-                    is_starred,
-                    link_url,
-                    link_title,
-                    link_desc,
-                    link_thumb,
-                    link_src,
-
-                    ..Default::default()
-                };
-                if let Some(existing) = t.messages.iter_mut().find(|existing| {
-                    (!existing.id.is_empty() && existing.id == cm.id)
-                        || (existing.text == cm.text
-                            && existing.is_outgoing == cm.is_outgoing
-                            && (existing.ts == cm.ts
-                                || (existing.ts != 0
-                                    && cm.ts != 0
-                                    && (existing.ts - cm.ts).abs() < 5000)))
-                }) {
+                if let Some(existing) = t.messages.iter_mut().find(|m| !cm.id.is_empty() && m.id == cm.id) {
+                    existing.restore_missing_text(&cm);
+                    crate::chat::poll::restore_confirmation(existing, &cm);
+                    if cm.is_outgoing && existing.is_outgoing && cm.ts > 0 && existing.ts != cm.ts {
+                        existing.ts = cm.ts;
+                        existing.time = cm.time.clone();
+                    }
                     if existing.sticker_id.is_none() && cm.sticker_id.is_some() {
                         existing.sticker_id = cm.sticker_id;
                         existing.sticker_cate_id = cm.sticker_cate_id;
@@ -663,6 +632,166 @@ fn enforce_sqlite_file_permissions(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+impl StoredMessage {
+    fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            msg_id: row.get(0)?,
+            thread_id: row.get(1)?,
+            sender_id: row.get(2).unwrap_or_default(),
+            sender_name: row.get(3).unwrap_or_default(),
+            text: row.get(4).unwrap_or_default(),
+            msg_type: row.get(5).unwrap_or_default(),
+            ts: row.get(6)?,
+            is_outgoing: row.get::<_, i64>(7)? != 0,
+            raw_json: row.get(8).unwrap_or_default(),
+        })
+    }
+
+    fn into_chat_message(self) -> ChatMessage {
+        let sm = self;
+        let raw = serde_json::from_str::<serde_json::Value>(&sm.raw_json).ok();
+        if let Some(serde_json::Value::Object(mut replay)) =
+            raw.as_ref().and_then(|raw| raw.get("zalite_replay")).cloned()
+        {
+            replay.extend([
+                ("id".into(), serde_json::json!(sm.msg_id)),
+                ("sender".into(), serde_json::json!(if sm.sender_name.is_empty() { &sm.sender_id } else { &sm.sender_name })),
+                ("text".into(), serde_json::json!(sm.text)),
+                ("time".into(), serde_json::json!(crate::clock::message_time(sm.ts))),
+                ("ts".into(), serde_json::json!(sm.ts)),
+                ("is_outgoing".into(), serde_json::json!(sm.is_outgoing)),
+            ]);
+            if let Ok(message) = serde_json::from_value(serde_json::Value::Object(replay)) {
+                return message;
+            }
+        }
+        let time = if sm.ts > 0 {
+            crate::clock::message_time(sm.ts)
+        } else {
+            crate::ui::clock()
+        };
+        let mut sticker_id = None;
+        let mut sticker_cate_id = None;
+        let mut sticker_type = None;
+        let mut reply_to_id = None;
+        let mut reply_to_sender = None;
+        let mut reply_to_text = None;
+        let mut reactions = Vec::new();
+        let mut reaction_summaries = Vec::new();
+        let mut is_pinned = false;
+        let mut is_starred = false;
+        let mut link_url = None;
+        let mut link_title = None;
+        let mut link_desc = None;
+        let mut link_thumb = None;
+        let mut link_src = None;
+        if let Some(val) = raw {
+            sticker_id = val
+                .get("stickerId")
+                .or_else(|| val.get("id"))
+                .and_then(|v| v.as_u64());
+            sticker_cate_id = val
+                .get("cateId")
+                .or_else(|| val.get("catId"))
+                .and_then(|v| v.as_u64());
+            sticker_type = val.get("type").and_then(|v| v.as_u64()).map(|n| n as u32);
+            reply_to_id = val
+                .get("reply_to_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            reply_to_sender = val
+                .get("reply_to_sender")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            reply_to_text = val
+                .get("reply_to_text")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            if let Some(arr) = val.get("reactions").and_then(|v| v.as_array()) {
+                reactions = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+            }
+            if let Some(sums) = val.get("reaction_summaries") {
+                if let Ok(parsed_sums) = serde_json::from_value::<
+                    Vec<crate::reactions::ReactionSummary>,
+                >(sums.clone())
+                {
+                    reaction_summaries = parsed_sums;
+                }
+            }
+            if reaction_summaries.is_empty() && !reactions.is_empty() {
+                reaction_summaries = reactions
+                    .iter()
+                    .map(|e| crate::reactions::ReactionSummary {
+                        emoji: e.clone(),
+                        count: 1,
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+            is_pinned = val
+                .get("is_pinned")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            is_starred = val
+                .get("is_starred")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            link_url = val
+                .get("link_url")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            link_title = val
+                .get("link_title")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            link_desc = val
+                .get("link_desc")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            link_thumb = val
+                .get("link_thumb")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            link_src = val
+                .get("link_src")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+        }
+        ChatMessage {
+            id: sm.msg_id,
+            sender: if !sm.sender_name.is_empty() {
+                sm.sender_name
+            } else {
+                sm.sender_id
+            },
+            text: sm.text,
+            time,
+            is_outgoing: sm.is_outgoing,
+            ts: sm.ts,
+            sticker_id,
+            sticker_cate_id,
+            sticker_type,
+            reply_to_id,
+            reply_to_sender,
+            reply_to_text,
+            reactions,
+            reaction_summaries,
+            is_pinned,
+            is_starred,
+            link_url,
+            link_title,
+            link_desc,
+            link_thumb,
+            link_src,
+
+            ..Default::default()
+        }
+    }
+}
+
 impl From<&ChatMessage> for StoredMessage {
     fn from(m: &ChatMessage) -> Self {
         let mut meta = serde_json::Map::new();
@@ -714,6 +843,14 @@ impl From<&ChatMessage> for StoredMessage {
         }
         if let Some(lsrc) = &m.link_src {
             meta.insert("link_src".into(), serde_json::json!(lsrc));
+        }
+        // Keep replay-only fields alongside legacy metadata so paging round-trips
+        // message identity, typed cards and reaction state without a schema migration.
+        if let Ok(serde_json::Value::Object(mut replay)) = serde_json::to_value(m) {
+            for key in ["id", "sender", "text", "time", "ts", "is_outgoing"] {
+                replay.remove(key);
+            }
+            meta.insert("zalite_replay".into(), serde_json::Value::Object(replay));
         }
         let raw_json = if meta.is_empty() {
             String::new()
@@ -767,13 +904,61 @@ fn persist_threads_inner(store: &mut MessageStore, threads: &[Thread]) -> Result
         store.upsert_thread(&st)?;
 
         for m in t.messages.iter().filter(|m| m.text != "sendBubbleMessage") {
-            let mut sm = StoredMessage::from(m);
+            // History sync can write a stale notice directly, bypassing the UI merge.
+            let mut repaired_poll = None;
+            if t.is_group && !matches!(m.id.trim(), "" | "0")
+                && crate::chat::poll::parse_poll_from_message(m).is_some()
+            {
+                use rusqlite::OptionalExtension;
+                let prior = store.conn.prepare_cached(
+                    "SELECT msg_id, thread_id, sender_id, sender_name, text, msg_type, ts, is_outgoing, raw_json
+                     FROM messages WHERE msg_id = ?1 AND thread_id = ?2",
+                )?.query_row(params![m.id, t.id], StoredMessage::read_row).optional()?;
+                if let Some(saved) = prior {
+                    let mut updated = m.clone();
+                    if crate::chat::poll::restore_confirmation(&mut updated, &saved.into_chat_message()) {
+                        repaired_poll = Some(updated);
+                    }
+                }
+            }
+            let mut sm = StoredMessage::from(repaired_poll.as_ref().unwrap_or(m));
             sm.thread_id = t.id.clone();
+            // A late ID-only echo must not erase the only copy on disk. Check
+            // the indexed server key and, for confirmed sends, its exact local key.
+            if m.text.trim().is_empty() && !matches!(m.id.trim(), "" | "0") && m.plain_text_record() {
+                use rusqlite::OptionalExtension;
+                let mut lookup = store.conn.prepare_cached(
+                    "SELECT msg_id, thread_id, sender_id, sender_name, text, msg_type, ts, is_outgoing, raw_json
+                     FROM messages WHERE msg_id = ?1 AND thread_id = ?2 AND text <> ''",
+                )?;
+                let local = crate::chat::confirmed_client_id(m).map(|id| format!("out_{id}"));
+                for key in std::iter::once(&m.id).chain(local.as_ref()) {
+                    if let Some(saved) = lookup.query_row(params![key, t.id], StoredMessage::read_row).optional()? {
+                        let mut repaired = m.clone();
+                        if repaired.restore_missing_text(&saved.into_chat_message()) {
+                            sm.text = repaired.text;
+                            break;
+                        }
+                    }
+                }
+            }
             if sm.msg_id.is_empty() {
                 sm.msg_id = format!("{}_{}", t.id, sm.ts);
             }
             if store.upsert_message(&sm)? {
                 new_count += 1;
+            }
+            // A local ACK and its server echo use different primary keys. Remove
+            // only our exact provisional row after the definitive row is present.
+            if let Some(client) = crate::chat::confirmed_client_id(m) {
+                store.conn.prepare_cached(
+                    "DELETE FROM messages
+                     WHERE msg_id = ?1 AND thread_id = ?2 AND is_outgoing = 1
+                       AND CASE WHEN json_valid(raw_json)
+                           THEN json_extract(raw_json, '$.zalite_replay.client_message_id') END = ?3
+                       AND EXISTS (SELECT 1 FROM messages WHERE msg_id = ?4
+                                   AND thread_id = ?2 AND is_outgoing = 1)",
+                )?.execute(params![format!("out_{client}"), t.id, client, m.id])?;
             }
         }
     }
@@ -1945,6 +2130,150 @@ mod tests {
     }
 
     #[test]
+    fn cloud_text_survives_blank_replay_hydration_and_provisional_replacement() -> Result<()> {
+        let mut store = MessageStore::open(":memory:")?;
+        let mut thread = Thread {
+            id: "cloud".into(),
+            name: "Cloud của tôi".into(),
+            messages: vec![ChatMessage {
+                id: "out_10".into(), client_message_id: "10".into(),
+                is_outgoing: true, text: "Ghi chú".into(), ts: 123,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        persist_threads(&mut store, std::slice::from_ref(&thread))?;
+        thread.messages[0].id = "20".into();
+        thread.messages[0].text.clear();
+        for _ in 0..2 {
+            persist_threads(&mut store, std::slice::from_ref(&thread))?;
+            let rows = store.messages_for("cloud", 5)?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].text, "Ghi chú");
+        }
+        let mut cache = vec![thread.clone()];
+        store.hydrate_threads(&mut cache, 5)?;
+        assert_eq!(cache[0].messages.len(), 1);
+        assert_eq!(cache[0].messages[0].text, "Ghi chú");
+        thread.messages[0].kind = crate::message_model::MessageKind::Recall;
+        persist_threads(&mut store, &[thread])?;
+        assert!(store.messages_for("cloud", 5)?[0].text.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_persistence_does_not_update_an_identical_message() {
+        let mut store = MessageStore::open(":memory:").unwrap();
+        let mut message = StoredMessage {
+            msg_id: "id".into(),
+            thread_id: "room".into(),
+            msg_type: "chat.text".into(),
+            text: "fixture".into(),
+            raw_json: "{\"reaction\":1}".into(),
+            sender_id: "fixture".into(),
+            sender_name: "Fixture".into(),
+            ts: 1,
+            is_outgoing: false,
+        };
+        assert!(store.upsert_message(&message).unwrap());
+        store.conn.execute_batch(
+            "CREATE TABLE test_message_updates (id TEXT);
+             CREATE TRIGGER test_message_update AFTER UPDATE ON messages
+             BEGIN INSERT INTO test_message_updates VALUES (new.msg_id); END;",
+        ).unwrap();
+        assert!(!store.upsert_message(&message).unwrap());
+        message.raw_json = "{\"reaction\":2}".into();
+        assert!(!store.upsert_message(&message).unwrap());
+        assert!(!store.upsert_message(&message).unwrap());
+        let writes: i64 = store.conn.query_row("SELECT COUNT(*) FROM test_message_updates", [], |r| r.get(0)).unwrap();
+        assert_eq!(writes, 1);
+        assert_eq!(store.messages_for("room", 1).unwrap()[0].raw_json, message.raw_json);
+    }
+
+    #[test]
+    fn confirmation_reconciles_a_stale_cache_only_for_its_own_chat() -> Result<()> {
+        let mut store = MessageStore::open(":memory:")?;
+        let mut original = Thread {
+            id: "group_A".into(),
+            name: "Alpha".into(),
+            is_group: true,
+            messages: vec![ChatMessage {
+                id: "out_10".into(),
+                client_message_id: "10".into(),
+                is_outgoing: true,
+                text: "same".into(),
+                ts: 200,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        persist_threads(&mut store, std::slice::from_ref(&original))?;
+        let mut stale = vec![original.clone()];
+        let mut other = original.clone();
+        other.id = "group_B".into();
+        other.name = "Beta".into();
+        other.messages[0].id = "21".into();
+        persist_threads(&mut store, &[other])?;
+        assert_eq!(store.messages_for("group_A", 5)?[0].msg_id, "out_10");
+        original.messages[0].id = "20".into();
+        original.messages[0].ts = 100;
+        persist_threads(&mut store, &[original])?;
+        store.hydrate_threads(&mut stale, 5)?;
+        let chat = stale.iter().find(|t| t.id == "group_A").unwrap();
+        assert_eq!(chat.messages.len(), 1);
+        assert_eq!(chat.messages[0].id, "20");
+        assert_eq!(chat.messages[0].ts, 100);
+        assert_eq!(store.messages_for("group_B", 5)?[0].msg_id, "21");
+        Ok(())
+    }
+
+    #[test]
+    fn history_pages_preserve_tied_times_and_typed_message_metadata() {
+        use crate::message_model::{DeliveryState, MessageKind, WireMessageRef};
+        let mut store = MessageStore::open(":memory:").unwrap();
+        let thread = Thread {
+            id: "room".into(),
+            messages: ["20", "21", "22"].into_iter().map(|id| ChatMessage {
+                id: id.into(),
+                ts: 1_760_000_000_000,
+                text: format!("row {id}"),
+                client_message_id: "request-1".into(),
+                kind: MessageKind::Photo,
+                wire_ref: WireMessageRef::from_raw(&serde_json::json!({"msgId": id, "poll": 10})),
+                delivery: DeliveryState::ServerAccepted,
+                ..Default::default()
+            }).collect(),
+            ..Default::default()
+        };
+        persist_threads(&mut store, &[thread]).unwrap();
+        let recent = store.timeline_page("room", None, 2).unwrap();
+        assert_eq!(recent.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["21", "22"]);
+        let older = store.timeline_page("room", Some((recent[0].ts, &recent[0].id)), 2).unwrap();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].id, "20");
+        assert_eq!(older[0].kind, MessageKind::Photo);
+        assert_eq!(older[0].delivery, DeliveryState::ServerAccepted);
+        assert_eq!(older[0].client_message_id, "request-1");
+        assert_eq!(older[0].wire_ref.fields.get("poll"), Some(&serde_json::json!(10)));
+    }
+
+    #[test]
+    fn numeric_read_point_survives_out_of_order_writes() {
+        let mut store = MessageStore::open(":memory:").unwrap();
+        let newest = "99999999999999999999999";
+        store.set_thread_read("t1", newest).unwrap();
+        store.set_thread_read("t1", "0009").unwrap();
+        store.upsert_thread(&StoredThread {
+            thread_id: "t1".into(),
+            name: "Group".into(),
+            is_group: true,
+            last_ts: 1,
+            last_read_msg_id: "99999999999999999999998".into(),
+        }).unwrap();
+        assert_eq!(store.all_threads().unwrap()[0].last_read_msg_id, newest);
+    }
+
+    #[test]
     fn delete_thread_and_search_messages_work() {
         let mut store = MessageStore::open(":memory:").unwrap();
         store
@@ -2022,7 +2351,8 @@ mod tests {
         let msgs = dst_store.messages_for("g_mig", 10).unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].text, "Tin nhắn cũ đã migrate");
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(dst_store);
+        std::fs::remove_dir_all(&dir).expect("remove history import fixture");
     }
 
     #[test]

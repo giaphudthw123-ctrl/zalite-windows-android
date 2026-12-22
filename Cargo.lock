@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "ctdozlite"
-version = "0.3.10"
+version = "1.0.0"
 dependencies = [
  "aes",
  "aes-gcm",

@@ -43,11 +43,13 @@ impl MediaTicket {
 /// This bounds decoded buffers waiting in the otherwise unbounded event channel.
 pub struct DecodedMedia {
     pub(super) image: egui::ColorImage,
+    _pending_bytes: Option<rush::Gauge>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl DecodedMedia {
     pub(super) fn new(image: egui::ColorImage, permit: tokio::sync::OwnedSemaphorePermit) -> Self {
         Self {
+            _pending_bytes: rush::gauge(Metric::DecodedBytes, image.pixels.len() as u64 * 4),
             image,
             _permit: permit,
         }
@@ -266,6 +268,17 @@ impl ZaloGuiApp {
     pub(super) fn trim_hidden_media(&mut self) {
         self.loading_stickers.cancel_non_avatars();
         self.sticker_textures.trim(HIDDEN_BYTES);
+        self.shared_archive_cache = None;
+        self.member_lookup_cache = None;
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn release_tray_textures(&mut self) {
+        self.loading_stickers.cancel_scope(false);
+        self.sticker_textures.trim(0);
+        for key in self.sticker_textures.avatar_lru.borrow_mut().set_budget(4 * 1024 * 1024) {
+            self.sticker_textures.avatar_textures.remove(&key);
+        }
     }
     pub(super) fn update_media_cache(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| {
@@ -295,6 +308,7 @@ impl ZaloGuiApp {
             self.media_minimized_at = None;
             self.media_minimized_trimmed = false;
             self.sticker_textures.trim(CACHE_BYTES);
+            self.sticker_textures.avatar_lru.borrow_mut().set_budget(AVATAR_CACHE_BYTES);
         }
         if !self.loading_stickers.pending.is_empty() {
             ctx.request_repaint_after(Duration::from_secs(35));

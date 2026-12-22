@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::chat::{self, Thread};
+use crate::rush::{add as count_rush, Metric};
 use crate::session::Session;
 use crate::store::{self, MessageStore};
 
@@ -526,7 +527,8 @@ where
     if send_phone_prompt && last_phone_sync_complete() {
         let mut snapshot = threads.clone();
         *threads = tokio::task::spawn_blocking(move || -> Result<Vec<Thread>> {
-            MessageStore::open(DB_PATH)?.hydrate_threads(&mut snapshot, 500)?;
+            let added = MessageStore::open(DB_PATH)?.hydrate_threads(&mut snapshot, 500)?;
+            count_rush(Metric::PhoneHydrate500Added, added as u64);
             Ok(snapshot)
         })
         .await??;
@@ -681,9 +683,11 @@ where
         tokio::task::spawn_blocking(move || -> Result<(usize, Vec<Thread>)> {
             let mut st = MessageStore::open(&db_path_clone)?;
             let n = store::persist_threads(&mut st, &snapshot)?;
+            count_rush(Metric::SyncDbInserted, n as u64);
             let mut hydrated = snapshot;
-            st.hydrate_threads(&mut hydrated, 500)?;
-            chat::save_threads_cache(&hydrated);
+            let added = st.hydrate_threads(&mut hydrated, 500)?;
+            count_rush(Metric::SyncHydrate500Added, added as u64);
+            chat::save_threads_cache_from(&hydrated, chat::DirectCacheSource::Sync);
             Ok((n, hydrated))
         })
         .await??;
@@ -1293,8 +1297,9 @@ pub async fn import_sync_v2_messages(s: &Session, url: &str) -> Result<usize> {
             persist_v2_partitions(&mut store, partitions, &transfer.partitions, &uin, &my_name)?;
 
         let mut cached_threads = crate::chat::load_threads_cache();
-        if store.hydrate_threads(&mut cached_threads, 50).is_ok() {
-            crate::chat::save_threads_cache(&cached_threads);
+        if let Ok(added) = store.hydrate_threads(&mut cached_threads, 50) {
+            count_rush(Metric::V2Hydrate50Added, added as u64);
+            chat::save_threads_cache_from(&cached_threads, chat::DirectCacheSource::V2);
         } else {
             // Cache refresh is best effort after the message transaction has committed.
             crate::logger::log_error("sync_v2", "Messages saved but thread cache refresh failed");

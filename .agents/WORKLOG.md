@@ -1412,3 +1412,152 @@ Entry template:
 - Changes: publish the previous image recovery work and record the read-only findings in `docs/verification/2026-12-20-zalite-state-consistency.md`.
 - Verification: Windows library suite passed 531 tests, with 3 ignored. The optimized photo executable reported ZaLite v0.3.10. The 30-switch Release result and a live-account photo retry were not available at handoff.
 - Status: candidate and audit ready for the existing remote fix branch.
+
+## 2026-12-20 — Reconcile ZaLite cached conversation state (agent: Codex)
+- Request: address the seven state findings, with cached member profiles, read state and pins.
+- Changes: retain the existing shared preview key for SYNC-01. Reuse member data and invalidate lookups when profiles change. Confirm read and pin commands, accept newer authoritative snapshots, batch thread writes, retain monotonic read cursors and reuse the archive projection. Reconcile confirmed Android sends by exact client ID within the account and conversation. Reuse the existing UTC formatting in the shared logger so the mobile Rust crate compiles.
+- Verification: Windows library suite passed 538 tests with 3 ignored. All 8 mobile Rust recent snapshot tests and both Android host JUnit tests passed. The patch passed the whitespace and apply checks. Live Zalo, an installed APK and a matched CPU/RAM benchmark remain open.
+- Status: source patch for the local Windows and Android checkout.
+
+## 2026-12-20 — Reduce transient Windows history memory (agent: Codex)
+- Request: investigate background RAM, compare public Zalux lifecycle code and implement an independent ZaLite reduction.
+- Changes: stage only changed conversations for the usual realtime SQLite write after the full snapshot succeeds. Keep the startup projection separate and fall back to the existing full write for migrations, catch-up, reaction replay and after failures. Drop derived archive/member views on the existing background media trim.
+- Verification: 539 Windows library tests passed with 4 ignored. The isolated 64-chat probe ran both modes twice. Private Bytes increased 61.86–61.87 MiB for all 32,000 rows and 3.31–3.32 MiB for 1,780 staged rows. A matched signed-in tray benchmark remains open.
+- Status: local Windows RAM candidate.
+
+## 2026-12-20 — Design a smaller Windows background footprint (agent: Codex)
+- Request: download and study Zalux, explain the current Windows runtime, investigate reported 6–8% RAM and prepare a detailed design before coding.
+- Findings: cloned Zalux Mod at 2d0b2a7 and upstream Zalux-R at 7e24072. ZaLite keeps the root window and loaded timelines when hidden. The Mod closes the main window and releases reloadable UI state. A Windows sample of the current ram-test binary with a visible inactive window had medians of 376.57 MiB Working Set, 275.39 MiB private working set and 285.69 MiB Private Bytes.
+- Deliverable: docs/specs/windows-performance/background-memory-design.md covers current data flow, lifetime separation, SQLite-backed chat pages, a staged rollout and A/B gates. The 101-second observation did not capture the tray or the reported 6–8% sample.
+- Status: design and evidence only. The app source already present in this checkout was left in its previous working state.
+
+## 2026-12-20 — Page Windows chat history and release saved tray data (agent: Codex)
+- Request: implement local chat paging and lower tray RAM, retain the existing UI and use the user's real Windows application to compare.
+- Changes: load SQLite chat pages by time and message ID, retain existing drawer and search access to released history, persist typed metadata for replay, and release cold rows only after the latest successful write. Reduce hidden texture retention.
+- Verification: Windows Release built and passed the version probe. Windows library suite passed 541 cases with 4 ignored. The user-profile baseline was observed after 121 seconds. The report records the baseline and the local EXE identity.
+- Status: release and before/after traces completed on the real profile. At about 2 minutes in the tray, private working set went from 148.77 to 249.44 MiB (3.10% on the candidate). Private Bytes went from 354.96 to 268.33 MiB. Final-minute CPU went from 1.01% to 0.70%. The candidate had an observed 1,334.23 MiB startup peak. A matched cold-start run remains open.
+
+## 2026-12-20 — Write changed ZaLite message rows and batch startup cache (agent: Codex)
+- Request: retain the existing UI and reduce Windows worker writes for real-profile catch-up and chat switching.
+- Changes: stage exact changed message IDs when the history baseline is established, skip equivalent SQLite updates, and coalesce startup cache writes in a 900 ms window.
+- Verification: 543 Windows library tests passed and 4 were ignored. Release x64 passed the version probe and checksum verification. Real-profile comparison is tracked in docs/verification/2026-12-20-windows-worker-delta.md.
+- Status: local Release in target/ZaLite-0.3.10-worker-delta/zalite.exe.
+
+## 2026-12-20 — Plan Windows performance and visual changes for three-group messaging (agent: Codex)
+- Request: prepare a handoff for 6.2 Soul covering RAM, CPU, core, sync, calls, PC integration options and the reference notification design.
+- Context: sending a text still requests a full history snapshot. A failed send can restore text without checking the original thread. Cache and DB write timestamps changed 26 times each in 31.94 seconds. Per-event attribution needs instrumentation.
+- Changes: docs/superpowers/plans/2026-12-20-zalite-windows-soul.md defines the three-group send-and-switch workload, correctness tests, per-module work, acceptance gates and rollback.
+- Verification: checked 23 referenced source paths, 15 existing Rust test names, local links and the EXE hash. Passive process observations on the real worker-delta binary found a short 11.48% CPU sample. The three-group workload and reported RAM peak were not confirmed during those samples.
+- Status: planning and measurements completed. Implementation and controlled A/B remain open.
+
+## 2026-12-20 — Cross-check three-group sending on Windows (agent: Hải / Codex and three reviewers)
+- Request: continue Huy's work, split coding and UX QA, cross-review the reported issues and run check and Clippy after each round.
+- Context / root cause: a separate copy of the original event handler reproduced an A failure in B and 30 full snapshots for 30 stable sends. SQLite hydration also merged distinct IDs by text and time. The older-page cursor shadowed the chat ID.
+- Changes: recover composer failures by account, epoch and chat. Keep draft collisions available in-session. Use a single send identity index, persist changed IDs and reconcile outgoing provisional rows. Skip unchanged poll writes and track reaction replay. Scope history reads, defer roster copies and deduplicate push contacts. Add G3 fixtures, PROJECT_STATE and docs/verification/2026-12-20-g3-qa.md.
+- Verification: three rounds of cargo check and ordinary all-target Clippy passed. Strict Clippy still stops at the pre-existing build.rs:132 warning. Discarded a shared-cache run against the baseline and verified a freshly linked 567-test candidate. 563 passed, 4 ignored, 14 identity integration tests passed. Seven G3 tests passed including 30 sends with zero full snapshots after baseline. Staging Private Bytes delta for the isolated 32k-row fixture was 61.86–61.87 MiB full and 2.35–2.39 MiB for one changed row plus cache. Patch checks and x64 Release version/hash passed.
+- Status: local candidate target/ZaLite-0.3.10-g3-hai/zalite.exe. Live messaging, signed-in CPU/RAM, DPI, persistent failure queue and remaining QA findings are open. No real chats sent.
+
+## 2026-12-21 — Separate busy incoming traffic from idle recovery in G3 (agent: Lộc / Codex)
+- Request: align with Hải on the corrected 3% after 120 seconds at rest, ~6% during busy messaging and outstanding group calls.
+- Context / root cause: ACK staging tests did not cover live incoming traffic. The GUI can still construct a startup snapshot before worker coalescing. The cache timestamp changed 47 times in both the first and last observation windows despite different resident memory. The cause of the reported peak remains open.
+- Changes: exchanged findings with Hải in the designated Codex thread. Added docs/superpowers/plans/2026-12-21-zalite-rush-hour.md and linked it from the previous plan. No product or UI edits by Lộc.
+- Verification: rechecked G3 EXE SHA-256 and recalculated 160 historical samples over 181.07 seconds, CPU mean 1.76%, observed PWS max 200.58 MiB, PB max 285.29 MiB. Checked 14 local links. No phase markers in this trace. No ZaLite process available at the follow-up check.
+- Status: plan and handoff done. Pending instrumented real-profile comparison, independent group call checks with consenting testers and verification of previous bugs. No messages sent via ZaLite and no calls placed.
+
+## 2026-12-21 — Cloud text and first painted frame after switching  (agent: Hải / Codex and reviewers)
+- Request: continue G3 with independent UX and code review, inspect the local recording, run Cargo check and Clippy each round.
+- Context / root cause: one-frame flash at ~1.30 s and repeated placeholders. Four pre-fix failures reproduced a 26-point tail offset, missing pin on drawer reload and a discarded duplicate carrying a valid body. No attribution to a specific private message.
+- Changes: retain composer measurement and snap on eligible local page completion. Repair matching blank text in merge, cache, page and SQLite paths. Protect special or conflicting records on replay. Bound photo recovery after invalidated remote cache. Add synthetic UX checks and docs/verification/2026-12-21-cloud-switch.md.
+- Verification: check, ui-preview and ordinary all-target Clippy passed. Strict Clippy stopped at existing build.rs:132. 25 focused tests passed, 577 library tests passed and 4 ignored. Release x64 version and SHA-256 verified. Cloud patch checked both ways against local G3.
+- Status: local target/ZaLite-0.3.10-cloud-switch/zalite.exe, SHA-256 4462E0F8B2F5C3404BB79F422CEBF0AC8C8DC2B8A62291E298B37A27D1CC7A2D. Signed-in replay and real DPI unverified. Separate group-call review identified possible simultaneous individual dialing after group setup failure. No calls, real messages or protocol changes.
+
+## 2026-12-21 — Isolated opt-in rush-hour counters  (agent: Hải / Codex and reviewers)
+- Request: give Lộc a separate measurement build for busy traffic and verify the path from GUI events to the cache writer.
+- Context / root cause: the GUI can copy startup rows before the worker batches writes. A file timestamp cannot distinguish direct writes, skipped revisions and deferred flushes. Busy RAM cause remains unproven.
+- Changes: added fixed aggregate counters, a bounded off-UI CSV sampler disabled by default, owner and revision outcomes, drop accounting and synthetic event-to-writer tests. Independent review caught a swallowed blocking task error and missing batch discard accounting. Updated PROJECT_STATE and docs/verification/2026-12-21-rush-probe.md.
+- Verification: check and ordinary all-target Clippy passed every round with the G3 warning set. Strict Clippy stops at pre-existing build.rs:132. ui-preview passed, 580 library tests passed with 4 ignored, 14 integration and 6 focused reruns passed. Separate recorder test verified no output when off, numeric-only samples and balanced pending rows. Both patches apply and reverse cleanly. Verified x64, version and SHA-256 on both executables.
+- Status: target/ZaLite-0.3.10-rush-probe/zalite.exe SHA-256 7C82FF7CCCE675D1CAAB27040A4A34F29CF69A39EFD35151EF75C4E576C79F0C. Real load, end-to-end catch-up markers and signed-in R0–R5 measurements remain open. No changes to protocol, timer cadence or cache limits.
+
+## 2026-12-21 — Hand off outstanding Windows fixes and regression checks (agent: Lộc / Codex)
+- Request: ask the existing group-switch coding chat to reconcile completed, ongoing and remaining work, fix new bugs and protect prior features.
+- Context / root cause: Cloud/Switch and Rush Probe were already built. The group setup error path in src/call.rs can still reach individual dialing with a nonempty list. No live reproduction or root-cause attribution for the reported call issue.
+- Changes: sent the owner-authorized follow-up to “Sửa lỗi gửi tin khi đổi nhóm” with priorities, regression cases, release and real-profile acceptance criteria. No source edits by Lộc.
+- Verification: checked both local Release hashes against their reports. The recipient acknowledged the expanded request and started with group call safety. No live calls or ZaLite messages sent.
+- Status: handoff complete. Implementation is in progress in the designated chat. Signed-in acceptance, busy RAM and actual group calls remain unverified.
+
+## 2026-12-21 — Finish Win21 Safe and close SQLite fixtures before cleanup (agent: OpenCode)
+- Request: resume the group-switch chat's Windows build and explain repeated history databases.
+- Context / root cause: the previous Release was interrupted and its external Rust cache was absent. Two tests suppressed Windows error 32 when removing directories with live SQLite handles. The matching Temp databases held synthetic rows. Read-only comparison showed the two older document/photo databases shared all 722 message keys with the default database; content equality was not checked.
+- Changes: drop the stores before checking directory removal in src/account_manager.rs and src/store.rs. Keep Win21 changes and the optional notification patch separate. Update PROJECT_STATE and docs/verification/2026-12-21-win21-safe.md. Restored build tools under ignored target. No existing history files removed or merged.
+- Verification: both cleanup checks failed before the fix and passed after with zero leftover directories. 37 focused tests, 598 library tests (4 ignored), 19 integration tests, check, ui-preview, ordinary Clippy and diff checks passed. Strict Clippy still fails at build.rs:132. Verified Release PE x64, version and SHA-256 5FDC343DE83D72A5D3751F836BA94DAD261B9C6917668B4CB72C167B6552CE7D.
+- Status: local build complete at target/ZaLite-0.3.10-win21-safe/zalite.exe. Live messaging, group calls, DPI, real load and coverage unverified. No real messages or calls placed.
+
+## 2026-12-21 — Plan native video playback and consistent media actions for Lộc (agent: Codex)
+- Request: plan only, work sequentially, compare Zalux-R and keep ordinary web link handling and the existing session.
+- Context / root cause: the earlier drawer directly opened the browser. The local draft routes both entry points to open_video. The V1 failure selected a poster as video in a fixture. The actual 00:00 cause is unverified. The two temporary image paths no longer exist.
+- Changes: docs/specs/zalo-pc-behavior/2026-12-21-shared-media.md and docs/superpowers/plans/2026-12-21-native-video.md followed by 2026-12-21-shared-media-loc.md. V1–V4 and M1–M6 cover media, files, link behavior, late layout and release checks.
+- Verification: compared local source, saved pre-change snapshot, V1/B2 logs and Zalux-R b9cbe38. Rechecked the Win21 Safe SHA-256, 81 local references and 7 upstream references. No builds, runtime tests, changes to app code or login, or new agent runs.
+- Status: specification and sequential handoff ready. Implementation and verification on a signed-in Windows Release remain open.
+
+## 2026-12-21 — Transfer sequential ZaLite 1.0.0 media implementation to Hải (agent: Lộc / Codex)
+- Request: send Hải all three documents, prioritize in-app chat and drawer video, then remaining media with old features and UI preserved. Target Windows 1.0.0.
+- Context: package and lockfile were 0.3.10 before handoff. The GUI, CLI and Windows resource builder consume the package version.
+- Changes: sent the owner-authorized summary to the existing group-switch chat, including version checks, regression cases and separate build directories. No source edits or additional workers by Lộc.
+- Verification: Hải acknowledged the 1.0.0 target, sole ownership and V1–V4 before M1–M6. No new binary or test result claimed at handoff.
+- Status: handoff complete. Implementation and signed-in verification remain with Hải.
+
+## 2026-12-21 — Plan G1/G2, audit I/O thread và write amplification (agent: OpenCode)
+- Request: đọc dự án, tranh luận hướng Rust+GPUI / Rust backend + C++/Qt, lập plan G1 G2 và ghi lại lỗi phát hiện để giao chat agent sửa.
+- Context / root cause (audit tĩnh, chưa sửa code, chưa chạy tài khoản thật):
+  - Owner đo trên máy 4C/8T @ 2,1 GHz: idle ~1% tổng; có tin đến 6–7% rồi ổn định 5,2% tổng
+    (~42% một logical core), disk 1,4 MB/s, net 3,0 Mbps; đổi chat nhảy; rush 3 chat 9–10%.
+  - Nghi phạm chính: poll refresh (`src/chat.rs` ~5861) gọi `persist_threads` toàn bộ
+    (store.rs:883–966) + `save_threads_cache_from` ghi hai bản JSON
+    (`accounts/{owner}_threads.json` và `threads_cache.json`, chat.rs:1499–1600) mỗi lần flush,
+    không fingerprint; mỗi lần ghi cache gọi `active_uin_from_session()` (DPAPI read, chat.rs:1462).
+  - `store.rs:53–136` không bật WAL/synchronous/busy_timeout.
+  - Poll gọi `get_cloud_messages(..., 50)` cho mọi group mỗi vòng (~chat.rs:5845–5856).
+  - Blocking DPAPI/file I/O trên thread Tokio tại worker.rs:1571, 1612–1614 (giữ session lock
+    xuyên qua `switch_to_account`), 1969–1972, 2160, 4310–4313, 190, 112–116 và chat.rs ~5861.
+  - I/O đồng bộ trên UI thread còn ở gui/stickers.rs:165,179; gui/theme.rs:377; gui/modals.rs:3866
+    (theme/font startup tại theme.rs:287,1250–1290 là allowlist).
+  - Panel tài khoản đã off UI từ 2026-11-22 (modals.rs:2038,2100 + worker.rs:1588–1604 spawn_blocking) — giữ nguyên.
+  - Tài liệu lệch: README tải 0.3.5, PROJECT_STATE 0.3.10, Cargo 0.3.10, mục tiêu worklog 1.0.0;
+    AGENTS.md mô tả fork macOS ctdozlite trong khi README/Cargo là Zalite Windows-first.
+- Changes: thêm `docs/plans/zalite-master-plan-g1-g2.md`, `prompt-1-io-cleanup.md`,
+  `prompt-2-g1-write-path.md`, `prompt-3-g2-qt-proto.md`, `bugs-found-2026-12-21.md`.
+  Không sửa mã nguồn.
+- Verification: chỉ đọc code + grep + đếm dòng; chưa build, chưa chạy test, chưa đo lại sau sửa.
+  Số dòng theo working tree hiện tại (nhiều file chưa commit) nên có thể lệch.
+- Status: plan + audit xong, chờ chat agent thực thi prompt-1 → G0/prompt-2 → (gate) prompt-3.
+
+## 2026-12-21 — Tóm tắt chẩn đoán 30 phút cho owner (agent: OpenCode)
+- Request: gom lại vấn đề đã tổng hợp và cách xác định nguyên nhân nhanh, đặt vào thư mục plan của repo.
+- Context: owner cần một file ngắn để tự chẩn đoán trước khi giao agent; tránh kết luận sai "không thấy lỗi thì đổi C++".
+- Changes: thêm `docs/plans/tom-tat-chan-doan-va-viec-can-lam.md` (số đo thật, 3 bước chẩn đoán:
+  rush-probe với `ZALITE_RUSH_PROBE=1`, Resource Monitor tab Disk xem file nào ghi 1,4 MB/s,
+  Process Explorer Threads xem UI thread hay tokio worker nóng; bảng quyết định write path vs render;
+  cách giao việc/tránh planner bỏ sót; ngưỡng G1). Link file này trong master plan.
+- Verification: chỉ viết tài liệu; không sửa mã, không build, không chạy app.
+- Status: xong; chờ owner chạy 3 bước chẩn đoán và gửi kết quả.
+
+## 2026-12-22 — ZaLite v1.0.0 · Video Windows V1–V4 (agent: Hải / Codex)
+- Request: Mở cùng video trong chat và Kho, truy nguyên trạng thái 00:00.
+- Context / root cause: Kho chuyển ra ngoài, còn đường đọc nguồn có thể lấy nhầm ảnh bìa. Chưa có phản hồi mạng từ clip thật để kết luận nguyên nhân tải lỗi.
+- Changes: src/chat.rs, src/gui.rs, src/gui/{messages,workspace,worker,modals}.rs, src/video_player.rs. Dùng chung luồng mở, tách bìa, kiểm tra cache và khung đầu, hủy theo thế hệ. Cập nhật phiên bản gói và tên hiển thị.
+- Verification: V4 đạt 11/11, check và Clippy thường đạt. Đối chiếu FFmpeg với hai clip tự tạo và tệp hỏng. Bản thử x64 target/ZaLite-1.0.0-native-video/zalite.exe và SHA-256 ghi trong docs/verification/windows-native-video.md.
+- Status: Đã kiểm ngoại tuyến. Chờ lượt thử tài khoản thật, âm thanh và thời điểm lỗi tải.
+
+## 2026-12-22 — Bàn giao ZaLite v1.0.0 Windows x64 · Media M1–M6 (agent: Hải / Codex)
+- Request: Dùng chung hành vi mở nội dung, giữ tính năng cũ và bản Win21 Safe.
+- Context / root cause: Kho thiếu định danh, tệp dùng khóa khác, ảnh lỗi bật web, username đoán theo tên, kích thước khung phụ thuộc ảnh đến muộn. Kiểm tra chéo phát hiện thêm lỗi với GIF, lưu ghi âm, ảnh web và nguồn tải tệp.
+- Changes: src/gui.rs, src/gui/{workspace,messages,doc_preview_ui,modals,worker}.rs và bộ thử cô lập PIN chỉ khi test. Đã cập nhật PROJECT_STATE.md, docs/verification/windows-shared-media.md và kiểm tra hoàn tác bản sao bằng target/hai-win21/ZaLite-1.0.0.patch.
+- Verification: 40 ca mục tiêu, 624 thư viện đạt và 4 bỏ qua, 52 tích hợp đạt. Check thường, ui-preview, Clippy thường và git diff --check đạt. -D warnings còn vướng build.rs:132 như trước. AMD64 target/ZaLite-1.0.0/zalite.exe, SHA-256 828F1148B194A51A6A5A51BBB490F971F3406FB8F4B20AA4A8E70A1CA7A1C970.
+- Status: Đã bàn giao cục bộ. Chờ kiểm tra clip thật, loa, DPI, mạng chậm, CPU và RAM khi bận. Không thay ứng dụng, đăng nhập, gọi, nhắn hay phát hành.
+
+## 2026-12-22 — Commit and push ZaLite Windows 1.0.0 (agent: Hải / Codex)
+- Request: Commit and push the tested Windows changes to GitHub.
+- Context / root cause: The tracked branch and origin both started at 27cf68e. Keep the tested Windows milestones separate and leave unrelated G1/G2 drafts local.
+- Changes: 9559555 captures Win21 stability work and eb3026d captures native media and the package version. Include QA reports and project state. Remove a private machine path from the planning notes.
+- Verification: Compared the staged sources with both local snapshots. Checked changed paths, credential patterns and whitespace. The release binary and local profile data are excluded.
+- Status: Prepared for a normal push to origin/fix/state-consistency-audit without tags or a GitHub release.

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {
     pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub client_id: String,
     pub text: String,
     pub ts: i64,
     pub outgoing: bool,
@@ -179,6 +181,7 @@ pub fn parse(response: &Value, current_user: &str) -> Result<Snapshot> {
             thread.ts = thread.ts.max(ts);
             thread.messages.push(Message {
                 id: message_id,
+                client_id: scalar(message, &["cliMsgId", "clientId", "client_message_id"]),
                 text,
                 ts,
                 outgoing: !from.is_empty() && from == current_user,
@@ -220,6 +223,18 @@ mod tests {
         assert_eq!(row.messages.len(), 2);
         assert_eq!(row.messages[0].text, "Trước");
         assert!(row.messages[1].outgoing);
+    }
+
+    #[test]
+    fn recent_message_exposes_client_identity_separately_from_server_identity() {
+        let snapshot = parse(&json!({"data":[{"idTo":"peer","messages":[
+            {"msgId":"200","cliMsgId":"00019","content":"fixture","uidFrom":"self","ts":1},
+            {"msgId":"201","content":"fixture","uidFrom":"self","ts":2}
+        ]}]}), "self").unwrap();
+        let rows = &snapshot.conversations[0].messages;
+        assert_eq!(rows[0].id, "200");
+        assert_eq!(rows[0].client_id, "00019");
+        assert!(serde_json::to_value(&rows[1]).unwrap().get("client_id").is_none());
     }
     #[test]
     fn incoming_counterpart_group_bucket_and_nested_json_are_supported() {

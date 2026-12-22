@@ -14,6 +14,13 @@ pub(super) struct State {
     open: bool,
 }
 
+#[cfg(test)]
+impl State {
+    pub(super) fn open_key(&self) -> Option<&str> {
+        self.open.then_some(self.key.as_str())
+    }
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct DownloadedAttachments(Vec<(String, std::path::PathBuf)>);
 
@@ -124,16 +131,21 @@ impl ZaloGuiApp {
                 if url.is_empty() || !self.pending_attachment_downloads.insert(key.clone()) {
                     return;
                 }
-                if WORKER_TX.get().is_some_and(|tx| {
-                    tx.send(WorkerCmd::DownloadFile {
-                        account: self.user_uin.clone(),
-                        key: key.clone(),
-                        url,
-                        file_name: name,
-                        download_dir: self.settings.download_dir.clone(),
-                    })
-                    .is_ok()
-                }) {
+                let command = WorkerCmd::DownloadFile {
+                    account: self.user_uin.clone(),
+                    key: key.clone(),
+                    url,
+                    file_name: name,
+                    download_dir: self.settings.download_dir.clone(),
+                };
+                #[cfg(test)]
+                let sent = {
+                    self.test_media_commands.push(command);
+                    true
+                };
+                #[cfg(not(test))]
+                let sent = WORKER_TX.get().is_some_and(|tx| tx.send(command).is_ok());
+                if sent {
                     self.show_toast("Đang tải tệp…");
                 } else {
                     self.pending_attachment_downloads.remove(&key);
@@ -162,6 +174,10 @@ impl ZaloGuiApp {
     }
 
     pub(super) fn open_doc_preview(&mut self, key: String, url: String, name: String) {
+        if self.doc_preview.open && self.doc_preview.loading && self.doc_preview.account == self.user_uin
+            && self.doc_preview.key == key && self.doc_preview.url == url {
+            return;
+        }
         self.doc_preview.generation =
             NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.doc_preview.loading = true;

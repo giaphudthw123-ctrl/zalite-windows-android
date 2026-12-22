@@ -5,6 +5,7 @@
 use anyhow::Result;
 use serde_json::{json, Value};
 
+use crate::rush::{add as count_rush, Metric};
 use crate::session::{obj, Session};
 
 #[path = "poll.rs"]
@@ -75,12 +76,99 @@ pub struct ChatMessage {
     pub link_src: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_source: Option<Value>,
+    /// Last acknowledged poll detail. Kept separate from immutable network fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_poll: Option<Box<poll::PollConfirmation>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub resolved_mention_uids: std::collections::BTreeMap<String, String>,
 }
 
 impl ChatMessage {
+    pub(crate) fn plain_text_record(&self) -> bool {
+        use crate::message_model::MessageKind;
+        let text_type = match self.wire_ref.original_type.as_ref() {
+            None => true,
+            Some(Value::String(kind)) => {
+                matches!(kind.trim(), "" | "webchat" | "chat.text" | "text")
+            }
+            Some(Value::Number(code)) => code.as_i64() == Some(1),
+            _ => false,
+        };
+        text_type
+            && matches!(self.kind, MessageKind::Text | MessageKind::Unknown)
+            && self.sticker_id.is_none()
+            && self.link_url.is_none()
+            && self.link_title.is_none()
+            && self.link_desc.is_none()
+            && self.link_thumb.is_none()
+            && self.link_src.is_none()
+    }
+
+    /// Fill a blank body from another copy of the same message in this conversation.
+    /// Call before merging wire fields so both identities can still be checked.
+    pub(crate) fn restore_missing_text(&mut self, other: &Self) -> bool {
+        if !self.text.trim().is_empty()
+            || self.is_outgoing != other.is_outgoing
+            || matches!(self.id.trim(), "" | "0")
+            || !self.plain_text_record()
+            || !other.plain_text_record()
+            || matches!(
+                other.text.trim(),
+                "" | "sendBubbleMessage" | "[Tin nhắn]" | "[Tin nhắn đã thu hồi]"
+            )
+            || other.text.trim_start().starts_with("[Đã thu hồi]")
+        {
+            return false;
+        }
+        if self.id != other.id {
+            // An ACK without a server ID can arrive after its ID-only echo.
+            let (local, confirmed) = if self.id.starts_with("out_") {
+                (&*self, other)
+            } else {
+                (other, &*self)
+            };
+            let Some(client) = confirmed_client_id(confirmed) else {
+                return false;
+            };
+            if local.id.strip_prefix("out_") != Some(client.as_str())
+                || client_message_id(local).as_ref() != Some(&client)
+            {
+                return false;
+            }
+        }
+        for message in [&*self, other] {
+            if !message.client_message_id.trim().is_empty()
+                && message.client_message_id != "0"
+                && client_message_id(message).is_none()
+            {
+                return false;
+            }
+        }
+        for (left, right) in [
+            (
+                wire_sender(self.wire_ref.sender.as_ref()),
+                wire_sender(other.wire_ref.sender.as_ref()),
+            ),
+            (
+                wire_identity(self.wire_ref.server_id.as_ref()),
+                wire_identity(other.wire_ref.server_id.as_ref()),
+            ),
+            (
+                wire_identity(self.wire_ref.client_id.as_ref()),
+                wire_identity(other.wire_ref.client_id.as_ref()),
+            ),
+            (client_message_id(self), client_message_id(other)),
+        ] {
+            if matches!((left, right), (Some(a), Some(b)) if a != b) {
+                return false;
+            }
+        }
+        self.text.clone_from(&other.text);
+        true
+    }
+
     pub fn merge_message_metadata(&mut self, incoming: &Self) -> bool {
+        let poll_changed = poll::restore_confirmation(self, incoming);
         let previous_mentions = self.resolved_mention_uids.clone();
         self.resolved_mention_uids
             .extend(incoming.resolved_mention_uids.clone());
@@ -108,7 +196,7 @@ impl ChatMessage {
             self.history_source = incoming.history_source.clone();
         }
         self.delivery = self.delivery.merge(incoming.delivery);
-        previous_mentions != self.resolved_mention_uids
+        poll_changed || previous_mentions != self.resolved_mention_uids
             || before
                 != (
                     self.kind,
@@ -139,7 +227,15 @@ impl ChatMessage {
     }
 
     fn merge_reaction_metadata_inner(&mut self, incoming: &Self) -> bool {
-        let model_changed = self.merge_message_metadata(incoming);
+        // Cloud history and preview events can arrive as an ID-only row followed
+        // by its full body. The repair must also trigger incremental persistence.
+        let restored_text = self.restore_missing_text(incoming);
+        // Replaying a rejected body must not rewrite the type or identity that
+        // protected the blank record on the first pass.
+        let rejected_body = self.text.trim().is_empty()
+            && incoming.plain_text_record()
+            && (!self.plain_text_record() || !incoming.text.trim().is_empty());
+        let model_changed = !rejected_body && self.merge_message_metadata(incoming);
         let previous_provenance = self.reaction_snapshot_provenance.clone();
         let before = (
             self.reaction_summaries.clone(),
@@ -149,7 +245,7 @@ impl ChatMessage {
             self.reaction_authoritative_snapshot,
             self.reaction_versions.clone(),
         );
-        if self.client_message_id.is_empty() {
+        if !rejected_body && self.client_message_id.is_empty() {
             self.client_message_id = incoming.client_message_id.clone();
         }
         let accept_snapshot = incoming.reaction_authoritative_snapshot
@@ -253,7 +349,8 @@ impl ChatMessage {
         {
             self.reactions = incoming.reactions.clone();
         }
-        model_changed
+        restored_text
+            || model_changed
             || previous_provenance != self.reaction_snapshot_provenance
             || before
                 != (
@@ -886,9 +983,43 @@ fn client_message_id(message: &ChatMessage) -> Option<String> {
     }
 }
 
-#[derive(Default)]
+/// Return the exact client key that an outgoing server row can safely supersede.
+/// A conflicting wire identity must never authorize removal of a pending row.
+pub(crate) fn confirmed_client_id(message: &ChatMessage) -> Option<String> {
+    if !message.is_outgoing || message.id.starts_with("out_") {
+        return None;
+    }
+    let client = client_message_id(message)?;
+    if client == message.id || server_message_id(message)? != message.id {
+        return None;
+    }
+    for (wire, expected) in [
+        (&message.wire_ref.server_id, &message.id),
+        (&message.wire_ref.client_id, &client),
+    ] {
+        if wire.is_some() && wire_identity(wire.as_ref()).as_ref() != Some(expected) {
+            return None;
+        }
+    }
+    Some(client)
+}
+
+#[cfg_attr(not(test), derive(Default))]
 struct MessageIdentityIndex {
     rows: std::collections::HashMap<(u8, String), std::collections::HashSet<usize>>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static IDENTITY_INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl Default for MessageIdentityIndex {
+    fn default() -> Self {
+        IDENTITY_INDEX_BUILDS.with(|count| count.set(count.get() + 1));
+        Self { rows: Default::default() }
+    }
 }
 
 impl MessageIdentityIndex {
@@ -923,6 +1054,16 @@ impl MessageIdentityIndex {
                 rows.remove(&index);
             }
         }
+    }
+
+    fn stable_row_id(&self, message: &ChatMessage) -> Option<String> {
+        let id = server_message_id(message)?;
+        if id != message.id || id == message.client_message_id || id.starts_with("out_") {
+            return None;
+        }
+        // Even a unique wire identity must address exactly one stored row.
+        let rows = self.rows.get(&(3, id.clone()))?;
+        (rows.len() == 1).then_some(id)
     }
 
     fn find(&self, messages: &[ChatMessage], incoming: &ChatMessage) -> Option<usize> {
@@ -979,28 +1120,41 @@ impl MessageIdentityIndex {
     }
 }
 
+enum MergeSource {
+    Snapshot { authoritative_id: bool },
+    SendAck,
+}
+
 /// Merge a local send acknowledgement without replacing an existing server clock.
-pub(crate) fn merge_sent_message(thread: &mut Thread, mut message: ChatMessage) {
-    let mut identities = MessageIdentityIndex::default();
-    for (row, existing) in thread.messages.iter().enumerate() {
-        identities.insert(existing, row);
-    }
-    if identities
-        .find(&thread.messages, &message)
-        .is_some_and(|row| server_message_id(&thread.messages[row]).is_some())
-    {
-        // The acknowledgement receipt time is not the server's message timestamp.
-        message.ts = 0;
-        message.time.clear();
-    }
-    merge_thread_into(
+pub(crate) fn merge_sent_message(thread: &mut Thread, message: ChatMessage) {
+    merge_sent(thread, message, None);
+}
+
+/// Collect changed row IDs, including delivery changes, and return the final server ID.
+/// A missing result requires a full write because the key was absent, ambiguous or changed.
+pub(crate) fn merge_sent_message_tracking(
+    thread: &mut Thread,
+    message: ChatMessage,
+    pending_rows: &mut std::collections::HashSet<String>,
+) -> Option<String> {
+    merge_sent(thread, message, Some(pending_rows))
+}
+
+fn merge_sent(
+    thread: &mut Thread,
+    message: ChatMessage,
+    pending_rows: Option<&mut std::collections::HashSet<String>>,
+) -> Option<String> {
+    merge_thread(
         thread,
         Thread {
             messages: vec![message],
             ..Default::default()
         },
-        false,
-    );
+        MergeSource::SendAck,
+        pending_rows,
+        |_| {},
+    ).0
 }
 
 /// Merge `incoming` thread into `target`. When `incoming_id_is_authoritative` is `true`,
@@ -1020,10 +1174,51 @@ pub(crate) fn merge_thread_into_observing(
     incoming_id_is_authoritative: bool,
     on_inserted: impl FnOnce(&[ChatMessage]),
 ) {
+    merge_thread_into_tracking(target, incoming, incoming_id_is_authoritative, None, on_inserted);
+}
+
+/// Row outcomes for one merge against the loaded timeline. Side effects on older
+/// read receipts do not convert replayed input rows into new messages.
+#[derive(Default)]
+pub(crate) struct MergeCounts {
+    pub(crate) inserted: u64,
+    pub(crate) replayed: u64,
+    pub(crate) changed: u64,
+    pub(crate) incoming: u64,
+    pub(crate) ignored: u64,
+}
+
+/// Collect inserted and modified message IDs before updating the thread preview.
+pub(crate) fn merge_thread_into_tracking(
+    target: &mut Thread,
+    incoming: Thread,
+    incoming_id_is_authoritative: bool,
+    pending_rows: Option<&mut std::collections::HashSet<String>>,
+    on_inserted: impl FnOnce(&[ChatMessage]),
+) -> MergeCounts {
+    merge_thread(
+        target,
+        incoming,
+        MergeSource::Snapshot { authoritative_id: incoming_id_is_authoritative },
+        pending_rows,
+        on_inserted,
+    ).1
+}
+
+fn merge_thread(
+    target: &mut Thread,
+    incoming: Thread,
+    source: MergeSource,
+    mut pending_rows: Option<&mut std::collections::HashSet<String>>,
+    on_inserted: impl FnOnce(&[ChatMessage]),
+) -> (Option<String>, MergeCounts) {
     if incoming.presentation.posting_restricted.is_some() {
         target.presentation.posting_restricted = incoming.presentation.posting_restricted;
     }
-    if incoming_id_is_authoritative && !incoming.id.is_empty() && incoming.id != "0" {
+    if matches!(source, MergeSource::Snapshot { authoritative_id: true })
+        && !incoming.id.is_empty()
+        && incoming.id != "0"
+    {
         target.id = incoming.id;
     }
     if is_generic_thread_name(&target.name) && !incoming.name.is_empty() {
@@ -1044,27 +1239,39 @@ pub(crate) fn merge_thread_into_observing(
         identities.insert(message, index);
     }
 
+    let is_ack = matches!(source, MergeSource::SendAck);
+    let mut ack_id = None;
+    let mut counts = MergeCounts::default();
     let previous_len = target.messages.len();
     for msg in incoming.messages {
         if msg.text == "sendBubbleMessage" {
+            counts.ignored += 1;
             continue;
         }
         let found = identities.find(&target.messages, &msg);
         if let Some(idx) = found {
             let existing_msg = &mut target.messages[idx];
+            // Receipt time is local. A subsequent server echo can still correct it.
+            let keep_clock = is_ack && (existing_msg.ts > 0 || server_message_id(existing_msg).is_some());
             identities.remove(existing_msg, idx);
-            existing_msg.merge_reaction_metadata(&msg);
-            if existing_msg.id.starts_with("out_")
+            let mut changed = existing_msg.merge_reaction_metadata(&msg);
+            let rekey = existing_msg.id.starts_with("out_")
                 && !msg.id.is_empty()
-                && !msg.id.starts_with("out_")
-            {
+                && !msg.id.starts_with("out_");
+            if rekey {
                 existing_msg.id = msg.id.clone();
+                changed = true;
             }
             let is_recall = msg.kind == crate::message_model::MessageKind::Recall
                 || msg.text.trim() == "[Tin nhắn đã thu hồi]";
-            if (!is_recall || existing_msg.ts == 0) && msg.ts > 0 && existing_msg.ts != msg.ts {
+            if !keep_clock
+                && (!is_recall || existing_msg.ts == 0)
+                && msg.ts > 0
+                && existing_msg.ts != msg.ts
+            {
                 existing_msg.ts = msg.ts;
                 existing_msg.time = msg.time;
+                changed = true;
             }
             if is_recall && !existing_msg.text.starts_with("[Đã thu hồi]") {
                 if existing_msg.text.trim().is_empty() {
@@ -1073,16 +1280,19 @@ pub(crate) fn merge_thread_into_observing(
                     existing_msg.text = format!("[Đã thu hồi] {}", existing_msg.text);
                 }
                 // Anti-recall: Retain sticker, link_url, link_thumb so user can still see recalled photos & media!
+                changed = true;
             }
             if existing_msg.sticker_id.is_none() && msg.sticker_id.is_some() {
                 existing_msg.sticker_id = msg.sticker_id;
                 existing_msg.sticker_cate_id = msg.sticker_cate_id;
                 existing_msg.sticker_type = msg.sticker_type;
+                changed = true;
             }
             if existing_msg.reply_to_text.is_none() && msg.reply_to_text.is_some() {
                 existing_msg.reply_to_id = msg.reply_to_id;
                 existing_msg.reply_to_sender = msg.reply_to_sender;
                 existing_msg.reply_to_text = msg.reply_to_text;
+                changed = true;
             }
             if existing_msg.link_url.is_none() && msg.link_url.is_some() {
                 existing_msg.link_url = msg.link_url;
@@ -1093,16 +1303,39 @@ pub(crate) fn merge_thread_into_observing(
                 if !msg.text.is_empty() {
                     existing_msg.text = msg.text;
                 }
+                changed = true;
             }
             if existing_msg.reactions.is_empty() && !msg.reactions.is_empty() {
                 existing_msg.reactions = msg.reactions;
+                changed = true;
             }
+            changed |= (msg.is_pinned && !existing_msg.is_pinned)
+                || (msg.is_starred && !existing_msg.is_starred);
             existing_msg.is_pinned = existing_msg.is_pinned || msg.is_pinned;
             existing_msg.is_starred = existing_msg.is_starred || msg.is_starred;
+            if changed {
+                counts.changed += 1;
+            } else {
+                counts.replayed += 1;
+            }
+            if let Some(rows) = pending_rows.as_deref_mut().filter(|_| changed) {
+                rows.insert(existing_msg.id.clone());
+            }
             identities.insert(existing_msg, idx);
+            if is_ack && !rekey {
+                ack_id = identities.stable_row_id(existing_msg);
+            }
         } else {
             let idx = target.messages.len();
             identities.insert(&msg, idx);
+            if is_ack {
+                ack_id = identities.stable_row_id(&msg);
+            }
+            if let Some(rows) = pending_rows.as_deref_mut() {
+                rows.insert(msg.id.clone());
+            }
+            counts.inserted += 1;
+            counts.incoming += u64::from(!msg.is_outgoing);
             target.messages.push(msg);
         }
     }
@@ -1119,8 +1352,13 @@ pub(crate) fn merge_thread_into_observing(
     }
     if latest_incoming_ts > 0 {
         for m in target.messages.iter_mut() {
-            if m.is_outgoing && m.ts <= latest_incoming_ts {
+            if m.is_outgoing && m.ts <= latest_incoming_ts
+                && m.delivery != crate::message_model::DeliveryState::Read
+            {
                 m.delivery = crate::message_model::DeliveryState::Read;
+                if let Some(rows) = pending_rows.as_deref_mut() {
+                    rows.insert(m.id.clone());
+                }
             }
         }
     }
@@ -1138,6 +1376,7 @@ pub(crate) fn merge_thread_into_observing(
     } else if target.time.is_empty() && !incoming.time.is_empty() {
         target.time = incoming.time;
     }
+    (ack_id, counts)
 }
 
 /// Deduplicate `threads` in-place, merging entries that represent the same contact/group
@@ -1258,8 +1497,33 @@ pub fn load_threads_cache() -> Vec<Thread> {
 /// `PRELOAD_MSGS` messages per thread are kept: full history lives in SQLite, and
 /// rewriting every message as pretty JSON on each change cost more than the SQLite write.
 pub fn save_threads_cache(threads: &[Thread]) {
+    save_threads_cache_from(threads, DirectCacheSource::Other);
+}
+
+/// Identify a direct writer without storing any account or conversation keys.
+pub(crate) enum DirectCacheSource {
+    Poll,
+    Sync,
+    V2,
+    Other,
+}
+
+/// Track the best-effort save at its existing startup-snapshot boundary.
+pub(crate) fn save_threads_cache_from(threads: &[Thread], source: DirectCacheSource) {
+    let (ok, err) = match source {
+        DirectCacheSource::Poll => (Metric::CachePollOk, Metric::CachePollErr),
+        DirectCacheSource::Sync => (Metric::CacheSyncOk, Metric::CacheSyncErr),
+        DirectCacheSource::V2 => (Metric::CacheV2Ok, Metric::CacheV2Err),
+        DirectCacheSource::Other => (Metric::CacheOtherOk, Metric::CacheOtherErr),
+    };
+    let written = write_threads_cache(&startup_thread_snapshot(threads));
+    count_rush(if written { ok } else { err }, 1);
+}
+
+/// The on-disk startup cache keeps the sidebar and the latest rows of every chat.
+pub(crate) fn startup_thread_snapshot(threads: &[Thread]) -> Vec<Thread> {
     let keep = crate::store::MessageStore::PRELOAD_MSGS;
-    let slim: Vec<Thread> = threads
+    threads
         .iter()
         .map(|t| Thread {
             presentation: t.presentation.clone(),
@@ -1272,14 +1536,68 @@ pub fn save_threads_cache(threads: &[Thread]) {
             is_group: t.is_group,
             messages: t.messages[t.messages.len().saturating_sub(keep)..].to_vec(),
         })
-        .collect();
-    if let Ok(text) = serde_json::to_string(&slim) {
-        let _ = std::fs::write("threads_cache.json", &text);
-        if let Some(uin) = active_uin_from_session() {
-            let _ = std::fs::create_dir_all("accounts");
-            let _ = std::fs::write(format!("accounts/{uin}_threads.json"), text);
-        }
+        .collect()
+}
+
+static THREAD_CACHE_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static THREAD_CACHE_REVISION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn thread_cache_revision() -> u64 {
+    THREAD_CACHE_REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn write_threads_cache(threads: &[Thread]) -> bool {
+    let Ok(_guard) = THREAD_CACHE_IO.lock() else { return false; };
+    let owner = active_uin_from_session();
+    write_threads_cache_files(threads, owner.as_deref()).is_ok()
+}
+
+pub(crate) fn deferred_cache_skip(
+    owner: &str,
+    revision: u64,
+    current_revision: u64,
+    active_owner: impl FnOnce() -> Option<String>,
+) -> Option<Metric> {
+    // A stale revision short-circuits the session read, even if ownership also changed.
+    if current_revision != revision {
+        Some(Metric::CacheSkipRevision)
+    } else if active_owner().as_deref() != Some(owner) {
+        Some(Metric::CacheSkipOwner)
+    } else {
+        None
     }
+}
+
+pub(crate) fn write_deferred_thread_cache(threads: &[Thread], owner: &str, revision: u64) -> Result<Metric> {
+    let _guard = THREAD_CACHE_IO.lock().map_err(|_| anyhow::anyhow!("History cache writer unavailable"))?;
+    // Startup and phone-sync paths can write while the GUI's snapshot is waiting.
+    if let Some(reason) = deferred_cache_skip(owner, revision, thread_cache_revision(), active_uin_from_session) {
+        return Ok(reason);
+    }
+    write_threads_cache_files(threads, Some(owner))?;
+    Ok(Metric::CacheDeferredOk)
+}
+
+fn write_threads_cache_files(threads: &[Thread], owner: Option<&str>) -> Result<()> {
+    use std::path::Path;
+    let json = serde_json::to_vec(threads)?;
+    if let Some(owner) = owner {
+        std::fs::create_dir_all("accounts")?;
+        let path = format!("accounts/{owner}_threads.json");
+        crate::data_dir::write_private_atomic(Path::new(&path), &json)?;
+        THREAD_CACHE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+        // The account write can succeed even if publishing the shared file fails.
+        count_rush(Metric::CacheAccountFiles, 1);
+        count_rush(Metric::CacheAccountBytes, json.len() as u64);
+    }
+    crate::data_dir::write_private_atomic(Path::new("threads_cache.json"), &json)?;
+    if owner.is_none() {
+        THREAD_CACHE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+    count_rush(Metric::CacheSharedFiles, 1);
+    count_rush(Metric::CacheSharedBytes, json.len() as u64);
+    Ok(())
 }
 
 /// `/api/social/friend/getfriends` — the friend list.
@@ -5543,7 +5861,7 @@ pub async fn poll_new_messages(
     if let Ok(mut store) = crate::store::MessageStore::open("zalo_history.db") {
         let _ = crate::store::persist_threads(&mut store, threads);
     }
-    save_threads_cache(threads);
+    save_threads_cache_from(threads, DirectCacheSource::Poll);
     Ok(())
 }
 
@@ -6041,6 +6359,58 @@ fn extract_link_info(
         _ => (None, None, None, None, None),
     }
 }
+/// A poster and a playable source are different resources, including on legacy rows.
+pub(crate) fn playable_video_url(url: &str, poster: Option<&str>) -> bool {
+    if !crate::session::is_trusted_zalo_media_url(url) || poster == Some(url) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else { return false; };
+    if parsed.scheme() != "https" || !parsed.username().is_empty()
+        || parsed.password().is_some() || parsed.port().is_some() {
+        return false;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    if path == "/" {
+        return false;
+    }
+    ![".jpg", ".jpeg", ".webp", ".png", ".gif", ".bmp", ".jxl", ".avif", ".html", ".pdf", ".zip"]
+        .iter().any(|ext| path.ends_with(ext))
+}
+
+fn video_content_url(content: &Value, poster: Option<&str>) -> Option<String> {
+    let decoded = content.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let content = decoded.as_ref().unwrap_or(content);
+    let params = content.get("params");
+    let nested = params.and_then(Value::as_str).and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let params = nested.as_ref().or(params);
+    for field in ["videoUrl", "playUrl", "href", "oriUrl", "hdUrl", "normalUrl", "url"] {
+        for obj in [Some(content), params].into_iter().flatten() {
+            if let Some(url) = obj.get(field).and_then(Value::as_str).map(str::trim)
+                .filter(|url| playable_video_url(url, poster)) {
+                return Some(url.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn video_message_url(msg: &ChatMessage) -> Option<String> {
+    use crate::message_model::MessageKind;
+    if !matches!(msg.kind, MessageKind::Video | MessageKind::Unknown | MessageKind::File | MessageKind::Text)
+        || !(msg.kind == MessageKind::Video || msg.link_src.as_deref() == Some("Video Zalo")
+            || (msg.kind == MessageKind::Unknown && msg.text.trim_start().starts_with("[Video]"))) {
+        return None;
+    }
+    let poster = msg.link_thumb.as_deref();
+    let fields = &msg.wire_ref.fields;
+    let content = fields.get("content")
+        .or_else(|| fields.get("message").map(|v| v.get("content").unwrap_or(v)))
+        .or_else(|| fields.get("msg"));
+    content.and_then(|value| video_content_url(value, poster)).or_else(|| {
+        msg.link_url.as_deref().filter(|url| playable_video_url(url, poster)).map(str::to_owned)
+    })
+}
+
 fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
     let msg_type = normalize_msg_type(it);
 
@@ -6059,7 +6429,7 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
     {
         sticker_meta = extract_sticker_info(it);
     }
-    let (link_url, mut link_title, link_desc, mut link_thumb, mut link_src) = raw_content_val
+    let (mut link_url, mut link_title, link_desc, mut link_thumb, mut link_src) = raw_content_val
         .map(extract_link_info)
         .unwrap_or((None, None, None, None, None));
 
@@ -6110,6 +6480,8 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
         }
     } else if is_video_msg && sticker_meta.is_none() {
         link_src = Some("Video Zalo".to_string());
+        link_url = raw_content_val.and_then(|raw| video_content_url(raw, link_thumb.as_deref()))
+            .or_else(|| link_url.filter(|url| playable_video_url(url, link_thumb.as_deref())));
         let resolved_name = resolve_attachment_file_name(
             link_title.as_deref(),
             &content,
@@ -8967,6 +9339,21 @@ pub async fn delete_conversation(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn deferred_cache_skips_stale_revisions_before_reading_the_owner() {
+        let skipped = super::deferred_cache_skip("fixture", 4, 5, || panic!("unexpected owner read"));
+        assert!(matches!(skipped, Some(super::Metric::CacheSkipRevision)));
+    }
+
+    #[test]
+    fn deferred_cache_requires_a_matching_active_owner() {
+        for owner in [None, Some("different".to_owned())] {
+            let skipped = super::deferred_cache_skip("fixture", 4, 4, || owner);
+            assert!(matches!(skipped, Some(super::Metric::CacheSkipOwner)));
+        }
+        assert!(super::deferred_cache_skip("fixture", 4, 4, || Some("fixture".to_owned())).is_none());
+    }
+
+    #[test]
     fn async_file_type_is_never_the_folder_type() {
         assert_eq!(
             super::ASYNC_FILE_TYPE_FILE,
@@ -9903,6 +10290,108 @@ mod tests {
     }
 
     #[test]
+    fn cloud_text_fills_empty_history_and_preview_in_either_order() {
+        let mut cloud = sample_thread("9000000000000000001");
+        cloud.name = "Cloud của tôi (Lưu trữ)".into();
+        let stub = json!({
+            "msgId":"m-1", "cliMsgId":"c-1", "uidFrom":"0", "idTo":"0",
+            "msgType":"webchat", "ts":1_760_000_000_000_i64
+        });
+        let mut full = stub.clone();
+        full["content"] = json!("Ghi chú có dấu 👋");
+        for (first, second) in [(&stub, &full), (&full, &stub)] {
+            for history_first in [true, false] {
+                let mut threads = vec![cloud.clone()];
+                for (record, history) in [(first, history_first), (second, !history_first)] {
+                    if history {
+                        let data = json!({"groupMsgs":[record]}).to_string();
+                        merge_group_history(&mut threads[0], &json!({"error_code":0,"data":data}));
+                    } else {
+                        let resp = json!({"error_code":0,"data":{"msgs":[record]}});
+                        merge_previews(&mut threads, &resp);
+                    }
+                }
+                assert_eq!(threads[0].messages.len(), 1); // (INV-4)
+                assert_eq!(threads[0].messages[0].text, "Ghi chú có dấu 👋");
+                assert_eq!(threads[0].preview, "Ghi chú có dấu 👋");
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_text_ack_marks_only_restored_row_changed_once() {
+        let mut thread = sample_thread("cloud");
+        let mut ack = ChatMessage {
+            id: "m-1".into(),
+            client_message_id: "c-1".into(),
+            is_outgoing: true,
+            ts: 100,
+            ..Default::default()
+        };
+        let stub = ack.clone();
+        ack.text = "Tin đang đợi".into();
+        for id in ["m-1", "out_c-1"] {
+            thread.messages = vec![stub.clone()];
+            ack.id = id.into();
+            let mut rows = std::collections::HashSet::new();
+            merge_sent_message_tracking(&mut thread, ack.clone(), &mut rows);
+            assert!(rows.remove("m-1"));
+            merge_sent_message_tracking(&mut thread, ack.clone(), &mut rows);
+            assert!(rows.is_empty());
+            assert_eq!(thread.messages.len(), 1);
+            assert_eq!(thread.messages[0].text, "Tin đang đợi");
+        }
+    }
+
+    #[test]
+    fn cloud_text_does_not_replace_special_messages_or_cross_identities() {
+        let stub = parse_chat_message(&json!({
+            "msgId":"m-1","cliMsgId":"c-1","uidFrom":"0","msgType":"webchat"
+        }))
+        .unwrap();
+        let mut text = stub.clone();
+        text.text = "Tin đã gửi".into();
+        for field in ["uidFrom", "msgId", "cliMsgId"] {
+            let mut other = text.clone();
+            let mut raw = json!({"msgId":"m-1","cliMsgId":"c-1","uidFrom":"0"});
+            raw[field] = json!("different");
+            other.wire_ref = crate::message_model::WireMessageRef::from_raw(&raw);
+            assert!(!stub.clone().restore_missing_text(&other));
+            let mut target = stub.clone();
+            for _ in 0..2 {
+                target.merge_reaction_metadata(&other);
+                assert!(target.text.is_empty());
+            }
+        }
+        let mut other = text.clone();
+        other.id = "m-2".into();
+        assert!(!stub.clone().restore_missing_text(&other));
+        let mut recalled = stub.clone();
+        recalled.kind = crate::message_model::MessageKind::Recall;
+        assert!(!recalled.restore_missing_text(&text));
+        let mut typed = text.clone();
+        typed.kind = crate::message_model::MessageKind::Text;
+        for kind in [crate::message_model::MessageKind::Recall, crate::message_model::MessageKind::Delete] {
+            recalled.kind = kind;
+            for _ in 0..2 {
+                recalled.merge_reaction_metadata(&typed);
+                assert_eq!(recalled.kind, kind);
+                assert!(recalled.text.is_empty());
+            }
+        }
+        let mut file = stub.clone();
+        file.link_title = Some("Tệp".into());
+        assert!(!file.restore_missing_text(&text));
+        let mut opaque = stub.clone();
+        opaque.wire_ref.original_type = Some(json!("future.media"));
+        assert!(!opaque.restore_missing_text(&text));
+        for marker in ["[Tin nhắn đã thu hồi]", "sendBubbleMessage", "[Tin nhắn]"] {
+            text.text = marker.into();
+            assert!(!stub.clone().restore_missing_text(&text));
+        }
+    }
+
+    #[test]
     fn test_merge_group_history_parses_stringified_cloud_data() {
         let mut cloud_thread = Thread {
             presentation: Default::default(),
@@ -10260,6 +10749,139 @@ mod send_identity_tests {
         assert!(ids.windows(2).all(|ids| ids[0] < ids[1]));
     }
 
+    /// A synthetic outgoing message where the receipt and server clocks may disagree.
+    fn sent_fixture(id: &str, client: &str, ts: i64) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            client_message_id: client.into(),
+            text: "Cùng nội dung".into(),
+            time: ts.to_string(),
+            ts,
+            is_outgoing: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn send_ack_tracks_earlier_read_rows_and_preserves_newer_preview() {
+        let mut thread = Thread {
+            messages: vec![
+                sent_fixture("server-a", "a", 10),
+                ChatMessage {
+                    id: "reply".into(),
+                    is_outgoing: false,
+                    text: "Trả lời".into(),
+                    ts: 30,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut rows = std::collections::HashSet::new();
+        let ack = sent_fixture("server-b", "b", 20);
+        assert_eq!(
+            merge_sent_message_tracking(&mut thread, ack, &mut rows).as_deref(),
+            Some("server-b")
+        );
+        assert_eq!(rows, ["server-a".into(), "server-b".into()].into());
+        assert!(thread.messages[..2]
+            .iter()
+            .all(|m| m.delivery == crate::message_model::DeliveryState::Read));
+        assert_eq!(thread.preview, "Trả lời");
+    }
+
+    #[test]
+    fn send_ack_defers_to_server_clock_in_both_arrival_orders() {
+        for echo_first in [false, true] {
+            let mut thread = Thread::default();
+            let mut rows = std::collections::HashSet::new();
+            if !echo_first {
+                let ack = sent_fixture("server-a", "a", 50);
+                merge_sent_message_tracking(&mut thread, ack, &mut rows);
+                assert!(rows.remove("server-a"));
+            }
+            let incoming = Thread {
+                messages: vec![
+                    sent_fixture("server-a", "a", 10),
+                    sent_fixture("server-b", "b", 20),
+                ],
+                ..Default::default()
+            };
+            merge_thread_into_tracking(&mut thread, incoming, false, Some(&mut rows), |_| {});
+            assert!(rows.contains("server-a"));
+            rows.clear();
+            for id in ["out_a", "server-a"] {
+                let ack = sent_fixture(id, "a", 90);
+                assert_eq!(
+                    merge_sent_message_tracking(&mut thread, ack, &mut rows).as_deref(),
+                    Some("server-a")
+                );
+                assert!(rows.is_empty());
+                assert_eq!(thread.messages.len(), 2); // INV-4
+                assert_eq!(thread.messages[0].ts, 10);
+                assert_eq!(thread.time, "20");
+            }
+        }
+    }
+
+    #[test]
+    fn send_ack_flags_provisional_and_rekeyed_rows_for_fallback() {
+        let mut thread = Thread::default();
+        let mut rows = std::collections::HashSet::new();
+        for id in ["out_a", "server-a"] {
+            rows.clear();
+            let ack = sent_fixture(id, "a", 10);
+            assert_eq!(merge_sent_message_tracking(&mut thread, ack, &mut rows), None);
+            assert_eq!(thread.messages.len(), 1); // INV-4
+            assert_eq!(thread.messages[0].id, id);
+            assert!(rows.contains(id));
+            rows.clear();
+            let replay = sent_fixture(id, "a", 20);
+            merge_sent_message_tracking(&mut thread, replay, &mut rows);
+            assert!(rows.is_empty());
+            assert_eq!(thread.messages[0].ts, 10);
+        }
+    }
+
+    #[test]
+    fn confirmed_client_id_rejects_untrusted_replacements() {
+        let mut message = sent_fixture("server-a", "a", 10);
+        assert_eq!(confirmed_client_id(&message).as_deref(), Some("a"));
+        message.is_outgoing = false;
+        assert_eq!(confirmed_client_id(&message), None);
+        for id in ["", "0", "out_a", "a"] {
+            assert_eq!(confirmed_client_id(&sent_fixture(id, "a", 10)), None);
+        }
+        message.is_outgoing = true;
+        message.wire_ref.server_id = Some(json!("server-b"));
+        assert_eq!(confirmed_client_id(&message), None);
+        message.wire_ref.server_id = Some(json!("server-a"));
+        message.wire_ref.client_id = Some(json!("b"));
+        assert_eq!(confirmed_client_id(&message), None);
+        message.client_message_id.clear();
+        assert_eq!(confirmed_client_id(&message).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn send_ack_builds_one_identity_index_per_receipt() {
+        for count in [20, 60, 1_000] {
+            let mut thread = Thread {
+                messages: (0..count)
+                    .map(|i| sent_fixture(&format!("server-{i}"), &format!("client-{i}"), i))
+                    .collect(),
+                ..Default::default()
+            };
+            let mut rows = std::collections::HashSet::new();
+            let ack = sent_fixture("out_client-1", "client-1", 2_000);
+            let before = IDENTITY_INDEX_BUILDS.with(std::cell::Cell::get);
+            let final_id = merge_sent_message_tracking(&mut thread, ack, &mut rows);
+            let builds = IDENTITY_INDEX_BUILDS.with(std::cell::Cell::get) - before;
+            assert_eq!(builds, 1, "history length {count}");
+            assert_eq!(final_id.as_deref(), Some("server-1"));
+            assert!(rows.is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn request_client_id_survives_send_variants_and_fallbacks() {
         use std::io::{Read, Write};
@@ -10540,6 +11162,68 @@ mod send_identity_tests {
         let msg_b = parse_chat_message(&raw_file_no_ext).expect("must parse file message");
         assert_eq!(msg_b.link_src.as_deref(), Some("Tập tin Zalo"));
         assert_eq!(msg_b.link_title.as_deref(), Some("De_cuong_mon_hoc.doc"));
+    }
+
+    #[test]
+    fn video_source_survives_store_reload() -> anyhow::Result<()> {
+        let expected = "https://f141-zvc.dlmd.me/mc/object?sig=test&v=2";
+        let poster = "https://test.zdn.vn/poster";
+        let clip = parse_chat_message(&json!({
+            "msgId":"10011","msgType":"chat.video","uidFrom":"fixture","ts":1700000003000_i64,
+            "content":{"href":poster,"thumb":poster,"params":json!({"playUrl":expected,"fileName":"CLIP.MP4"}).to_string()}
+        })).unwrap();
+        let thread = Thread {id:"group_fixture".into(),is_group:true, messages:vec![clip], ..Default::default()};
+        let mut store = crate::store::MessageStore::open(":memory:")?;
+        crate::store::persist_threads(&mut store, std::slice::from_ref(&thread))?;
+        let mut snapshot = startup_thread_snapshot(std::slice::from_ref(&thread));
+        store.hydrate_threads(&mut snapshot, 20)?;
+        merge_thread_into(&mut snapshot[0], thread.clone(), true);
+        let page = store.timeline_page("group_fixture", None, 20)?;
+        assert_eq!(page.len(), 1);
+        for row in [&thread.messages[0], &snapshot[0].messages[0], &page[0]] {
+            assert_eq!(video_message_url(row).as_deref(), Some(expected));
+            assert_eq!(row.link_thumb.as_deref(), Some(poster));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn video_source_rejects_poster_only_and_untrusted_input() {
+        let mut msg = ChatMessage {
+            link_url: Some("https://test.zdn.vn/poster".into()),
+            link_thumb: Some("https://test.zdn.vn/poster".into()),
+            link_src: Some("Video Zalo".into()), ..Default::default()
+        };
+        assert_eq!(video_message_url(&msg), None);
+        for url in ["https://example.invalid/movie.mp4", "https://test.zdn.vn/thumb.JPG?q=2",
+            "https://test.zdn.vn/cover.png#fragment", "https://test.zdn.vn:987/chart"] {
+            msg.link_url = Some(url.into());
+            assert_eq!(video_message_url(&msg), None);
+        }
+        msg.link_url = Some("https://test.zdn.vn/movie.MP4".into());
+        assert!(video_message_url(&msg).is_some());
+        for kind in [crate::message_model::MessageKind::Photo, crate::message_model::MessageKind::Recall,
+            crate::message_model::MessageKind::Delete] {
+            msg.kind = kind;
+            assert_eq!(video_message_url(&msg), None);
+        }
+    }
+
+    #[test]
+    fn parse_chat_video_never_selects_a_poster_as_content() {
+        let poster = "https://test.zdn.vn/cover.jpg";
+        let video = "https://f141-zvc.dlmd.me/mc/fixture?x=1";
+        for content in [
+            json!({"href":poster, "thumb":poster, "videoUrl":video}),
+            json!({"normalUrl":poster, "playUrl":video}),
+            json!({"href":poster, "params":json!({"videoUrl":video}).to_string()}),
+        ] {
+            let msg = parse_chat_message(&json!({"msgId":"111", "msgType":"chat.video", "content":content})).unwrap();
+            assert_eq!(msg.link_url.as_deref(), Some(video));
+        }
+        let msg = parse_chat_message(&json!({"msgId":"112", "msgType":"chat.video", "content":{"thumb":poster}})).unwrap();
+        assert!(msg.link_url.is_none());
+        assert_eq!(msg.link_thumb.as_deref(), Some(poster));
     }
 
     #[test]

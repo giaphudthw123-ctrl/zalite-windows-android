@@ -37,6 +37,45 @@ pub struct PollCardData {
     pub hide_vote_preview: bool,
 }
 
+/// Local ordering of confirmed selections for a single message across history replays.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PollConfirmation {
+    revision: u64,
+    detail: PollCardData,
+}
+
+pub(crate) fn confirm_message(msg: &mut ChatMessage, detail: &PollCardData) -> bool {
+    let Some(id) = detail.poll_id.as_deref().filter(|id| id.parse::<i64>().is_ok_and(|v| v > 0))
+        else { return false };
+    if matches!(msg.id.trim(), "" | "0") { return false; }
+    let Some(current) = parse_poll_from_message(msg) else { return false; };
+    if current.poll_id.as_deref() != Some(id) || (current.closed && !detail.closed) {
+        return false;
+    }
+    let mut detail = detail.clone();
+    detail.hide_vote_preview |= current.hide_vote_preview;
+    detail.is_anonymous |= current.is_anonymous;
+    if msg.confirmed_poll.as_ref().is_some_and(|saved| saved.detail == detail) {
+        return false;
+    }
+    let revision = msg.confirmed_poll.as_ref().map_or(1, |old| old.revision.saturating_add(1));
+    msg.confirmed_poll = Some(Box::new(PollConfirmation { revision, detail }));
+    true
+}
+
+pub(crate) fn restore_confirmation(msg: &mut ChatMessage, source: &ChatMessage) -> bool {
+    let Some(saved) = source.confirmed_poll.as_ref() else { return false; };
+    if msg.id != source.id || matches!(msg.id.trim(), "" | "0")
+        || msg.confirmed_poll.as_ref().is_some_and(|old| old.revision >= saved.revision)
+        || saved.detail.poll_id.is_none()
+        || !parse_notice(msg).is_some_and(|notice| notice.poll_id == saved.detail.poll_id)
+    {
+        return false;
+    }
+    msg.confirmed_poll = Some(saved.clone());
+    true
+}
+
 fn value_as_string(v: Option<&Value>) -> Option<String> {
     let v = v?;
     match v {
@@ -274,6 +313,23 @@ pub(crate) fn has_archive_poll_payload(content: &Value) -> bool {
 /// Extract structured poll data from a `ChatMessage`, including repairing cached rows that were
 /// previously stored with `text == "[Hình ảnh]"` while preserving `wire_ref.original_type == "group.poll"`.
 pub fn parse_poll_from_message(msg: &ChatMessage) -> Option<PollCardData> {
+    let notice = parse_notice(msg)?;
+    if let Some(saved) = msg.confirmed_poll.as_ref().filter(|saved| {
+        notice.poll_id.is_some() && notice.poll_id == saved.detail.poll_id
+    }) {
+        let mut detail = saved.detail.clone();
+        detail.closed |= notice.closed;
+        detail.hide_vote_preview |= notice.hide_vote_preview;
+        detail.is_anonymous |= notice.is_anonymous;
+        return Some(detail);
+    }
+    Some(notice)
+}
+
+fn parse_notice(msg: &ChatMessage) -> Option<PollCardData> {
+    if matches!(msg.kind, crate::message_model::MessageKind::Recall | crate::message_model::MessageKind::Delete) {
+        return None;
+    }
     let wire_type = msg.wire_ref.original_type.as_ref()
         .or_else(|| msg.wire_ref.fields.get("msgType"))?;
     let named_poll = wire_type.as_str().is_some_and(|ty| ty.eq_ignore_ascii_case("group.poll"));

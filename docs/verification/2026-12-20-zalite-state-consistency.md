@@ -28,3 +28,19 @@ Windows đã có ví dụ hòa giải tốt ở đường xác nhận gửi. `me
 2. Tái hiện SYNC-03 và SYNC-07 với phản hồi mạng đảo thứ tự. Hai ca có thể làm trạng thái đọc hoặc tin vừa gửi hiển thị sai.
 3. Kiểm SYNC-02 và SYNC-04 bằng cập nhật vẫn giữ số lượng, đồng thời dùng thay đổi từ thiết bị thứ hai.
 4. Đo SYNC-05 và SYNC-06 bằng số bản sao, số lượt ghi và thời gian khung hình. Phép đo tải bù bản Debug đã có. Kết quả đổi chat so sánh hai bản Release vẫn cần chạy để kết luận. [Bằng chứng tải bù](2026-12-19-pc-chat-workload.md).
+
+## Bản vá sau rà soát
+
+| Mã | Cách xử lý | Tiêu chí còn cần xác nhận trên bản cài |
+| --- | --- | --- |
+| SYNC-01 | Dùng lại bản vá khóa ảnh xem trước chung đã có trên nhánh. | Ảnh tự phục hồi đồng thời trong dòng tin và Kho khi URL ban đầu lỗi. |
+| SYNC-02 | Dùng lại danh sách thành viên đã lưu và chặn gửi yêu cầu trùng. Làm mới bảng tra khi dữ liệu thành viên về, kể cả khi số lượng giữ nguyên. Giữ cache nếu làm mới lỗi. | Tên và avatar ở dòng tin, danh sách thành viên và gợi ý nhắc tên khớp nhau sau một lần làm mới. |
+| SYNC-03 | Hiện dấu chưa đọc từ cache. Lệnh menu chỉ lưu khi máy chủ xác nhận, giữ tin mới đến trong lúc đợi và bỏ kết quả cũ hơn. | Kiểm trên hai thiết bị và lúc mất mạng. Kiểm badge, mở lại hội thoại và khởi động lại. |
+| SYNC-04 | Đối chiếu toàn bộ danh sách ghim ở các điểm làm mới hội thoại. Danh sách hợp lệ có thể bỏ ghim cũ. | Bỏ ghim từ thiết bị thứ hai rồi làm mới ZaLite. Kiểm thứ tự và dấu ghim. |
+| SYNC-05 | Gộp yêu cầu tạo snapshot trong cùng lượt xử lý sự kiện. Đưa ghi mốc đã đọc theo thứ tự qua worker và giữ mốc số cao hơn khi có ghi trễ. | Đổi qua lại 30 lần giữa hai chat có cùng dữ liệu trước–sau. Đếm số snapshot và ghi SQLite. |
+| SYNC-06 | Tái dùng danh sách Kho giữa các khung hình cho tới khi dữ liệu đổi. Preview của ô soạn dùng cache URL riêng, tránh quét và ghi lịch sử chỉ để cập nhật ô soạn. | Dùng chat 1.000 tin có ảnh, tệp và link. Kiểm Kho khi có tin mới hoặc thu hồi và đo thời gian khung hình. |
+| SYNC-07 | Hòa giải tin Android đã được xác nhận với bản làm mới theo tài khoản, loại hội thoại và ID gửi. | Dùng APK gửi tin, nhận kết quả tải cũ rồi tải mới. Tin phải còn đúng một dòng sau khi máy chủ trả về. |
+
+Phần Rust dùng chung của Android trước đó lỗi biên dịch vì trình ghi log gọi `chrono` ngoài bộ phụ thuộc của crate. Bản vá dùng lại cách định dạng giờ UTC có sẵn. Bộ kiểm thử Windows đạt 538 ca, 0 lỗi và 3 bỏ qua. Tám ca Rust và hai ca JUnit cho Android đạt trên Windows. Còn kiểm chứng APK trên thiết bị Android.
+
+Số đo CPU và RAM của bản vá này chưa có. So sánh trên cùng máy và cùng dữ liệu, giữ cùng kích thước cửa sổ và trạng thái Kho ảnh. Ghi riêng CPU tiến trình, Working Set và Private Bytes của ZaLite, cùng thời gian mỗi lần đổi chat.

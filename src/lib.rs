@@ -1,7 +1,7 @@
 /// User-facing product name (window title, header, notifications). Technical identifiers
 /// (binary, bundle id, data directory, eframe storage key) stay `ctdozlite` so existing data
 /// and notification permissions carry over.
-pub const APP_DISPLAY_NAME: &str = "Zalite";
+pub const APP_DISPLAY_NAME: &str = "ZaLite";
 
 pub mod account_manager;
 pub mod app_lock;
@@ -16,6 +16,7 @@ pub mod emoji_raster;
 pub mod endpoints;
 pub mod feed;
 pub mod gui;
+mod rush;
 pub mod history_sync;
 pub mod logger;
 pub mod login;

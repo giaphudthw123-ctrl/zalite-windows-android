@@ -84,25 +84,6 @@ fn contain_media_rect(container: Rect, source: Vec2) -> Rect {
     Rect::from_center_size(container.center(), source * scale)
 }
 
-fn restart_video_player(player: &mut VideoPlayerModal) {
-    player.generation = next_video_generation();
-    player.playing = true;
-    player.finished = false;
-    player.started_at = None;
-    player.status = "Đang chuẩn bị video…".into();
-    if let Some(tx) = WORKER_TX.get() {
-        let _ = tx.send(WorkerCmd::StartVideo {
-            account: player.account.clone(),
-            thread: player.thread.clone(),
-            message: player.message.clone(),
-            generation: player.generation,
-            url: player.url.clone(),
-            start_at_seconds: player.position_seconds,
-            volume: player.volume,
-        });
-    }
-}
-
 fn canonical_download_dir(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     std::fs::canonicalize(path).and_then(|resolved| {
         if resolved.is_absolute() {
@@ -706,6 +687,7 @@ impl ZaloGuiApp {
     }
 
     pub(super) fn render_video_player_modal(&mut self, ctx: &egui::Context, _pal: &ThemePalette) {
+        let mut resume = false;
         enum VideoAction {
             Close,
             TogglePlayback,
@@ -960,7 +942,7 @@ impl ZaloGuiApp {
                 {
                     player.position_seconds = 0.0;
                 }
-                restart_video_player(player);
+                resume = true;
             }
             Some(VideoAction::Seek(position)) => {
                 if let Some(tx) = WORKER_TX.get() {
@@ -969,7 +951,7 @@ impl ZaloGuiApp {
                     });
                 }
                 player.position_seconds = position;
-                restart_video_player(player);
+                resume = true;
             }
             None => {}
         }
@@ -980,6 +962,8 @@ impl ZaloGuiApp {
                 let _ = tx.send(WorkerCmd::StopVideo { generation });
             }
             self.video_player = None;
+        } else if resume {
+            self.resume_video();
         }
     }
 
@@ -4708,10 +4692,16 @@ impl ZaloGuiApp {
             self.refresh_scheduled_items();
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::SendMessage {
+                    owner_uid: self.user_uin.clone(),
+                    epoch: self.thread_persist_epoch,
+                    draft: Box::new(crate::productivity::Draft {
+                        thread_id: item.thread_id.clone(),
+                        text: item.text.clone(),
+                        ..Default::default()
+                    }),
                     to_id: item.thread_id,
                     text: item.text,
                     is_group: item.is_group,
-                    mentions: Vec::new(),
                 });
             }
             self.show_toast("Đang gửi ngay tin nhắn hẹn giờ…");
@@ -5370,6 +5360,7 @@ impl ZaloGuiApp {
                                         {
                                             if let Some(tx) = WORKER_TX.get() {
                                                 let _ = tx.send(WorkerCmd::AnswerCall {
+                                                    call_id: call.incoming_id,
                                                     accept: false,
                                                     cam_start_off: false,
                                                 });
@@ -5417,6 +5408,7 @@ impl ZaloGuiApp {
                                                 call.state_label = "Đang kết nối cuộc gọi…".into();
                                                 if let Some(tx) = WORKER_TX.get() {
                                                     let _ = tx.send(WorkerCmd::AnswerCall {
+                                                        call_id: call.incoming_id,
                                                         accept: true,
                                                         cam_start_off: true,
                                                     });
@@ -5462,6 +5454,7 @@ impl ZaloGuiApp {
                                             call.state_label = "Đang kết nối cuộc gọi…".into();
                                             if let Some(tx) = WORKER_TX.get() {
                                                 let _ = tx.send(WorkerCmd::AnswerCall {
+                                                    call_id: call.incoming_id,
                                                     accept: true,
                                                     cam_start_off: false,
                                                 });
@@ -7216,6 +7209,16 @@ impl ZaloGuiApp {
     }
 
     pub(super) fn render_image_viewer_modal(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
+        if self.image_viewer.as_ref().is_some_and(|viewer| {
+            viewer.origin.as_ref().is_some_and(|(thread, id)| {
+                self.active_archive_message(thread, id)
+                    .and_then(photo_primary_url) != Some(viewer.full_url.as_str())
+            })
+        }) {
+            self.image_viewer = None;
+            self.release_viewer_images();
+            return;
+        }
         let Some(mut viewer) = self.image_viewer.clone() else {
             return;
         };
@@ -7247,7 +7250,9 @@ impl ZaloGuiApp {
             .hd_tex_key
             .as_ref()
             .and_then(|hk| self.sticker_textures.get(hk))
+            .filter(|tex| tex.size().iter().all(|&n| n > 2))
             .or_else(|| self.sticker_textures.get(&viewer.tex_key))
+            .filter(|tex| tex.size().iter().all(|&n| n > 2))
             .cloned();
 
         let max_stage_w = (stage_area_rect.width() - 48.0).max(160.0);
@@ -7357,7 +7362,12 @@ impl ZaloGuiApp {
                     painter.text(
                         img_rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        "Đang tải hình ảnh…",
+                        if self.loading_stickers.is_pending(&viewer.tex_key)
+                            || viewer.hd_tex_key.as_deref().is_some_and(|k| self.loading_stickers.is_pending(k)) {
+                            "Đang tải hình ảnh…"
+                        } else {
+                            "Không tải được ảnh. Ảnh có thể đã hết hạn."
+                        },
                         FontId::proportional(13.0),
                         pal.text_primary,
                     );
@@ -7616,10 +7626,12 @@ impl ZaloGuiApp {
         if let Some(cached) = self.link_metadata_cache.get(&url).cloned() {
             return Some(cached);
         }
-        if self.loading_link_previews.insert(url.clone()) {
-            if let Some(tx) = WORKER_TX.get() {
-                let _ = tx.send(WorkerCmd::ParseLinkPreview { url: url.clone() });
-            }
+        if !self.loading_link_previews.contains(&url)
+            && WORKER_TX.get().is_some_and(|tx| tx.send(WorkerCmd::ParseLinkPreview {
+                owner_uid: self.user_uin.clone(), url: url.clone(),
+            }).is_ok())
+        {
+            self.loading_link_previews.insert(url.clone());
         }
         let domain = url
             .split("://")
@@ -8757,6 +8769,7 @@ impl ZaloGuiApp {
                             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 let hd = self.request_hd_texture(&prof.cover_url);
                                 self.image_viewer = Some(ImageViewerModal {
+                                    origin: None,
                                     tex_key: ckey,
                                     hd_tex_key: hd,
                                     full_url: prof.cover_url.clone(),
@@ -9217,6 +9230,7 @@ impl ZaloGuiApp {
         if let Some((tkey, full_u, title, sender)) = clicked_image {
             let hd = self.request_hd_texture(&full_u);
             self.image_viewer = Some(ImageViewerModal {
+                origin: None,
                 tex_key: tkey,
                 hd_tex_key: hd,
                 full_url: full_u,
@@ -9292,6 +9306,7 @@ impl ZaloGuiApp {
                         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             let hd = self.request_hd_texture(&item.url);
                             self.image_viewer = Some(ImageViewerModal {
+                                origin: None,
                                 tex_key: tkey,
                                 hd_tex_key: hd,
                                 full_url: item.url.clone(),

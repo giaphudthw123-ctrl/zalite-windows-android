@@ -9,6 +9,7 @@ pub(super) struct State {
     bound: String,
     pending_jump: Option<(String, String)>,
     drafts: HashMap<String, Draft>,
+    failed: HashMap<String, std::collections::VecDeque<Draft>>,
     pub snapshot: Snapshot,
     pub open: bool,
     pub tab: usize,
@@ -34,6 +35,175 @@ pub(super) struct State {
     catalog_preview: Option<(String, TextureHandle)>,
 }
 impl ZaloGuiApp {
+    /// Enqueue exactly the draft currently bound to the visible conversation.
+    pub(super) fn enqueue_composer(
+        &mut self,
+        tx: Option<&tokio::sync::mpsc::UnboundedSender<WorkerCmd>>,
+        thread: &str,
+        is_group: bool,
+    ) {
+        if !self.composer_bound_to(thread) || self.input_message.trim().is_empty() {
+            return;
+        }
+        let command = WorkerCmd::SendMessage {
+            owner_uid: self.user_uin.clone(),
+            epoch: self.thread_persist_epoch,
+            to_id: thread.to_owned(),
+            text: emoji_input::expand_for_send(self.input_message.trim()).into_owned(),
+            is_group,
+            draft: Box::new(self.current_draft()),
+        };
+        if !tx.is_some_and(|sender| sender.send(command).is_ok()) {
+            self.show_toast("Chưa gửi được, nội dung vẫn ở ô soạn.");
+            return;
+        }
+        self.input_message.clear();
+        self.dismissed_sticker_suggest_for.clear();
+        self.composer_sticker_selected = None;
+        self.replying_to = None;
+        self.reply_auto_mention = None;
+        self.composer_mentions.clear();
+    }
+
+    /// Keep the caption and preview until this specific file has entered the queue.
+    pub(super) fn enqueue_composer_file(
+        &mut self,
+        tx: Option<&tokio::sync::mpsc::UnboundedSender<WorkerCmd>>,
+        thread: &str,
+        is_group: bool,
+        images_only: bool,
+        path: Option<std::path::PathBuf>,
+    ) -> bool {
+        if !self.composer_bound_to(thread) {
+            return false;
+        }
+        let caption = if path.is_some() {
+            emoji_input::expand_for_send(self.input_message.trim()).into_owned()
+        } else {
+            self.input_message.trim().to_owned()
+        };
+        let command = WorkerCmd::PickAndSendAttachment {
+            owner_uid: self.user_uin.clone(),
+            epoch: self.thread_persist_epoch,
+            to_id: thread.to_owned(),
+            is_group,
+            images_only,
+            caption,
+            preset_path: path,
+            original_hd: self.send_hd_original,
+        };
+        if !tx.is_some_and(|sender| sender.send(command).is_ok()) {
+            self.show_toast("Không thể gửi tệp, vui lòng thử lại.");
+            return false;
+        }
+        self.input_message.clear();
+        self.dismissed_sticker_suggest_for.clear();
+        self.composer_sticker_selected = None;
+        true
+    }
+
+    /// Send the pasted image first. A partial queue failure leaves unsent files for retry.
+    pub(super) fn enqueue_pending_files(
+        &mut self,
+        tx: Option<&tokio::sync::mpsc::UnboundedSender<WorkerCmd>>,
+        thread: &str,
+        is_group: bool,
+    ) {
+        if let Some((path, ..)) = &self.pending_clipboard_image {
+            if !self.enqueue_composer_file(tx, thread, is_group, true, Some(path.clone())) {
+                return;
+            }
+            self.pending_clipboard_image = None;
+        }
+        let mut queued = 0;
+        while let Some(file) = self.pending_drop_files.get(queued) {
+            if !self.enqueue_composer_file(tx, thread, is_group, false, Some(file.path.clone())) {
+                break;
+            }
+            queued += 1;
+        }
+        self.pending_drop_files.drain(..queued);
+    }
+
+    fn composer_bound_to(&self, thread: &str) -> bool {
+        self.is_logged_in
+            && self.user_uin == self.productivity.account
+            && self.productivity.bound == thread
+            && self.threads.get(self.selected_thread_index).is_some_and(|t| t.id == thread)
+    }
+
+    fn composer_vacant(&self) -> bool {
+        self.input_message.is_empty()
+            && self.replying_to.is_none()
+            && self.pending_clipboard_image.is_none()
+            && self.pending_drop_files.is_empty()
+            && !self.ime_active
+    }
+
+    /// Preserve a newer draft, including an empty reply with a selected quote.
+    pub(super) fn recover_failed_send(&mut self, draft: Draft) {
+        let thread = draft.thread_id.clone();
+        if thread.is_empty() || draft.text.is_empty() {
+            return;
+        }
+        let bound = self.productivity.bound == thread;
+        let vacant = if bound {
+            self.composer_bound_to(&thread) && self.composer_vacant()
+        } else {
+            self.productivity.drafts.get(&thread).is_none_or(|d| {
+                d.text.is_empty() && d.reply.is_none()
+            })
+        };
+        if vacant && self.productivity.loaded {
+            self.store_current_draft(draft);
+            if bound {
+                self.restore_draft(thread);
+            }
+        } else {
+            // Until the initial snapshot arrives there may still be a persisted draft.
+            self.productivity.failed.entry(thread).or_default().push_back(draft);
+        }
+    }
+
+    /// A login reset invalidates previous attempts even if the UID stays the same.
+    pub(super) fn clear_failed_sends(&mut self) {
+        self.productivity.failed.clear();
+    }
+
+    fn can_restore_send(&self, thread: &str) -> bool {
+        self.productivity.loaded && self.composer_bound_to(thread) && self.composer_vacant()
+    }
+
+    fn recover_next_send(&mut self, thread: &str) {
+        if !self.can_restore_send(thread) {
+            return;
+        }
+        if let Some(draft) = self.productivity.failed.get_mut(thread).and_then(|q| q.pop_front()) {
+            self.store_current_draft(draft);
+            self.restore_draft(thread.to_owned());
+        }
+    }
+
+    /// Keep older failures actionable without automatically sending them again.
+    pub(super) fn render_failed_sends(&mut self, ui: &mut egui::Ui, thread: &str) {
+        let Some(queue) = self.productivity.failed.get(thread).filter(|q| !q.is_empty()) else {
+            return;
+        };
+        let count = queue.len();
+        let can_restore = self.can_restore_send(thread);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{count} tin chưa gửi"));
+            if ui.add_enabled(can_restore, egui::Button::new("Khôi phục tin đầu")).clicked() {
+                self.recover_next_send(thread);
+            }
+            if !self.productivity.loaded {
+                ui.label("Đang tải bản nháp…");
+            } else if !can_restore {
+                ui.label("Để trống ô soạn trước khi khôi phục.");
+            }
+        });
+    }
+
     pub(super) fn local_action(&self, action: Action) -> bool {
         WORKER_TX.get().is_some_and(|tx| {
             tx.send(WorkerCmd::Productivity {
@@ -579,5 +749,162 @@ impl ZaloGuiApp {
             });
         });
         self.productivity.open &= open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(ctx: &egui::Context) -> ZaloGuiApp {
+        let mut app = ZaloGuiApp::test_stub(ctx);
+        app.is_logged_in = true;
+        app.user_uin = "owner".into();
+        app.productivity.account = app.user_uin.clone();
+        app.productivity.loaded = true;
+        app.threads = ["A", "B", "C"].map(|id| Thread {
+            id: id.into(),
+            is_group: true,
+            ..Default::default()
+        }).into();
+        app.restore_draft("A".into());
+        app
+    }
+
+    fn fail(app: &mut ZaloGuiApp, ctx: &egui::Context, epoch: u64, text: &str) {
+        let event = GuiEvent::SendFailed {
+            owner_uid: "owner".into(),
+            epoch,
+            draft: Box::new(Draft {
+                thread_id: "A".into(),
+                text: text.into(),
+                reply: Some(ChatMessage { id: "quote".into(), ..Default::default() }),
+                auto_mention: Some(("member".into(), "Lan".into())),
+                mentions: vec![("member".into(), "Lan".into())],
+            }),
+            error: "Mất kết nối".into(),
+        };
+        assert!(app.event_tx.send(event).is_ok());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.check_events(ctx));
+    }
+
+    #[test]
+    fn failed_send_in_a_never_populates_b_or_c() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.selected_thread_index = 1;
+        app.local_begin(&ctx);
+        fail(&mut app, &ctx, 0, "@Lan Đợi nhé 👋");
+        assert!(app.input_message.is_empty());
+        assert!(app.replying_to.is_none());
+        app.input_message = "nháp B".into();
+        fail(&mut app, &ctx, 0, "tin thứ hai");
+        assert_eq!(app.input_message, "nháp B");
+        app.selected_thread_index = 2;
+        app.local_begin(&ctx);
+        assert!(app.input_message.is_empty());
+        app.selected_thread_index = 0;
+        app.local_begin(&ctx);
+        assert_eq!(app.input_message, "@Lan Đợi nhé 👋");
+        assert_eq!(app.replying_to.as_ref().unwrap().id, "quote");
+        assert_eq!(app.reply_auto_mention.as_ref(), app.composer_mentions.first());
+        assert_eq!(app.productivity.failed["A"][0].text, "tin thứ hai");
+    }
+
+    #[test]
+    fn late_send_failure_preserves_new_draft_and_rejects_previous_login() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.input_message = "nháp mới".into();
+        fail(&mut app, &ctx, 0, "một");
+        fail(&mut app, &ctx, 0, "hai");
+        assert_eq!(app.input_message, "nháp mới");
+        assert_eq!(app.productivity.failed["A"].len(), 2);
+        app.input_message.clear();
+        app.recover_next_send("A");
+        assert_eq!(app.input_message, "một");
+        app.reset_account_editors();
+        app.input_message.clear();
+        app.cancel_reply();
+        fail(&mut app, &ctx, 0, "phiên cũ");
+        assert!(app.input_message.is_empty());
+        assert!(app.productivity.failed.is_empty());
+    }
+
+    #[test]
+    fn pending_snapshot_prevents_manual_recovery_over_saved_draft() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.productivity.loaded = false;
+        fail(&mut app, &ctx, 0, "cần khôi phục");
+        app.recover_next_send("A");
+        assert!(app.input_message.is_empty());
+        assert!(app.productivity.pending.is_empty());
+        app.local_update("owner".into(), Ok(Update::Snapshot(Snapshot {
+            drafts: vec![Draft { thread_id: "A".into(), text: "đang viết".into(), ..Default::default() }],
+            ..Default::default()
+        })));
+        assert_eq!(app.input_message, "đang viết");
+        assert_eq!(app.productivity.failed["A"][0].text, "cần khôi phục");
+    }
+
+    #[test]
+    fn closed_attachment_queue_keeps_pasted_image_and_caption() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.input_message = "Ảnh thử".into();
+        let texture = ctx.load_texture(
+            "fixture",
+            egui::ColorImage::new([1, 1], Color32::WHITE),
+            TextureOptions::NEAREST,
+        );
+        app.pending_clipboard_image = Some(("fixture.png".into(), 1, 1, texture));
+        app.enqueue_pending_files(None, "A", true);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        app.enqueue_pending_files(Some(&tx), "A", true);
+        assert_eq!(app.input_message, "Ảnh thử");
+        assert!(app.pending_clipboard_image.is_some());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.enqueue_pending_files(Some(&tx), "A", true);
+        assert!(app.input_message.is_empty());
+        assert!(app.pending_clipboard_image.is_none());
+        let WorkerCmd::PickAndSendAttachment { caption, to_id, .. } = rx.try_recv().unwrap() else {
+            panic!("expected queued image");
+        };
+        assert_eq!(caption, "Ảnh thử");
+        assert_eq!(to_id, "A");
+    }
+
+    #[test]
+    fn closed_queue_and_mid_frame_switch_keep_unsent_reply() {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.input_message = "  Xin chào 👋  ".into();
+        app.replying_to = Some(ChatMessage { id: "reply".into(), ..Default::default() });
+        let member = crate::chat::MentionPick { uid: "member".into(), name: "Lan".into() };
+        app.reply_auto_mention = Some(member.clone());
+        app.composer_mentions.push(member);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        app.enqueue_composer(Some(&tx), "A", true);
+        assert_eq!(app.input_message, "  Xin chào 👋  ");
+        assert_eq!(app.replying_to.as_ref().unwrap().id, "reply");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.selected_thread_index = 1;
+        app.enqueue_composer(Some(&tx), "B", true);
+        assert!(rx.try_recv().is_err());
+        app.selected_thread_index = 0;
+        app.enqueue_composer(Some(&tx), "A", true);
+        assert!(app.input_message.is_empty());
+        assert!(app.replying_to.is_none());
+        let WorkerCmd::SendMessage { draft, text, .. } = rx.try_recv().unwrap() else {
+            panic!("expected queued reply");
+        };
+        assert_eq!(draft.text, "  Xin chào 👋  ");
+        assert_eq!(draft.reply.as_ref().unwrap().id, "reply");
+        assert_eq!(draft.mentions.len(), 1);
+        assert_eq!(draft.auto_mention.as_ref(), draft.mentions.first());
+        assert_eq!(text, "Xin chào 👋");
     }
 }

@@ -191,10 +191,12 @@ pub fn start(
         }
     }
 
-    thread::Builder::new()
+    let failed = gui_tx.clone();
+    if thread::Builder::new()
         .name("zalo-video-player".into())
         .spawn(move || {
-            let duration_seconds = probe_duration_seconds(&path);
+            let duration_seconds = probe_duration_seconds(&path, stop.clone());
+            if stop.load(Ordering::Acquire) { return; }
             let _ = gui_tx.send(crate::gui::GuiEvent::VideoPlaybackStarted {
                 generation,
                 duration_seconds,
@@ -232,19 +234,28 @@ pub fn start(
             }
             egui_ctx.request_repaint();
         })
-        .ok();
+        .is_err() {
+        self::stop(generation);
+        let _ = failed.send(crate::gui::GuiEvent::VideoFailed {
+            generation, error: "Không thể tạo luồng phát video.".into()
+        });
+    }
 }
 
-fn probe_duration_seconds(path: &Path) -> Option<f32> {
-    let output = crate::video_tools::ffmpeg_command()
-        .args(["-nostdin", "-hide_banner", "-i"])
+fn probe_duration_seconds(path: &Path, stop: Arc<AtomicBool>) -> Option<f32> {
+    let mut child = crate::video_tools::ffmpeg_command()
+        .args(["-nostdin", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i"])
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .ok()?;
-    parse_ffmpeg_duration(&String::from_utf8_lossy(&output.stderr))
+    let mut stderr = child.stderr.take()?;
+    let _guard = DecoderGuard::new(child, stop).ok()?;
+    let mut text = Vec::new();
+    stderr.by_ref().take(64 * 1024).read_to_end(&mut text).ok()?;
+    parse_ffmpeg_duration(&String::from_utf8_lossy(&text))
 }
 
 fn parse_ffmpeg_duration(stderr: &str) -> Option<f32> {
@@ -266,11 +277,67 @@ fn stop_was_replaced(generation: u64) -> bool {
         .unwrap_or(true)
 }
 
+/// Keep a blocked pipe read cancellable even if FFmpeg never emits its first frame.
+struct DecoderGuard {
+    child: Arc<Mutex<std::process::Child>>,
+    first: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+}
+
+impl DecoderGuard {
+    fn new(child: std::process::Child, stop: Arc<AtomicBool>) -> Result<Self, String> {
+        let guard = Self {
+            child: Arc::new(Mutex::new(child)),
+            first: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicBool::new(false)),
+        };
+        let child = guard.child.clone();
+        let first = guard.first.clone();
+        let done = guard.done.clone();
+        thread::Builder::new().name("media-cancel".into()).spawn(move || {
+            let start = Instant::now();
+            while !done.load(Ordering::Acquire) {
+                if stop.load(Ordering::Acquire) ||
+                    (!first.load(Ordering::Acquire) && start.elapsed() >= Duration::from_secs(15)) {
+                    if let Ok(mut process) = child.lock() {
+                        let _ = process.kill();
+                    }
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }).map_err(|_| "Không tạo được luồng giám sát video.")?;
+        Ok(guard)
+    }
+
+    fn finish(&self) -> bool {
+        for _ in 0..50 {
+            if let Ok(mut process) = self.child.lock() {
+                if let Ok(Some(status)) = process.try_wait() {
+                    return status.success();
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+}
+
+impl Drop for DecoderGuard {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Ok(mut process) = self.child.lock() {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+}
+
 fn decode_video_frames(
     path: &Path,
     generation: u64,
     start_at_seconds: f32,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     frame_pending: &AtomicBool,
     gui_tx: &crate::gui::GuiTx,
     egui_ctx: &egui::Context,
@@ -279,7 +346,7 @@ fn decode_video_frames(
         "fps=30,scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,format=rgba"
     );
     let mut command = crate::video_tools::ffmpeg_command();
-    command.args(["-nostdin", "-re", "-loglevel", "error"]);
+    command.args(["-nostdin", "-re", "-loglevel", "error", "-protocol_whitelist", "file,pipe"]);
     if start_at_seconds > 0.0 {
         command.args(["-ss", &format!("{start_at_seconds:.3}")]);
     }
@@ -299,10 +366,14 @@ fn decode_video_frames(
         .stdout
         .take()
         .ok_or_else(|| "Không đọc được hình ảnh video.".to_string())?;
+    let guard = DecoderGuard::new(child, stop.clone())?;
+    let mut decoded = false;
     let mut raw = vec![0u8; FRAME_BYTES];
     while !stop.load(Ordering::Acquire) {
         match stdout.read_exact(&mut raw) {
             Ok(()) => {
+                decoded = true;
+                guard.first.store(true, Ordering::Release);
                 if frame_pending
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
@@ -320,15 +391,15 @@ fn decode_video_frames(
             }
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
                 return Err("Luồng video bị gián đoạn khi giải mã.".into());
             }
         }
     }
-    let _ = child.kill();
-    let status = child.wait().ok();
-    if stop.load(Ordering::Acquire) || status.is_some_and(|status| status.success()) {
+    let complete = guard.finish();
+    if !decoded && !stop.load(Ordering::Acquire) {
+        return Err("Không đọc được khung hình đầu của video.".into());
+    }
+    if stop.load(Ordering::Acquire) || complete {
         Ok(())
     } else {
         Err("FFmpeg không giải mã được video này.".into())
@@ -372,7 +443,7 @@ fn play_audio(
         .map_err(|_| "Không bắt đầu phát được âm thanh.".to_string())?;
 
     let mut command = crate::video_tools::ffmpeg_command();
-    command.args(["-nostdin", "-re", "-loglevel", "error"]);
+    command.args(["-nostdin", "-re", "-loglevel", "error", "-protocol_whitelist", "file,pipe"]);
     if start_at_seconds > 0.0 {
         command.args(["-ss", &format!("{start_at_seconds:.3}")]);
     }
@@ -400,6 +471,7 @@ fn play_audio(
         let _ = child.wait();
         return Err("Không đọc được âm thanh đã giải mã.".into());
     };
+    let guard = DecoderGuard::new(child, stop.clone())?;
     let capacity = sample_rate as usize * channels * 2;
     let mut bytes = vec![0u8; 16 * 1024];
     let mut pending_bytes = Vec::with_capacity(bytes.len() + 3);
@@ -410,6 +482,7 @@ fn play_audio(
         if read == 0 {
             break;
         }
+        guard.first.store(true, Ordering::Release);
         pending_bytes.extend_from_slice(&bytes[..read]);
         if let Ok(mut queue) = ring.lock() {
             let complete = pending_bytes.len() - (pending_bytes.len() % 4);
@@ -429,8 +502,7 @@ fn play_audio(
             }
         }
     }
-    let _ = child.kill();
-    let status = child.wait().ok();
+    let complete = guard.finish();
     let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while !stop.load(Ordering::Acquire) && std::time::Instant::now() < drain_deadline {
         if ring.lock().map_or(true, |queue| queue.is_empty()) {
@@ -439,7 +511,7 @@ fn play_audio(
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     drop(stream);
-    if stop.load(Ordering::Acquire) || status.is_some_and(|status| status.success()) {
+    if stop.load(Ordering::Acquire) || complete {
         Ok(())
     } else {
         Err("FFmpeg không giải mã được tin nhắn thoại này.".into())
@@ -516,6 +588,24 @@ fn fill_output<T: Copy>(output: &mut [T], ring: &Mutex<VecDeque<f32>>, convert: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_startup_decodes_local_fixture_or_fails_before_first_frame() {
+        let Some(root) = std::env::var_os("ZALITE_TEST_CLIPS") else { return; };
+        for (name, valid) in [("silent.mp4", true), ("audio.mp4", true), ("broken.media", false)] {
+            let path = PathBuf::from(&root).join(name);
+            let ctx = egui::Context::default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = crate::gui::GuiTx::new(tx, ctx.clone());
+            let start = Instant::now();
+            let result = decode_video_frames(&path, 101, 0.0, &Arc::new(AtomicBool::new(false)),
+                &AtomicBool::new(false), &tx, &ctx);
+            let frames = rx.try_iter().filter(|e| matches!(e, crate::gui::GuiEvent::VideoFrame { generation: 101, .. })).count();
+            assert_eq!(result.is_ok(), valid, "{name}: {result:?}");
+            assert_eq!(frames, usize::from(valid));
+            eprintln!("fixture={name} frames={frames} elapsed_ms={}", start.elapsed().as_millis());
+        }
+    }
 
     #[test]
     fn decoded_frame_budget_is_one_fixed_1080p_or_smaller_frame() {

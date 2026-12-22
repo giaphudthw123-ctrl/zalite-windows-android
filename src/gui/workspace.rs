@@ -1,6 +1,723 @@
 use super::*;
+use super::messages::{classify_open_target, OpenTarget};
+
+struct ArchiveMedia {
+    key: String,
+    thumbnail: String,
+    title: String,
+    video: bool,
+    fallback: Option<String>,
+    message_id: String,
+}
+type ArchiveFile = (String, String, String, String, String);
+
+#[cfg(test)]
+mod native_open_tests {
+    use super::*;
+
+    fn ready_app(ctx: &egui::Context) -> ZaloGuiApp {
+        let mut app = ZaloGuiApp::test_stub(ctx);
+        #[cfg(target_os = "windows")]
+        {
+            app.app_lock = app_lock_ui::tests::isolated_gate();
+            assert!(app.app_lock.blocked());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.app_lock.blocked() {
+                let _ = ctx.run(egui::RawInput::default(), |ctx| app.app_lock.tick(ctx));
+                assert!(std::time::Instant::now() < deadline, "fixture PIN gate did not settle");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        app
+    }
+
+    fn media_app(msg: ChatMessage) -> ZaloGuiApp {
+        let mut app = ready_app(&egui::Context::default());
+        app.is_logged_in = true;
+        app.user_uin = "fixture".into();
+        app.threads = vec![Thread { id: "one".into(), messages: vec![msg], ..Default::default() }];
+        app
+    }
+
+    #[test]
+    fn media_route_same_message_from_bubble_drawer_and_menu() {
+        let mut app = media_app(ChatMessage {
+            id: "41".into(), kind: crate::message_model::MessageKind::Video,
+            link_url: Some("https://test.zdn.vn/video".into()), ..Default::default()
+        });
+        let a = app.shared_archive_for("one");
+        assert_eq!(a.media.len(), 1);
+        let id = &a.media[0].message_id;
+        assert!(app.prepare_video("one", id).is_some());
+        app.threads.push(Thread { id: "two".into(), messages: app.threads[0].messages.clone(), ..Default::default() });
+        app.selected_thread_index = 1;
+        assert!(app.prepare_video("one", id).is_none());
+    }
+
+    #[test]
+    fn media_route_revalidates_changed_or_recalled_row() {
+        let mut app = media_app(ChatMessage {
+            id: "42".into(), text: "[Video]".into(), link_src: Some("Video Zalo".into()),
+            link_url: Some("https://test.zdn.vn/a.mp4".into()), ..Default::default()
+        });
+        let first = app.shared_archive_for("one");
+        app.queue_thread_persist(ThreadPersistScope::Changed(HashMap::from([("two".into(), HashSet::new())])));
+        assert!(std::rc::Rc::ptr_eq(&first, &app.shared_archive_for("one")));
+        app.threads[0].messages[0].link_url = Some("https://test.zdn.vn/b.mp4".into());
+        app.persist_threads_async();
+        assert!(matches!(app.prepare_video("one", "42"), Some(WorkerCmd::StartVideo { url, .. }) if url.ends_with("/b.mp4")));
+        app.user_uin = "next".into();
+        assert!(!std::rc::Rc::ptr_eq(&first, &app.shared_archive_for("one")));
+        app.threads[0].messages[0].kind = crate::message_model::MessageKind::Recall;
+        app.persist_threads_async();
+        assert!(app.shared_archive_for("one").media.is_empty());
+        assert!(app.prepare_video("one", "42").is_none());
+    }
+
+    fn click_fixture(ctx: &egui::Context, app: &mut ZaloGuiApp, origin: &str) {
+        setup_custom_fonts(ctx);
+        app.info_drawer_open = true;
+        app.settings.block_seen = true;
+        app.threads[0].is_group = true;
+        app.threads[0].name = "Nhóm thử".into();
+        app.threads[0].messages[0].ts = 1_760_000_000_000;
+        let pal = ThemePalette::dark();
+        pal.apply_to_ctx(ctx);
+        for tick in 0..4 {
+            let mut events = vec![];
+            if tick == 3 {
+                let pos = ctx.data(|d| d.get_temp::<Pos2>(Id::new(origin))).expect("visible fixture");
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary,
+                        pressed, modifiers: Default::default() });
+                }
+            }
+            let _ = ctx.run(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1450.0, 1060.0))),
+                events, ..Default::default()
+            }, |ctx| {
+                let before = app.local_begin(ctx);
+                app.render_chat_workspace(ctx, &pal);
+                app.local_end(before);
+            });
+        }
+    }
+
+    #[test]
+    fn shared_photo_same_identity_and_metadata() {
+        let ctx = egui::Context::default();
+        let url = "https://test.zdn.vn/photo.jpg";
+        let mut app = media_app(ChatMessage {
+            id: "43".into(), kind: crate::message_model::MessageKind::Photo,
+            text: "Ảnh thử".into(), time: "10:10".into(), sender: "Fixture".into(),
+            link_url: Some(url.into()), ..Default::default()
+        });
+        click_fixture(&ctx, &mut app, "drawer-photo");
+        let image = app.image_viewer.as_ref().unwrap();
+        assert_eq!((image.full_url.as_str(), image.sender.as_str(), image.time.as_str()), (url, "Fixture", "10:10"));
+        assert!(image.hd_tex_key.is_some());
+        let hd = image.hd_tex_key.clone().unwrap();
+        let ticket = app.loading_stickers.ticket(&hd);
+        assert!(!ticket.is_cancelled());
+        app.open_message_photo("one", "43");
+        assert!(!ticket.is_cancelled());
+        app.threads.push(Thread { id: "two".into(), ..Default::default() });
+        app.selected_thread_index = 1;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.render_image_viewer_modal(ctx, &ThemePalette::dark()));
+        assert!(app.image_viewer.is_none());
+        assert!(ticket.is_cancelled());
+        assert!(!app.loading_stickers.complete(&hd, &ticket, true));
+    }
+
+    #[test]
+    fn shared_photo_expired_never_opens_browser() {
+        let ctx = egui::Context::default();
+        let url = "https://test.zdn.vn/photo.jpg";
+        let mut app = media_app(ChatMessage {
+            id: "43".into(), kind: crate::message_model::MessageKind::Photo,
+            text: "[Hình ảnh]".into(), link_url: Some(url.into()), ..Default::default()
+        });
+        let tex = ctx.load_texture("fixture", egui::ColorImage::new([1,1], Color32::WHITE), Default::default());
+        app.sticker_textures.insert(format!("thumb_{}", crate::crypto::md5_hex(url)), tex);
+        messages::TEST_EXTERNAL_OPENS.set(0);
+        click_fixture(&ctx, &mut app, "chat-photo");
+        assert_eq!(messages::TEST_EXTERNAL_OPENS.get(), 0);
+        assert_eq!(app.image_viewer.as_ref().unwrap().full_url, url);
+    }
+
+    #[test]
+    fn shared_file_preview_uses_chat_key() {
+        let ctx = egui::Context::default();
+        let url = "https://test.zdn.vn/readme.pdf";
+        let mut app = media_app(ChatMessage {
+            id: "45".into(), kind: crate::message_model::MessageKind::File,
+            text: "[Tập tin] readme.pdf".into(), link_title: Some("readme.pdf".into()),
+            link_url: Some(url.into()), ..Default::default()
+        });
+        app.media_archive_tab = MediaArchiveTab::Files;
+        click_fixture(&ctx, &mut app, "drawer-file");
+        assert_eq!(app.doc_preview.open_key().unwrap(), doc_preview_ui::attachment_key("fixture", "one", "45", url));
+    }
+
+    #[test]
+    fn shared_voice_excluded_from_generic_file_open() {
+        let mut app = media_app(ChatMessage {
+            id: "46".into(), kind: crate::message_model::MessageKind::Voice, text: "[Tập tin]".into(),
+            link_src: Some("Tập tin Zalo".into()), link_url: Some("https://test.zdn.vn/sample.aac".into()),
+            ..Default::default()
+        });
+        let a = app.shared_archive_for("one");
+        assert!(a.files.is_empty() && a.media.is_empty() && a.links.is_empty());
+        assert!(!is_zalo_file_or_video_message(&app.threads[0].messages[0]));
+    }
+
+    #[test]
+    fn shared_link_duplicate_display_name_requires_lookup() {
+        let mut app = media_app(ChatMessage::default());
+        for id in ["two", "three"] {
+            app.threads.push(Thread { id: id.into(), name: "Tên trùng".into(), ..Default::default() });
+        }
+        app.open_zalo_link_in_app(&egui::Context::default(), "https://zalo.me/fixtureuser".into(), "Tên trùng".into());
+        assert_eq!(app.selected_thread_index, 0);
+        assert!(app.phone_lookup_loading);
+        assert_eq!(app.phone_modal_input, "fixtureuser");
+    }
+
+    #[test]
+    fn media_route_large_archive_keeps_order_and_reuses_projection() {
+        let mut app = media_app(ChatMessage::default());
+        app.threads[0].messages = (1..=1000).map(|i| ChatMessage {
+            id: i.to_string(), text: format!("Ghi chú {i} 🇻🇳"),
+            kind: if i <= 52 { crate::message_model::MessageKind::Photo } else { crate::message_model::MessageKind::Text },
+            link_title: (i <= 52).then(|| format!("Hình {i} 🇻🇳")),
+            link_url: (i <= 52).then(|| format!("https://test.zdn.vn/{i}.jpg")),
+            ..Default::default()
+        }).collect();
+        let archive = app.shared_archive_for("one");
+        assert_eq!(archive.media.len(), 52);
+        assert_eq!(archive.media[0].title, "Hình 52 🇻🇳");
+        assert_eq!(archive.media[51].message_id, "1");
+        for _ in 0..30 {
+            assert!(std::rc::Rc::ptr_eq(&archive, &app.shared_archive_for("one")));
+        }
+    }
+
+    #[test]
+    fn shared_file_key_deduplicates_both_views() {
+        let ctx = egui::Context::default();
+        let url = "https://test.zdn.vn/fixture.zip";
+        let mut app = media_app(ChatMessage {
+            id: "56".into(), kind: crate::message_model::MessageKind::File,
+            text: "[Tập tin] fixture.zip".into(), link_title: Some("fixture.zip".into()),
+            link_url: Some(url.into()), ..Default::default()
+        });
+        app.media_archive_tab = MediaArchiveTab::Files;
+        click_fixture(&ctx, &mut app, "drawer-file");
+        app.open_message_file(&ctx, "one", "56", Some(doc_preview_ui::FileAction::Download));
+        let [WorkerCmd::DownloadFile { key, .. }] = app.test_media_commands.as_slice() else { panic!("expected one download") };
+        assert_eq!(*key, doc_preview_ui::attachment_key("fixture", "one", "56", url));
+        assert_ne!(*key, doc_preview_ui::attachment_key("other", "one", "56", url));
+        assert_ne!(*key, doc_preview_ui::attachment_key("fixture", "two", "56", url));
+    }
+
+    #[test]
+    fn shared_voice_explicit_save_keeps_the_original_source() {
+        let ctx = egui::Context::default();
+        let source = "https://test.zdn.vn/audio.aac";
+        let mut app = media_app(ChatMessage {
+            id: "801".into(), kind: crate::message_model::MessageKind::Voice,
+            text: "[Tin nhắn thoại]".into(), link_url: Some(source.into()),
+            ..Default::default()
+        });
+        app.open_message_file(&ctx, "one", "801", Some(doc_preview_ui::FileAction::Download));
+        assert!(matches!(app.test_media_commands.as_slice(),
+            [WorkerCmd::DownloadFile { url, .. }] if url == source));
+    }
+
+    #[test]
+    fn shared_gif_retains_inline_image_without_a_file_or_web_click() {
+        let mut app = media_app(ChatMessage {
+            id: "802".into(), kind: crate::message_model::MessageKind::Gif,
+            text: "[GIF]".into(), link_url: Some("https://test.zdn.vn/still.gif".into()),
+            ..Default::default()
+        });
+        let msg = &app.threads[0].messages[0];
+        assert!(is_zalo_photo_message(msg));
+        assert_eq!(classify_open_target(msg), OpenTarget::Dedicated);
+        let archive = app.shared_archive_for("one");
+        assert_eq!(archive.media.len(), 1);
+        assert!(archive.files.is_empty() && archive.links.is_empty());
+        messages::TEST_EXTERNAL_OPENS.set(0);
+        click_fixture(&egui::Context::default(), &mut app, "drawer-photo");
+        assert!(app.image_viewer.is_some());
+        assert_eq!(messages::TEST_EXTERNAL_OPENS.get(), 0);
+    }
+
+    #[test]
+    fn shared_file_never_downloads_an_untrusted_attachment() {
+        let mut app = media_app(ChatMessage {
+            id: "803".into(), kind: crate::message_model::MessageKind::File,
+            text: "[Tập tin] demo.zip".into(), link_url: Some("https://example.invalid/demo.zip".into()),
+            ..Default::default()
+        });
+        app.open_message_file(&egui::Context::default(), "one", "803", None);
+        assert!(app.test_media_commands.is_empty());
+    }
+
+    #[test]
+    fn shared_photo_external_web_image_is_not_a_prefetch_source() {
+        let msg = ChatMessage {
+            text: "https://example.invalid/news.jpg".into(),
+            ..Default::default()
+        };
+        assert!(photo_primary_url(&msg).is_none());
+        assert!(!is_zalo_photo_message(&msg));
+    }
+
+    #[test]
+    fn shared_voice_preserves_special_cards() {
+        use crate::message_model::MessageKind;
+        let mut app = media_app(ChatMessage {
+            id: "55".into(), kind: MessageKind::Voice, text: "[Tập tin]".into(),
+            link_src: Some("Tập tin Zalo".into()), link_url: Some("https://test.zdn.vn/sample.aac".into()),
+            ..Default::default()
+        });
+        messages::TEST_EXTERNAL_OPENS.set(0);
+        click_fixture(&egui::Context::default(), &mut app, "chat-voice");
+        assert!(matches!(app.test_media_commands.as_slice(), [WorkerCmd::StartVoicePlayback { .. }]));
+        assert_eq!(messages::TEST_EXTERNAL_OPENS.get(), 0);
+        for kind in [MessageKind::Gif, MessageKind::Sticker, MessageKind::Contact] {
+            let m = ChatMessage { kind, text: "[Video]".into(), link_url: Some("https://test.zdn.vn/a.jpg".into()), ..Default::default() };
+            assert_eq!(classify_open_target(&m), OpenTarget::Dedicated);
+            assert!(!is_zalo_file_or_video_message(&m));
+        }
+        let text = ChatMessage { kind: MessageKind::Text, text: "[Tin nhắn thoại]".into(), ..Default::default() };
+        assert_eq!(classify_open_target(&text), OpenTarget::Unavailable);
+    }
+
+    #[test]
+    fn video_startup_reports_first_frame_or_error() {
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx);
+        app.is_logged_in = true;
+        app.user_uin = "fixture".into();
+        app.threads = vec![Thread { id: "one".into(), messages: vec![ChatMessage {
+            id:"44".into(), text:"[Video]".into(), link_src: Some("Video Zalo".into()),
+            link_url: Some("https://test.zdn.vn/movie.mp4".into()), ..Default::default()
+        }], ..Default::default() }];
+        app.open_video("one", "44");
+        let generation = app.video_player.as_ref().unwrap().generation;
+        let dispatch = |app: &mut ZaloGuiApp, event| {
+            app.event_tx.send(event).unwrap();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| app.check_events(ctx));
+        };
+        dispatch(&mut app, GuiEvent::VideoPlaybackStarted {generation, duration_seconds: Some(2.0)});
+        assert!(app.video_player.as_ref().unwrap().started_at.is_none());
+        dispatch(&mut app, GuiEvent::VideoFrame {generation, image: egui::ColorImage::new([4, 4], Color32::WHITE)});
+        let player = app.video_player.as_ref().unwrap();
+        assert!(player.started_at.is_some() && player.texture.is_some());
+        assert_eq!(player.status, "Đang phát");
+        dispatch(&mut app, GuiEvent::VideoFinished {generation});
+        assert!(app.video_player.as_ref().unwrap().finished);
+    }
+
+    #[test]
+    fn video_lifecycle_recall_and_session_change_close_playback() {
+        let mut app = ready_app(&egui::Context::default());
+        app.is_logged_in = true;
+        app.user_uin = "fixture".into();
+        app.threads = vec![Thread { id: "one".into(), messages: vec![ChatMessage {
+            id:"44".into(), text:"[Video]".into(), link_src: Some("Video Zalo".into()),
+            link_url: Some("https://test.zdn.vn/movie.mp4".into()), ..Default::default()
+        }], ..Default::default() }];
+        app.open_video("one", "44");
+        let old = app.video_player.as_ref().unwrap().generation;
+        app.threads[0].messages[0].link_url = Some("https://test.zdn.vn/other.mp4".into());
+        app.video_player.as_mut().unwrap().position_seconds = 7.0;
+        app.video_player.as_mut().unwrap().volume = 0.25;
+        app.resume_video();
+        let player = app.video_player.as_ref().unwrap();
+        assert_ne!(old, player.generation);
+        assert_eq!(player.position_seconds, 7.0);
+        assert_eq!(player.volume, 0.25);
+        assert_eq!(player.url, "https://test.zdn.vn/other.mp4");
+        let current = player.generation;
+        app.event_tx.send(GuiEvent::VideoFailed { generation:old, error:"fixture".into() }).unwrap();
+        app.event_tx.send(GuiEvent::VideoFrame {generation:old, image: egui::ColorImage::new([1,1], Color32::WHITE)}).unwrap();
+        app.event_tx.send(GuiEvent::VideoFinished {generation:old}).unwrap();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.check_events(ctx));
+        let player = app.video_player.as_ref().unwrap();
+        assert!(player.playing && player.texture.is_none());
+        assert_eq!(player.generation, current);
+        for action in ["recall", "session", "delete"] {
+            app.threads[0].messages[0].kind = crate::message_model::MessageKind::Video;
+            app.open_video("one", "44");
+            assert!(app.video_player.is_some());
+            match action {
+                "session" => app.reset_history_writes(),
+                "delete" => app.threads[0].messages.clear(),
+                _ => app.threads[0].messages[0].kind = crate::message_model::MessageKind::Recall,
+            }
+            app.close_stale_video();
+            assert!(app.video_player.is_none(), "{action}");
+        }
+    }
+
+    #[test]
+    fn video_clicks_use_native_player_in_both_views() {
+        for with_poster in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = ready_app(&ctx);
+            app.user_uin = "fixture".into();
+            app.is_logged_in = true;
+            app.settings.block_seen = true;
+            app.info_drawer_open = true;
+            app.threads = vec![Thread {
+                id: "one".into(), name: "Nhóm thử".into(), is_group: true,
+                messages: vec![ChatMessage {
+                    id: "44".into(), text: "[Video]".into(), ts: 1_760_000_000_000,
+                    link_url: Some("https://test.zdn.vn/movie.mp4".into()),
+                    link_src: Some("Video Zalo".into()),
+                    link_thumb: with_poster.then(|| "https://test.zdn.vn/cover.jpg".into()),
+                    ..Default::default()
+                }], ..Default::default()
+            }];
+            let pal = ThemePalette::dark();
+            pal.apply_to_ctx(&ctx);
+            let frame = |app: &mut ZaloGuiApp, point: Option<Pos2>| {
+                let mut events = vec![];
+                if let Some(pos) = point {
+                    events.push(egui::Event::PointerMoved(pos));
+                    for pressed in [true, false] {
+                        events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary,
+                            pressed, modifiers: Default::default() });
+                    }
+                }
+                let _ = ctx.run(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1450.0, 1060.0))),
+                    events, ..Default::default()
+                }, |ctx| {
+                    let before = app.local_begin(ctx);
+                    app.render_chat_workspace(ctx, &pal);
+                    app.local_end(before);
+                });
+            };
+            messages::TEST_EXTERNAL_OPENS.set(0);
+            let mut last = 0;
+            for origin in ["chat-video", "drawer-video"] {
+                for _ in 0..3 { frame(&mut app, None); }
+                let center = ctx.data(|d| d.get_temp::<Pos2>(Id::new(origin))).expect("visible video");
+                frame(&mut app, Some(center));
+                assert_eq!(app.test_media_commands.len(), 1, "{origin} click");
+                app.open_video("one", "44");
+                assert_eq!(app.test_media_commands.len(), 1, "{origin}");
+                let WorkerCmd::StartVideo { generation, message, thread, .. } = app.test_media_commands.remove(0)
+                    else { panic!("unexpected command") };
+                assert_eq!((thread.as_str(), message.as_str()), ("one", "44"));
+                assert_ne!(last, generation);
+                last = generation;
+                assert_eq!(messages::TEST_EXTERNAL_OPENS.get(), 0);
+                app.video_player = None;
+            }
+        }
+    }
+
+    #[test]
+    fn drawer_and_chat_keep_video_identity_without_a_poster() {
+        let mut app = ready_app(&egui::Context::default());
+        app.user_uin = "fixture".into();
+        app.is_logged_in = true;
+        let url = "https://test.zdn.vn/video.mp4";
+        app.threads = ["one","two"].iter().map(|id| Thread {
+            id: id.to_string(),
+            messages: vec![ChatMessage {
+                id: "44".into(), text: "[Video]".into(),
+                link_url: Some(url.into()), link_src: Some("Video Zalo".into()),
+                history_source: Some(serde_json::json!({"duration_seconds":12})),
+                ..Default::default()
+            }], ..Default::default()
+        }).collect();
+        let archive = app.shared_archive_for("one");
+        let item = &archive.media[0];
+        assert!(item.video && item.thumbnail.is_empty());
+        let mut previous = None;
+        for id in ["44", &item.message_id] {
+            let Some(WorkerCmd::StartVideo {account, thread, message, generation, url: target, ..}) =
+                app.prepare_video("one", id) else { panic!("missing native command") };
+            assert_eq!((account.as_str(), thread.as_str(), message.as_str(), target.as_str()), ("fixture","one","44",url));
+            assert_ne!(previous, Some(generation));
+            previous = Some(generation);
+            let player = app.video_player.as_ref().unwrap();
+            assert_eq!(player.duration_seconds, Some(12.0));
+            assert_eq!(player.generation, generation);
+        }
+        app.selected_thread_index = 1;
+        app.close_stale_video();
+        assert!(app.video_player.is_none());
+        assert!(app.prepare_video("one", &item.message_id).is_none());
+        app.selected_thread_index = 0;
+        for bad in ["", "https://test.zdn.vn/poster.jpg", "https://example.invalid/clip.mp4"] {
+            app.threads[0].messages[0].link_url = Some(bad.into());
+            app.threads[0].messages[0].link_thumb = Some("https://test.zdn.vn/poster.jpg".into());
+            assert!(app.prepare_video("one", &item.message_id).is_none());
+        }
+    }
+}
+
+/// Read-only projection for the selected conversation's Media, Files and Links tabs.
+#[derive(Default)]
+pub(super) struct SharedArchive {
+    media: Vec<ArchiveMedia>,
+    files: Vec<ArchiveFile>,
+    links: Vec<(String, ArchiveFile)>,
+    owner: String,
+}
+
+impl SharedArchive {
+    fn from_thread(t: &Thread) -> Self {
+        let mut media = Vec::new();
+        let mut files: Vec<(String, String, String, String, String)> = Vec::new();
+        let mut links = Vec::new();
+        for m in t.messages.iter().rev() {
+            let target = classify_open_target(m);
+            let trimmed = m.text.trim();
+            if matches!(target, OpenTarget::Video | OpenTarget::Document | OpenTarget::File) {
+                let url = m.link_url.as_deref().unwrap_or_default();
+                if target == OpenTarget::Video {
+                    let thumb = m.link_thumb.as_deref()
+                        .filter(|u| crate::session::is_trusted_zalo_url(u) && *u != url)
+                        .unwrap_or_default();
+                    media.push(ArchiveMedia {
+                        key: format!("video_thumb_{}", crate::crypto::md5_hex(thumb)),
+                        thumbnail: thumb.to_owned(),
+                        title: messages::video_display_title(m.link_title.as_deref(), trimmed),
+                        video: true,
+                        fallback: None,
+                        message_id: m.id.clone(),
+                    });
+                } else if !url.is_empty() {
+                    let fname = crate::chat::resolve_attachment_file_name(
+                        m.link_title.as_deref(),
+                        trimmed,
+                        url,
+                    );
+                    files.push((
+                        m.id.clone(),
+                        fname,
+                        url.to_string(),
+                        m.sender.clone(),
+                        m.time.clone(),
+                    ));
+                }
+            } else if target == OpenTarget::Photo || (m.kind == crate::message_model::MessageKind::Gif && is_zalo_photo_message(m)) {
+                if let Some(primary) = photo_primary_url(m) {
+                    let title = m
+                        .link_title
+                        .clone()
+                        .unwrap_or_else(|| "Hình ảnh đã chia sẻ".into());
+                    media.push(ArchiveMedia {
+                        key: format!("thumb_{}", crate::crypto::md5_hex(primary)),
+                        thumbnail: primary.to_owned(),
+                        title,
+                        video: false,
+                        fallback: photo_fallback_url(m, primary).map(str::to_owned),
+                        message_id: m.id.clone(),
+                    });
+                }
+            } else if target == OpenTarget::Link {
+                let Some((_, url, domain)) = extract_message_link_view(m) else { continue; };
+                let title = m
+                    .link_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&domain)
+                    .to_string();
+                links.push((m.id.clone(), (title, domain, url, m.sender.clone(), m.time.clone())));
+            }
+        }
+        Self { media, files, links, owner: String::new() }
+    }
+}
 
 impl ZaloGuiApp {
+    /// Resolve against the active timeline on click so a stale drawer cannot play a recalled row.
+    pub(super) fn active_archive_message(&self, thread_id: &str, message_id: &str) -> Option<&ChatMessage> {
+        #[cfg(target_os = "windows")]
+        if self.app_lock.blocked() { return None; }
+        if !self.is_logged_in || self.user_uin.is_empty() || matches!(thread_id, "" | "0")
+            || matches!(message_id, "" | "0") {
+            return None;
+        }
+        let thread = self.threads.get(self.selected_thread_index)?;
+        if thread.id != thread_id || (self.is_thread_hidden(thread) && !self.hidden_chat.granted) {
+            return None;
+        }
+        let msg = thread.messages.iter().find(|m| m.id == message_id)?;
+        (!matches!(msg.kind, crate::message_model::MessageKind::Recall | crate::message_model::MessageKind::Delete)).then_some(msg)
+    }
+
+    fn prepare_video(&mut self, thread_id: &str, message_id: &str) -> Option<WorkerCmd> {
+        let msg = self.active_archive_message(thread_id, message_id)?;
+        if classify_open_target(msg) != OpenTarget::Video { return None; }
+        let player = VideoPlayerModal {
+            generation: next_video_generation(),
+            account: self.user_uin.clone(),
+            thread: thread_id.to_owned(),
+            message: msg.id.clone(),
+            url: crate::chat::video_message_url(msg)?,
+            title: messages::video_display_title(msg.link_title.as_deref(), msg.text.trim()),
+            status: "Đang chuẩn bị video…".into(),
+            progress: 0.0,
+            texture: None,
+            finished: false,
+            playing: true,
+            position_seconds: 0.0,
+            started_at: None,
+            duration_seconds: messages::message_duration_seconds(msg),
+            volume: 1.0,
+        };
+        let cmd = WorkerCmd::StartVideo {
+            account: player.account.clone(),
+            thread: player.thread.clone(),
+            message: player.message.clone(),
+            generation: player.generation,
+            url: player.url.clone(),
+            start_at_seconds: player.position_seconds,
+            volume: player.volume,
+        };
+        self.video_player = Some(player);
+        Some(cmd)
+    }
+
+    fn open_video(&mut self, thread: &str, message: &str) {
+        if self.video_player.as_ref().is_some_and(|p|
+            p.playing && p.account == self.user_uin && p.thread == thread && p.message == message) {
+            return;
+        }
+        let Some(cmd) = self.prepare_video(thread, message) else {
+            self.show_toast("Video không còn khả dụng trong cuộc trò chuyện này.");
+            return;
+        };
+        self.send_video_command(cmd);
+    }
+
+    pub(super) fn resume_video(&mut self) {
+        let Some(previous) = self.video_player.take() else { return; };
+        let Some(mut cmd) = self.prepare_video(&previous.thread, &previous.message) else {
+            self.show_toast("Video không còn khả dụng.");
+            return;
+        };
+        if let (WorkerCmd::StartVideo { start_at_seconds, volume, .. }, Some(player)) =
+            (&mut cmd, self.video_player.as_mut()) {
+            player.position_seconds = previous.position_seconds;
+            player.volume = previous.volume;
+            *start_at_seconds = player.position_seconds;
+            *volume = player.volume;
+        }
+        self.send_video_command(cmd);
+    }
+
+    fn send_video_command(&mut self, cmd: WorkerCmd) {
+        #[cfg(test)]
+        self.test_media_commands.push(cmd);
+        #[cfg(not(test))]
+        if !WORKER_TX.get().is_some_and(|tx| tx.send(cmd).is_ok()) {
+            self.video_player = None;
+            self.show_toast("Không thể khởi động trình phát video.");
+        }
+    }
+
+    pub(super) fn close_stale_video(&mut self) {
+        if self.video_player.as_ref().is_some_and(|player| {
+            !self.is_logged_in || player.account != self.user_uin
+                || !self.threads.get(self.selected_thread_index).is_some_and(|t| {
+                    t.id == player.thread && (!self.is_thread_hidden(t) || self.hidden_chat.granted)
+                        && t.messages.iter().any(|m| m.id == player.message
+                            && !matches!(m.kind, crate::message_model::MessageKind::Recall | crate::message_model::MessageKind::Delete)
+                            && is_video_card(m, m.text.trim()))
+                })
+        }) {
+            self.stop_open_video();
+        }
+    }
+
+    pub(super) fn stop_open_video(&mut self) {
+        if let (Some(player), Some(tx)) = (self.video_player.take(), WORKER_TX.get()) {
+            let _ = tx.send(WorkerCmd::StopVideo { generation: player.generation });
+        }
+    }
+
+    pub(super) fn shared_archive_for(&mut self, thread_id: &str) -> std::rc::Rc<SharedArchive> {
+        let thread = self.threads.get(self.selected_thread_index).filter(|thread| thread.id == thread_id);
+        let count = thread.map_or(0, |thread| thread.messages.len());
+        if let Some((cached_id, cached_count, archive)) = &self.shared_archive_cache {
+            if cached_id == thread_id && *cached_count == count && archive.owner == self.user_uin {
+                return std::rc::Rc::clone(archive);
+            }
+        }
+        let mut data = thread.map(SharedArchive::from_thread).unwrap_or_default();
+        data.owner.clone_from(&self.user_uin);
+        let archive = std::rc::Rc::new(data);
+        self.shared_archive_cache = Some((thread_id.to_owned(), count, std::rc::Rc::clone(&archive)));
+        archive
+    }
+
+    fn open_message_photo(&mut self, thread: &str, id: &str) {
+        let Some(msg) = self.active_archive_message(thread, id)
+            .filter(|m| is_zalo_photo_message(m)) else {
+                self.show_toast("Ảnh không còn khả dụng.");
+                return;
+            };
+        let Some(url) = photo_primary_url(msg).filter(|u| !u.starts_with("local://") || msg.is_outgoing) else {
+            self.show_toast("Không tìm thấy nguồn ảnh hợp lệ.");
+            return;
+        };
+        let full_url = url.to_owned();
+        let title = messages::photo_title(msg);
+        let sender = if msg.is_outgoing {
+            "Bạn".to_owned()
+        } else if matches!(msg.sender.as_str(), "" | "0") {
+            self.threads[self.selected_thread_index].name.clone()
+        } else {
+            msg.sender.clone()
+        };
+        let time = msg.time.clone();
+        self.image_viewer = Some(ImageViewerModal {
+            origin: Some((thread.to_owned(), id.to_owned())),
+            tex_key: format!("thumb_{}", crate::crypto::md5_hex(&full_url)),
+            hd_tex_key: self.request_hd_texture(&full_url),
+            full_url, title, sender, time, zoom: 1.0, pan: Vec2::ZERO,
+        });
+    }
+
+    fn open_message_file(&mut self, ctx: &egui::Context, thread: &str, id: &str, action: Option<doc_preview_ui::FileAction>) {
+        use doc_preview_ui::FileAction;
+        let Some(msg) = self.active_archive_message(thread, id) else {
+            self.show_toast("Tệp không còn khả dụng.");
+            return;
+        };
+        let target = classify_open_target(msg);
+        if !(matches!(target, OpenTarget::Document | OpenTarget::File)
+            || matches!(target, OpenTarget::Video | OpenTarget::Voice) && action == Some(FileAction::Download)) {
+            return;
+        }
+        let url = messages::attachment_source(msg).unwrap_or_default().into_owned();
+        if !crate::session::is_trusted_zalo_media_url(&url) && action != Some(FileAction::Reveal) {
+            self.show_toast("Không tìm thấy nguồn tệp.");
+            return;
+        }
+        let name = crate::chat::resolve_attachment_file_name(msg.link_title.as_deref(), msg.text.trim(), &url);
+        let key = doc_preview_ui::attachment_key(&self.user_uin, thread, id, &url);
+        if target == OpenTarget::Document && action.is_none() {
+            self.open_doc_preview(key, url, name);
+        } else {
+            self.handle_attachment_action(ctx, action.unwrap_or(FileAction::Download), key, url, name);
+        }
+    }
+
     /// Start loading the full-resolution texture the image viewer shows. Message bubbles and
     /// the media grid keep a 480 px copy; the `hd_` key keeps this one (and its disk cache) apart.
     pub(super) fn request_hd_texture(&mut self, full_url: &str) -> Option<String> {
@@ -173,7 +890,7 @@ impl ZaloGuiApp {
                             pal.nav_icon
                         },
                     );
-                    let nav_unread: usize = self.unread_counts.values().sum();
+                    let nav_unread = self.total_unread_count();
                     if nav_unread > 0 {
                         let badge_txt = if nav_unread > 99 {
                             "99+".to_string()
@@ -435,14 +1152,14 @@ impl ZaloGuiApp {
                     let set_tip = if let Some(ref u) = self.update_info {
                         if u.has_update {
                             format!(
-                                "Cài đặt Zalite (🚀 Có bản cập nhật mới v{})",
+                                "Cài đặt ZaLite (🚀 Có bản cập nhật mới v{})",
                                 u.latest_version
                             )
                         } else {
-                            format!("Cài đặt Zalite (v{})", env!("CARGO_PKG_VERSION"))
+                            format!("Cài đặt ZaLite (v{})", env!("CARGO_PKG_VERSION"))
                         }
                     } else {
-                        format!("Cài đặt Zalite (v{})", env!("CARGO_PKG_VERSION"))
+                        format!("Cài đặt ZaLite (v{})", env!("CARGO_PKG_VERSION"))
                     };
                     set_resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Cài đặt")
@@ -785,6 +1502,7 @@ impl ZaloGuiApp {
                 // Sort threads: "Cloud của tôi" pinned first, then descending by latest message timestamp
                 let query = self.search_query.trim().to_lowercase();
                 let query_folded = fold_vn_search(&query);
+                self.search_released_chats(ctx, &query);
                 let query_digits: String = self
                     .search_query
                     .chars()
@@ -876,7 +1594,7 @@ impl ZaloGuiApp {
                             let pass_filter = match self.thread_filter {
                                 ThreadFilter::All => true,
                                 ThreadFilter::Unread => {
-                                    self.unread_counts.get(&t.id).copied().unwrap_or(0) > 0
+                                    self.shown_unread_count(t) > 0
                                 }
                                 ThreadFilter::Direct => !t.is_group,
                                 ThreadFilter::Groups => t.is_group,
@@ -911,13 +1629,7 @@ impl ZaloGuiApp {
                         .map(|idx| {
                             let t = &self.threads[idx];
                             let pinned = t.name.contains("Cloud của tôi")
-                                || t.presentation.pinned
-                                || self.settings.pinned_threads.contains(&t.id)
-                                || crate::chat::is_pinned_in_list(
-                                    &t.id,
-                                    t.is_group,
-                                    &self.settings.pinned_threads,
-                                );
+                                || t.presentation.pinned;
                             let last_ts = t
                                 .messages
                                 .last()
@@ -934,6 +1646,9 @@ impl ZaloGuiApp {
                         if query.chars().count() >= 2 {
                             let mut hits = Vec::new();
                             for (t_idx, t) in self.threads.iter().enumerate() {
+                                if self.is_thread_hidden(t) && !self.hidden_chat.granted {
+                                    continue;
+                                }
                                 for m in t.messages.iter().rev() {
                                     if matches_vn_query(&m.text, &query, &query_folded) {
                                         hits.push((
@@ -951,6 +1666,17 @@ impl ZaloGuiApp {
                                 }
                                 if hits.len() >= 25 {
                                     break;
+                                }
+                            }
+                            for (tid, mid, text, ts) in self.history_pages.search_hits() {
+                                if hits.len() >= 25 {
+                                    break;
+                                }
+                                let Some((index, thread)) = self.threads.iter().enumerate().find(|(_, thread)| {
+                                    &thread.id == tid && (!self.is_thread_hidden(thread) || self.hidden_chat.granted)
+                                }) else { continue; };
+                                if !hits.iter().any(|(found, _, _, _, _, id)| *found == index && id == mid) {
+                                    hits.push((index, thread.name.clone(), text.clone(), crate::clock::message_time(*ts), thread.is_group, mid.clone()));
                                 }
                             }
                             hits
@@ -994,13 +1720,7 @@ impl ZaloGuiApp {
                         for &i in &filtered_indices {
                             let t = &self.threads[i];
                             let is_selected = i == self.selected_thread_index;
-                            let is_user_pinned = t.presentation.pinned
-                                || self.settings.pinned_threads.contains(&t.id)
-                                || crate::chat::is_pinned_in_list(
-                                    &t.id,
-                                    t.is_group,
-                                    &self.settings.pinned_threads,
-                                );
+                            let is_user_pinned = t.presentation.pinned;
                             let is_pinned_cloud =
                                 t.name.contains("Cloud của tôi") || is_user_pinned;
                             let is_muted = self
@@ -1213,7 +1933,7 @@ impl ZaloGuiApp {
                                         clean_prev.to_string()
                                     }
                                 };
-                                let unread_n = self.unread_counts.get(&t.id).copied().unwrap_or(0);
+                                let unread_n = self.shown_unread_count(t);
                                 layout::elided_label(
                                     ui,
                                     &raw_preview,
@@ -1260,7 +1980,7 @@ impl ZaloGuiApp {
                             let tname_cl = t.name.clone();
                             let tgroup_cl = t.is_group;
                             let unread_now =
-                                self.unread_counts.get(&t.id).copied().unwrap_or(0) > 0;
+                                self.shown_unread_count(t) > 0;
                             let last_msg_id_cl =
                                 t.messages.last().map(|m| m.id.clone()).unwrap_or_default();
                             row_resp.context_menu(|ui| {
@@ -1667,7 +2387,7 @@ impl ZaloGuiApp {
                         .unwrap_or(0);
                     self.in_chat_search_last_query = q_str;
                     if let Some(tid) = self.threads.get(idx).map(|t| t.id.clone()) {
-                        if !m_id.is_empty() {
+                        if !m_id.is_empty() && !self.reload_for_quote(&tid, m_id.clone()) {
                             self.quote_jump = Some(QuoteJump {
                                 thread_id: tid,
                                 reference: m_id,
@@ -1694,7 +2414,8 @@ impl ZaloGuiApp {
                     }
                     self.selected_thread_index = resolved_idx;
                     if self.unread_counts.remove(&tid).is_some() {
-                        let total_unread: usize = self.unread_counts.values().sum();
+                        self.thread_state_sync.consumed_arrivals(&tid);
+                        let total_unread = self.total_unread_count();
                         let title = if total_unread > 0 {
                             format!("({total_unread}) {}", crate::APP_DISPLAY_NAME)
                         } else {
@@ -1702,27 +2423,34 @@ impl ZaloGuiApp {
                         };
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                     }
-                    // Persist the read-point so reopening the app does not recount read messages (#119).
-                    if let Some(t) = self.threads.get_mut(resolved_idx) {
-                        if let Some(last) = t.messages.last() {
-                            let mid = last.id.clone();
-                            t.unread.last_seen_id = Some(mid.clone());
-                            let tid_c = tid.clone();
-                            let uin_c = self.user_uin.clone();
-                            std::thread::spawn(move || {
-                                let db = crate::store::db_path_for_account(&uin_c);
-                                if let Ok(mut store) = crate::store::MessageStore::open(&db) {
-                                    let _ = store.set_thread_read(&tid_c, &mid);
+                    let mut cleared_manual_mark = false;
+                    if let Some(thread) = self.threads.get_mut(resolved_idx) {
+                        let cursor = thread_state::read_cursor(thread).map(str::to_owned);
+                        cleared_manual_mark = std::mem::take(&mut thread.unread.marked_unread);
+                        if let Some(message_id) = cursor {
+                            let previous = thread.unread.last_seen_id.clone();
+                            thread.unread.advance_seen(&message_id);
+                            if previous != thread.unread.last_seen_id {
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::RecordThreadRead {
+                                        owner_uid: self.user_uin.clone(),
+                                        thread_id: tid.clone(),
+                                        message_id,
+                                    });
                                 }
-                            });
+                            }
                         }
+                    }
+                    if cleared_manual_mark {
+                        self.thread_state_sync.remember_unread(&tid, false);
+                        self.persist_threads_async();
                     }
                     if !self.settings.block_seen {
                         let last_mid = self
                             .threads
                             .get(resolved_idx)
-                            .and_then(|t| t.messages.last())
-                            .map(|m| m.id.clone())
+                            .and_then(thread_state::read_cursor)
+                            .map(str::to_owned)
                             .unwrap_or_default();
                         if !last_mid.is_empty() {
                             if let Some(tx) = WORKER_TX.get() {
@@ -1743,7 +2471,7 @@ impl ZaloGuiApp {
                         .threads
                         .get(resolved_idx)
                         .map_or(true, |t| t.messages.is_empty());
-                    if (is_group || is_cloud) && needs_history {
+                    if !cfg!(target_os = "windows") && (is_group || is_cloud) && needs_history {
                         if let Some(tx) = WORKER_TX.get() {
                             let _ = tx.send(WorkerCmd::LoadGroupHistory {
                                 group_id: tid,
@@ -1756,50 +2484,10 @@ impl ZaloGuiApp {
                 if let Some(act) = pending_ctx_action {
                     match act {
                         ThreadCtxAction::TogglePin(tid, is_group, pin) => {
-                            if pin {
-                                if !self.settings.pinned_threads.contains(&tid) {
-                                    self.settings.pinned_threads.push(tid.clone());
-                                }
-                                self.show_toast("📌 Đã ghim hội thoại");
-                            } else {
-                                self.settings.pinned_threads.retain(|x| x != &tid);
-                                self.show_toast("Đã bỏ ghim hội thoại");
-                            }
-                            if let Some(th) = self.threads.iter_mut().find(|t| t.id == tid) {
-                                th.presentation.pinned = pin;
-                            }
-                            self.settings.save();
-                            self.persist_threads_async();
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::PinThread {
-                                    thread_id: tid,
-                                    is_group,
-                                    pin,
-                                });
-                            }
+                            self.request_thread_change(tid, is_group, thread_state::ThreadChange::Pin(pin));
                         }
                         ThreadCtxAction::ToggleUnread(tid, is_group, unread) => {
-                            if unread {
-                                self.unread_counts.insert(tid.clone(), 1);
-                                self.show_toast("Đã đánh dấu chưa đọc");
-                            } else {
-                                self.unread_counts.remove(&tid);
-                                self.show_toast("Đã đánh dấu đã đọc");
-                            }
-                            let total_unread: usize = self.unread_counts.values().sum();
-                            let title = if total_unread > 0 {
-                                format!("({total_unread}) {}", crate::APP_DISPLAY_NAME)
-                            } else {
-                                crate::APP_DISPLAY_NAME.to_string()
-                            };
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::MarkThreadUnread {
-                                    thread_id: tid,
-                                    is_group,
-                                    unread,
-                                });
-                            }
+                            self.request_thread_change(tid, is_group, thread_state::ThreadChange::Unread(unread));
                         }
                         ThreadCtxAction::SetMute(tid, is_group, dur_opt, toast_txt) => {
                             let (dur_sec, mute) = match dur_opt {
@@ -1914,92 +2602,10 @@ impl ZaloGuiApp {
 
         if show_info_drawer {
             if let Some((ref d_id, ref d_name, ref d_ava, d_is_group, d_msg_count)) = thread_meta {
-                let (shared_media, shared_files, shared_links) = self
-                    .threads
-                    .get(self.selected_thread_index)
-                    .map(|t| {
-                        let mut media = Vec::new();
-                        let mut files: Vec<(String, String, String, String, String)> = Vec::new();
-                        let mut links: Vec<(String, String, String, String, String)> = Vec::new();
-                        for m in t.messages.iter().rev() {
-                            if is_sticker_message(m).is_some() {
-                                continue;
-                            }
-                            let trimmed = m.text.trim();
-                            if is_zalo_file_or_video_message(m) {
-                                let url = m.link_url.as_deref().unwrap_or_default();
-                                if is_video_card(m, trimmed) {
-                                    let thumb = m
-                                        .link_thumb
-                                        .as_deref()
-                                        .filter(|u| !u.is_empty())
-                                        .unwrap_or(url);
-                                    if !thumb.is_empty() || !url.is_empty() {
-                                        let tkey = format!(
-                                            "video_thumb_{}",
-                                            crate::crypto::md5_hex(thumb)
-                                        );
-                                        let title = m
-                                            .link_title
-                                            .clone()
-                                            .unwrap_or_else(|| "Video đã chia sẻ".into());
-                                        media.push((
-                                            tkey,
-                                            thumb.to_string(),
-                                            url.to_string(),
-                                            title,
-                                            true,
-                                            None,
-                                        ));
-                                    }
-                                } else if !url.is_empty() {
-                                    let fname = crate::chat::resolve_attachment_file_name(
-                                        m.link_title.as_deref(),
-                                        trimmed,
-                                        url,
-                                    );
-                                    files.push((
-                                        m.id.clone(),
-                                        fname,
-                                        url.to_string(),
-                                        m.sender.clone(),
-                                        m.time.clone(),
-                                    ));
-                                }
-                            } else if is_zalo_photo_message(m) {
-                                if let Some(primary) = photo_primary_url(m) {
-                                    let full = m
-                                        .link_url
-                                        .as_deref()
-                                        .filter(|u| !u.is_empty())
-                                        .unwrap_or(primary);
-                                    let title = m
-                                        .link_title
-                                        .clone()
-                                        .unwrap_or_else(|| "Hình ảnh đã chia sẻ".into());
-                                    media.push((
-                                        format!("thumb_{}", crate::crypto::md5_hex(primary)),
-                                        primary.to_string(),
-                                        full.to_string(),
-                                        title,
-                                        false,
-                                        photo_fallback_url(m, primary).map(str::to_owned),
-                                    ));
-                                }
-                            } else if let Some((_, url, domain)) = extract_message_link_view(m) {
-                                let title = m
-                                    .link_title
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(&domain)
-                                    .to_string();
-                                links.push((title, domain, url, m.sender.clone(), m.time.clone()));
-                            }
-                        }
-                        (media, files, links)
-                    })
-                    .unwrap_or_default();
+                let archive = self.shared_archive_for(d_id);
+                let shared_media = &archive.media;
+                let shared_files = &archive.files;
+                let shared_links = &archive.links;
 
                 egui::SidePanel::right("conversation_info_drawer")
                     .resizable(false)
@@ -2150,16 +2756,7 @@ impl ZaloGuiApp {
 
                         // Group Members List (`Thành viên nhóm`)
                         if d_is_group {
-                            let group_members = self
-                                .group_members_map
-                                .get(d_id)
-                                .cloned()
-                                .or_else(|| {
-                                    self.threads
-                                        .get(self.selected_thread_index)
-                                        .map(|t| t.presentation.members.clone())
-                                })
-                                .unwrap_or_default();
+                            let member_count = self.group_members(d_id).len();
                             let is_fetching = self.fetching_group_members.contains(d_id);
 
                             egui::Frame::none()
@@ -2202,20 +2799,13 @@ impl ZaloGuiApp {
                                                     .on_hover_cursor(CursorIcon::PointingHand)
                                                     .on_hover_text("Tải lại danh sách thành viên");
                                                 if refresh_resp.clicked() {
-                                                    if let Some(tx) = WORKER_TX.get() {
-                                                        let _ =
-                                                            tx.send(WorkerCmd::FetchGroupMembers {
-                                                                group_id: d_id.clone(),
-                                                            });
-                                                    }
-                                                    self.fetching_group_members
-                                                        .insert(d_id.clone());
+                                                    self.fetch_group_members_once(d_id);
                                                 }
 
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "({})",
-                                                        group_members.len()
+                                                        member_count
                                                     ))
                                                     .size(11.5)
                                                     .color(pal.primary_hover),
@@ -2224,6 +2814,7 @@ impl ZaloGuiApp {
                                         );
                                     });
                                     if self.group_members_expanded {
+                                        let group_members = self.group_members(d_id).to_vec();
                                         ui.add_space(8.0);
 
                                         if is_fetching && group_members.is_empty() {
@@ -2245,12 +2836,7 @@ impl ZaloGuiApp {
                                             .stroke(Stroke::new(1.0_f32, pal.primary))
                                             .rounding(Rounding::same(6.0));
                                             if ui.add(load_btn).clicked() {
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ = tx.send(WorkerCmd::FetchGroupMembers {
-                                                        group_id: d_id.clone(),
-                                                    });
-                                                }
-                                                self.fetching_group_members.insert(d_id.clone());
+                                                self.fetch_group_members_once(d_id);
                                             }
                                         } else {
                                             if group_members.len() > 5 {
@@ -2448,7 +3034,7 @@ impl ZaloGuiApp {
                                         MediaArchiveTab::Media => {
                                             let items: Vec<_> = shared_media
                                                 .iter()
-                                                .filter(|(_, _, _, title, _, _)| matches_filter(title, ""))
+                                                .filter(|item| matches_filter(&item.title, ""))
                                                 .collect();
                                             if items.is_empty() {
                                                 ui.label(
@@ -2459,7 +3045,8 @@ impl ZaloGuiApp {
                                             } else {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                                    for (tkey, thumb_u, full_u, ptitle, is_vid, fallback) in items {
+                                                    for ArchiveMedia { key: tkey, thumbnail: thumb_u, title: _,
+                                                        video: is_vid, fallback, message_id } in items {
                                                         let (cell_r, cell_resp) = ui.allocate_exact_size(
                                                             Vec2::splat(74.0),
                                                             Sense::click(),
@@ -2467,6 +3054,8 @@ impl ZaloGuiApp {
                                                         if !ui.is_rect_visible(cell_r) {
                                                             continue;
                                                         }
+                                                        #[cfg(test)]
+                                                        ctx.data_mut(|d| d.insert_temp(Id::new(if *is_vid { "drawer-video" } else { "drawer-photo" }), cell_r.center()));
                                                         let texture = self.sticker_textures.get(tkey);
                                                         if texture.is_none()
                                                             && !thumb_u.is_empty()
@@ -2549,19 +3138,11 @@ impl ZaloGuiApp {
                                                             .on_hover_text(if *is_vid { "Mở video" } else { "Xem ảnh phóng to" })
                                                             .clicked()
                                                         {
-                                                            if *is_vid && !full_u.is_empty() {
-                                                                open_external_url(full_u);
+                                                            if archive.owner != self.user_uin { continue; }
+                                                            if *is_vid {
+                                                                self.open_video(d_id, message_id);
                                                             } else {
-                                                                self.image_viewer = Some(ImageViewerModal {
-                                                                    tex_key: tkey.clone(),
-                                                                    hd_tex_key: self.request_hd_texture(full_u),
-                                                                    full_url: full_u.clone(),
-                                                                    title: ptitle.clone(),
-                                                                    sender: d_name.clone(),
-                                                                    time: String::new(),
-                                                                    zoom: 1.0,
-                                                                    pan: Vec2::ZERO,
-                                                                });
+                                                                self.open_message_photo(d_id, message_id);
                                                             }
                                                         }
                                                     }
@@ -2610,15 +3191,11 @@ impl ZaloGuiApp {
                                                             Sense::click(),
                                                         )
                                                         .on_hover_cursor(CursorIcon::PointingHand)
-                                                        .on_hover_text("Bấm để tải xuống tập tin");
-                                                    if resp.clicked() {
-                                                        self.handle_attachment_action(
-                                                            ctx,
-                                                            doc_preview_ui::FileAction::Download,
-                                                            mid.clone(),
-                                                            url.clone(),
-                                                            fname.clone(),
-                                                        );
+                                                        .on_hover_text(if crate::doc_preview::supports(fname) { "Xem trước" } else { "Bấm để tải xuống tập tin" });
+                                                    #[cfg(test)]
+                                                    ctx.data_mut(|d| d.insert_temp(Id::new("drawer-file"), resp.rect.center()));
+                                                    if resp.clicked() && archive.owner == self.user_uin {
+                                                        self.open_message_file(ctx, d_id, mid, None);
                                                     }
                                                     ui.add_space(4.0);
                                                 }
@@ -2627,7 +3204,7 @@ impl ZaloGuiApp {
                                         MediaArchiveTab::Links => {
                                             let items: Vec<_> = shared_links
                                                 .iter()
-                                                .filter(|(title, dom, url, sender, _)| {
+                                                .filter(|(_, (title, dom, url, sender, _))| {
                                                     matches_filter(title, url) || matches_filter(dom, sender)
                                                 })
                                                 .collect();
@@ -2638,7 +3215,7 @@ impl ZaloGuiApp {
                                                         .color(pal.text_muted),
                                                 );
                                             } else {
-                                                for (lidx, (title, dom, url, sender, mtime)) in items.iter().enumerate() {
+                                                for (lidx, (mid, (title, dom, url, sender, mtime))) in items.iter().enumerate() {
                                                     let row = egui::Frame::none()
                                                         .fill(pal.bg_elevated)
                                                         .stroke(Stroke::new(1.0_f32, pal.border))
@@ -2673,14 +3250,15 @@ impl ZaloGuiApp {
                                                         .on_hover_cursor(CursorIcon::PointingHand)
                                                         .on_hover_text(url.as_str());
                                                     if resp.clicked() {
-                                                        if is_zalo_in_app_link(url) {
-                                                            self.open_zalo_link_in_app(
-                                                                ctx,
-                                                                url.to_string(),
-                                                                title.to_string(),
-                                                            );
-                                                        } else {
-                                                            open_external_url(url);
+                                                        if archive.owner != self.user_uin { continue; }
+                                                        if !matches!(mid.as_str(), "" | "0")
+                                                            && !self.active_archive_message(d_id, mid).is_some_and(|m|
+                                                                classify_open_target(m) == OpenTarget::Link
+                                                                && extract_message_link_view(m).is_some_and(|(_, current, _)| current == *url)) {
+                                                            continue;
+                                                        }
+                                                        if let Some(BubbleAction::OpenZaloLink { url, title }) = messages::handle_link_click(url, title) {
+                                                            self.open_zalo_link_in_app(ctx, url, title);
                                                         }
                                                     }
                                                     ui.add_space(4.0);
@@ -2807,6 +3385,7 @@ impl ZaloGuiApp {
                 if let Some((thread_id, thread_name, thread_avatar, is_group, _msg_count)) =
                     thread_meta
                 {
+                    self.load_recent_chat_page(&thread_id);
                     let is_cloud_thread = thread_name.contains("Cloud của tôi");
                     if !is_group
                         && !is_cloud_thread
@@ -2819,15 +3398,8 @@ impl ZaloGuiApp {
                             });
                         }
                     }
-                    if is_group
-                        && !self.group_members_map.contains_key(&thread_id)
-                        && self.fetching_group_members.insert(thread_id.clone())
-                    {
-                        if let Some(tx) = WORKER_TX.get() {
-                            let _ = tx.send(WorkerCmd::FetchGroupMembers {
-                                group_id: thread_id.clone(),
-                            });
-                        }
+                    if is_group && !self.group_members_map.contains_key(&thread_id) {
+                        self.fetch_group_members_once(&thread_id);
                     }
                     let cur_friendship = if is_group || is_cloud_thread {
                         crate::chat::FriendshipStatus::Friend
@@ -2861,6 +3433,12 @@ impl ZaloGuiApp {
                                     &self.sticker_textures,
                                     &mut self.loading_stickers,
                                 );
+                                let mut member_count = self.group_members(&thread_id).len();
+                                if is_group && member_count == 0 {
+                                    member_count = self.threads.get(self.selected_thread_index)
+                                        .and_then(|thread| thread.presentation.member_count)
+                                        .unwrap_or(0) as usize;
+                                }
                                 let cur_onl = self.user_online_map.get(&thread_id);
                                 if !is_group
                                     && cur_onl.map(|(onl, _)| *onl).unwrap_or(false)
@@ -2898,12 +3476,8 @@ impl ZaloGuiApp {
                                                 let who = self.typing_map.get(&thread_id).map(|(w, _)| w.as_str()).unwrap_or("Đang");
                                                 (format!("✍ {who} đang soạn thảo…"), pal.primary)
                                             } else if is_group {
-                                                let m_cnt = self.group_members_map.get(&thread_id)
-                                                    .map(|m| m.len())
-                                                    .or(self.threads.get(self.selected_thread_index).and_then(|t| t.presentation.member_count).map(|c| c as usize))
-                                                    .unwrap_or(0);
-                                                let txt = if m_cnt > 0 {
-                                                    format!("👥 {m_cnt} thành viên")
+                                                let txt = if member_count > 0 {
+                                                    format!("👥 {member_count} thành viên")
                                                 } else if self.fetching_group_members.contains(&thread_id) {
                                                     "👥 Đang tải thành viên…".into()
                                                 } else {
@@ -3109,6 +3683,7 @@ impl ZaloGuiApp {
                                         }
                                         if ff_ok {
                                         self.active_call = Some(ActiveCallOverlay {
+                                            incoming_id: 0,
                                             partner_id: thread_id.clone(),
                                             partner_name: thread_name.clone(),
                                             is_video: true,
@@ -3174,6 +3749,7 @@ impl ZaloGuiApp {
                                         .clicked()
                                     {
                                         self.active_call = Some(ActiveCallOverlay {
+                                            incoming_id: 0,
                                             partner_id: thread_id.clone(),
                                             partner_name: thread_name.clone(),
                                             is_video: false,
@@ -4029,11 +4605,7 @@ impl ZaloGuiApp {
                                     });
                                 }
 
-                                let members: Vec<crate::chat::SidebarMember> = self
-                                    .group_members_map
-                                    .get(&thread_id)
-                                    .cloned()
-                                    .unwrap_or_default();
+                                let members = self.group_members(&thread_id).to_vec();
                                 if members.is_empty() {
                                     // A failed/empty fetch used to be cached forever, leaving only
                                     // "@All". Retry at most every 20 s while the popover is open.
@@ -4041,14 +4613,10 @@ impl ZaloGuiApp {
                                         .mention_member_retry_at
                                         .get(&thread_id)
                                         .map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(20));
-                                    if due && self.fetching_group_members.insert(thread_id.clone()) {
+                                    if due {
                                         self.mention_member_retry_at
                                             .insert(thread_id.clone(), std::time::Instant::now());
-                                        if let Some(tx) = WORKER_TX.get() {
-                                            let _ = tx.send(WorkerCmd::FetchGroupMembers {
-                                                group_id: thread_id.clone(),
-                                            });
-                                        }
+                                        self.fetch_group_members_once(&thread_id);
                                     }
                                 }
                                 let pool = if members.is_empty() {
@@ -4119,7 +4687,8 @@ impl ZaloGuiApp {
                     if switched_thread {
                         self.chat_render_window = (thread_id.clone(), CHAT_RENDER_STEP);
                         self.chat_reading_history = false;
-                        self.chat_bottom_stack_h = 0.0;
+                        // Reuse the measured composer until this chat has been laid out.
+                        // A fresh estimate can consume the timeline's only sizing retry.
                         self.history_prepend_anchor = None;
                         self.telex_state.invalidate();
                     }
@@ -4128,7 +4697,7 @@ impl ZaloGuiApp {
                             .get(self.selected_thread_index)
                             .and_then(|thread| jump.target_index(&thread_id, &thread.messages))
                     });
-                    if jump_index.is_none() {
+                    if jump_index.is_none() && !self.quote_history_pending(&thread_id) {
                         self.quote_jump = None;
                     }
                     let jump_scroll_pending = self
@@ -4190,8 +4759,10 @@ impl ZaloGuiApp {
                         && self.threads.get(self.selected_thread_index)
                             .is_some_and(|thread| thread.messages.iter().any(message_has_timeline_content));
                     let jump_to_bottom = self.force_scroll_to_bottom;
-                    let instant_switch = switched_thread && jump_to_bottom && jump_index.is_none();
-                    if instant_switch {
+                    // Local history can expand the timeline several frames after selection.
+                    let snap_to_tail = jump_to_bottom && jump_index.is_none()
+                        && (switched_thread || !self.chat_reading_history);
+                    if snap_to_tail {
                         self.force_scroll_to_bottom = false;
                     }
                     if self.in_chat_search_open || self.filter_starred_only || jump_index.is_some() {
@@ -4207,7 +4778,7 @@ impl ZaloGuiApp {
                     });
                     let chat_scroll_out = layout::show_chat_timeline(
                         ui, Id::new(("chat_scroll", &thread_id)), msg_area_height,
-                        jump_index.is_none(), align_short, instant_switch, |ui| {
+                        jump_index.is_none(), align_short, snap_to_tail, |ui| {
                             egui::Frame::none()
                                 .inner_margin(Margin::symmetric(18.0, 12.0))
                                 .show(ui, |ui| {
@@ -4567,9 +5138,13 @@ impl ZaloGuiApp {
                     let should_request_history = (load_older_clicked || (can_auto_load && !has_more_in_memory))
                         && !self.history_reached_start.contains(&thread_id)
                         && self.history_auto_load_inflight.is_none();
-                    let requested_history = should_request_history && WORKER_TX.get().is_some_and(|tx| {
-                        tx.send(WorkerCmd::LoadGroupHistory { group_id: thread_id.clone(), is_group, have: msg_total }).is_ok()
-                    });
+                    let requested_history = should_request_history && if cfg!(target_os = "windows") {
+                        self.load_older_chat_page(&thread_id)
+                    } else {
+                        WORKER_TX.get().is_some_and(|tx| {
+                            tx.send(WorkerCmd::LoadGroupHistory { group_id: thread_id.clone(), is_group, have: msg_total }).is_ok()
+                        })
+                    };
                     if requested_history {
                         self.history_auto_load_inflight = Some((thread_id.clone(), msg_total));
                     }
@@ -4642,7 +5217,7 @@ impl ZaloGuiApp {
                                             scroll_pending: true,
                                         });
                                         ctx.request_repaint();
-                                    } else {
+                                    } else if !self.reload_for_quote(&thread_id, reference) {
                                         self.show_toast("Chưa có tin nhắn gốc đã tải với ID duy nhất. Hãy tải thêm lịch sử rồi thử lại.");
                                     }
                                 }
@@ -4733,6 +5308,7 @@ impl ZaloGuiApp {
                                 BubbleAction::ScheduleReminder => { self.open_local_reminder(thread_id.clone(), m); }
                                 BubbleAction::CallAgain { is_video } => {
                                     self.active_call = Some(ActiveCallOverlay {
+                                        incoming_id: 0,
                                         partner_id: thread_id.clone(),
                                         partner_name: thread_name.clone(),
                                         is_video,
@@ -4820,17 +5396,22 @@ impl ZaloGuiApp {
                                     sender,
                                     time,
                                 } => {
-                                    let hd_tex_key = self.request_hd_texture(&full_url);
-                                    self.image_viewer = Some(ImageViewerModal {
-                                        tex_key,
-                                        hd_tex_key,
-                                        full_url,
-                                        title,
-                                        sender,
-                                        time,
-                                        zoom: 1.0,
-                                        pan: Vec2::ZERO,
-                                    });
+                                    if is_zalo_photo_message(&m) {
+                                        self.open_message_photo(&thread_id, &m.id);
+                                    } else {
+                                        let hd_tex_key = self.request_hd_texture(&full_url);
+                                        self.image_viewer = Some(ImageViewerModal {
+                                            origin: None,
+                                            tex_key,
+                                            hd_tex_key,
+                                            full_url,
+                                            title,
+                                            sender,
+                                            time,
+                                            zoom: 1.0,
+                                            pan: Vec2::ZERO,
+                                        });
+                                    }
                                 }
                                 #[cfg(target_os = "windows")]
                                 BubbleAction::CopyImage(url) => {
@@ -4842,53 +5423,11 @@ impl ZaloGuiApp {
                                         self.show_toast("Không thể sao chép ảnh");
                                     }
                                 }
-                                BubbleAction::PreviewDoc { url, file_name } => {
-                                    let key = doc_preview_ui::attachment_key(&self.user_uin, &thread_id, &m.id, &url);
-                                    self.open_doc_preview(key, url, file_name);
+                                BubbleAction::Attachment(action) => {
+                                    self.open_message_file(ctx, &thread_id, &m.id, action);
                                 }
-                                BubbleAction::DownloadFile { url, file_name } => {
-                                    let key = doc_preview_ui::attachment_key(&self.user_uin, &thread_id, &m.id, &url);
-                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Download, key, url, file_name);
-                                }
-                                BubbleAction::RevealFile { url } => {
-                                    let key = doc_preview_ui::attachment_key(&self.user_uin, &thread_id, &m.id, &url);
-                                    self.handle_attachment_action(ctx, doc_preview_ui::FileAction::Reveal, key, url, String::new());
-                                }
-                                BubbleAction::OpenVideo {
-                                    url,
-                                    file_name,
-                                    message_id,
-                                    duration_seconds,
-                                } => {
-                                    let generation = next_video_generation();
-                                    self.video_player = Some(VideoPlayerModal {
-                                        generation,
-                                        account: self.user_uin.clone(),
-                                        thread: thread_id.clone(),
-                                        message: message_id.clone(),
-                                        url: url.clone(),
-                                        title: file_name,
-                                        status: "Đang chuẩn bị video…".into(),
-                                        progress: 0.0,
-                                        texture: None,
-                                        finished: false,
-                                        playing: true,
-                                        position_seconds: 0.0,
-                                        started_at: None,
-                                        duration_seconds,
-                                        volume: 1.0,
-                                    });
-                                    if let Some(tx) = WORKER_TX.get() {
-                                        let _ = tx.send(WorkerCmd::StartVideo {
-                                            account: self.user_uin.clone(),
-                                            thread: thread_id.clone(),
-                                            message: message_id,
-                                            generation,
-                                            url,
-                                            start_at_seconds: 0.0,
-                                            volume: 1.0,
-                                        });
-                                    }
+                                BubbleAction::OpenVideo { message_id } => {
+                                    self.open_video(&thread_id, &message_id);
                                 }
                                 BubbleAction::OpenVoice { url, message_id } => {
                                     static NEXT_VOICE_PLAYBACK_GENERATION: std::sync::atomic::AtomicU64 =
@@ -4897,14 +5436,21 @@ impl ZaloGuiApp {
                                         1,
                                         std::sync::atomic::Ordering::Relaxed,
                                     );
-                                    if let Some(tx) = WORKER_TX.get() {
-                                        let _ = tx.send(WorkerCmd::StartVoicePlayback {
+                                    if self.active_archive_message(&thread_id, &message_id).is_some_and(|msg|
+                                        classify_open_target(msg) == OpenTarget::Voice && msg.link_url.as_deref() == Some(url.as_str())) {
+                                        let command = WorkerCmd::StartVoicePlayback {
                                             account: self.user_uin.clone(),
                                             thread: thread_id.clone(),
                                             message: message_id,
                                             generation,
                                             url,
-                                        });
+                                        };
+                                        #[cfg(test)]
+                                        self.test_media_commands.push(command);
+                                        #[cfg(not(test))]
+                                        if let Some(tx) = WORKER_TX.get() {
+                                            let _ = tx.send(command);
+                                        }
                                     }
                                 }
                                 BubbleAction::StopVoice { message_id } => {
@@ -4940,6 +5486,7 @@ impl ZaloGuiApp {
                     }
 
                     // 3b. Reply banner (quoted message preview above the composer)
+                    self.render_failed_sends(ui, &thread_id);
                     if self.replying_to.is_some() {
                         let mut cancel = false;
                         if let Some(q) = &self.replying_to {
@@ -5475,19 +6022,7 @@ impl ZaloGuiApp {
                                                 .on_hover_text("Gửi hình ảnh")
                                                 .clicked()
                                             {
-                                                let cap = self.input_message.trim().to_string();
-                                                self.input_message.clear();
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ =
-                                                        tx.send(WorkerCmd::PickAndSendAttachment {
-                                                            to_id: thread_id.clone(),
-                                                            is_group,
-                                                            images_only: true,
-                                                            caption: cap,
-                                                            preset_path: None,
-                                                            original_hd: self.send_hd_original,
-                                                        });
-                                                }
+                                                self.enqueue_composer_file(WORKER_TX.get(), &thread_id, is_group, true, None);
                                             }
 
                                             // HD Original Quality Toggle Button
@@ -5577,19 +6112,7 @@ impl ZaloGuiApp {
                                                 .on_hover_text("Đính kèm File / Video")
                                                 .clicked()
                                             {
-                                                let cap = self.input_message.trim().to_string();
-                                                self.input_message.clear();
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ =
-                                                        tx.send(WorkerCmd::PickAndSendAttachment {
-                                                            to_id: thread_id.clone(),
-                                                            is_group,
-                                                            images_only: false,
-                                                            caption: cap,
-                                                            preset_path: None,
-                                                            original_hd: self.send_hd_original,
-                                                        });
-                                                }
+                                                self.enqueue_composer_file(WORKER_TX.get(), &thread_id, is_group, false, None);
                                             }
 
                                             let contact = RichText::new(lucide::CONTACT)
@@ -6100,68 +6623,11 @@ impl ZaloGuiApp {
                                         && (self.pending_clipboard_image.is_some()
                                             || !self.pending_drop_files.is_empty())
                                     {
-                                        // Pasted image first, then dropped files; the typed text is
-                                        // the caption of the first one only.
-                                        let mut outgoing: Vec<(std::path::PathBuf, bool)> = Vec::new();
-                                        if let Some((clip_path, _, _, _)) =
-                                            self.pending_clipboard_image.take()
-                                        {
-                                            outgoing.push((clip_path, true));
-                                        }
-                                        outgoing.extend(
-                                            self.pending_drop_files.drain(..).map(|f| (f.path, false)),
-                                        );
-                                        let mut cap = emoji_input::expand_for_send(self.input_message.trim()).into_owned();
-                                        self.input_message.clear();
-                                        self.dismissed_sticker_suggest_for.clear();
-                                        self.composer_sticker_selected = None;
+                                        self.enqueue_pending_files(WORKER_TX.get(), &thread_id, is_group);
                                         response.request_focus();
-                                        if let Some(tx) = WORKER_TX.get() {
-                                            for (path, images_only) in outgoing {
-                                                let _ = tx.send(WorkerCmd::PickAndSendAttachment {
-                                                    to_id: thread_id.clone(),
-                                                    is_group,
-                                                    images_only,
-                                                    caption: std::mem::take(&mut cap),
-                                                    preset_path: Some(path),
-                                                    original_hd: self.send_hd_original,
-                                                });
-                                            }
-                                        }
                                     } else if (send_clicked || enter_pressed) && can_send {
-                                        let text = emoji_input::expand_for_send(self.input_message.trim()).into_owned();
-                                        self.input_message.clear();
-                                        self.dismissed_sticker_suggest_for.clear();
-                                        self.composer_sticker_selected = None;
+                                        self.enqueue_composer(WORKER_TX.get(), &thread_id, is_group);
                                         response.request_focus();
-                                        let quoted = self.replying_to.take();
-                                        self.reply_auto_mention = None;
-                                        if let Some(tx) = WORKER_TX.get() {
-                                            if let Some(quoted) = quoted {
-                                                let _ = tx.send(WorkerCmd::SendQuote {
-                                                    to_id: thread_id.clone(),
-                                                    text,
-                                                    quoted,
-                                                    is_group,
-                                                    mentions: if is_group {
-                                                        std::mem::take(&mut self.composer_mentions)
-                                                    } else {
-                                                        Vec::new()
-                                                    },
-                                                });
-                                            } else {
-                                                let _ = tx.send(WorkerCmd::SendMessage {
-                                                    to_id: thread_id.clone(),
-                                                    text,
-                                                    is_group,
-                                                    mentions: if is_group {
-                                                        std::mem::take(&mut self.composer_mentions)
-                                                    } else {
-                                                        Vec::new()
-                                                    },
-                                                });
-                                            }
-                                        }
                                     } else if enter_pressed {
                                         response.request_focus();
                                     }
@@ -6299,6 +6765,10 @@ impl ZaloGuiApp {
                 }
             });
 
+        if let Some((url, title)) = ctx.data_mut(|d|
+            d.remove_temp::<(String, String)>(Id::new("chat-markdown-link"))) {
+            self.open_zalo_link_in_app(ctx, url, title);
+        }
         self.render_business_popover(ctx, pal);
         self.render_profile_popover(ctx, pal);
         self.render_own_profile(ctx, pal);
@@ -6479,23 +6949,15 @@ impl ZaloGuiApp {
                 self.open_direct_chat(uid, title, None, String::new());
             }
             Some(ZaloLinkKind::Username(username)) => {
-                if let Some(idx) = self.threads.iter().position(|t| {
-                    !t.is_group && !title.is_empty() && t.name.eq_ignore_ascii_case(&title)
-                }) {
-                    self.selected_thread_index = idx;
-                    self.contacts_view_open = false;
-                    self.show_toast(format!("Đã mở hội thoại với {title}"));
-                } else {
-                    self.phone_modal_open = true;
-                    self.phone_modal_input = username.clone();
-                    self.phone_lookup_loading = true;
-                    self.phone_lookup_result = None;
-                    self.phone_lookup_error = None;
-                    if let Some(tx) = WORKER_TX.get() {
-                        let _ = tx.send(WorkerCmd::LookupUsername { username });
-                    }
-                    self.show_toast("Đang tra cứu tài khoản Zalo theo tên người dùng…");
+                self.phone_modal_open = true;
+                self.phone_modal_input = username.clone();
+                self.phone_lookup_loading = true;
+                self.phone_lookup_result = None;
+                self.phone_lookup_error = None;
+                if let Some(tx) = WORKER_TX.get() {
+                    let _ = tx.send(WorkerCmd::LookupUsername { username });
                 }
+                self.show_toast("Đang tra cứu tài khoản Zalo theo tên người dùng…");
             }
             Some(
                 ZaloLinkKind::OfficialAccount { url: target, .. }
@@ -6872,6 +7334,8 @@ impl ZaloGuiApp {
     ) {
         if let Some(tx) = WORKER_TX.get() {
             let _ = tx.send(WorkerCmd::PickAndSendAttachment {
+                owner_uid: self.user_uin.clone(),
+                epoch: self.thread_persist_epoch,
                 to_id: thread_id.to_string(),
                 is_group,
                 images_only: true,
@@ -7608,6 +8072,8 @@ impl ZaloGuiApp {
                 if let Some(tx) = WORKER_TX.get() {
                     for path in files {
                         let _ = tx.send(WorkerCmd::PickAndSendAttachment {
+                            owner_uid: self.user_uin.clone(),
+                            epoch: self.thread_persist_epoch,
                             to_id: thread_id.to_string(),
                             is_group,
                             images_only: false,

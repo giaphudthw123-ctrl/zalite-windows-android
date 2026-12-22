@@ -299,7 +299,16 @@ pub(super) fn render_call_card_widget(
     action
 }
 
+#[cfg(test)]
+thread_local! { pub(super) static TEST_EXTERNAL_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+pub(super) fn open_external_url(_url: &str) {
+    TEST_EXTERNAL_OPENS.set(TEST_EXTERNAL_OPENS.get() + 1);
+}
+
 /// Open an `http://` or `https://` URL in the user's default system browser.
+#[cfg(not(test))]
 pub(super) fn open_external_url(url: &str) {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -939,9 +948,14 @@ pub(super) fn extract_clean_domain(url: &str) -> String {
         .to_string()
 }
 
+fn is_chat_photo_source(url: &str) -> bool {
+    crate::chat::is_zalo_photo_cdn_url(url)
+        && (crate::session::is_trusted_zalo_media_url(url) || url.starts_with("local://"))
+}
+
 pub(super) fn extract_message_link_view(msg: &ChatMessage) -> Option<(String, String, String)> {
     if let Some(url) = msg.link_url.as_deref().filter(|u| !u.is_empty()) {
-        if crate::chat::is_zalo_photo_cdn_url(url) {
+        if is_chat_photo_source(url) {
             return None;
         }
         let desc_trim = msg.link_desc.as_deref().unwrap_or("").trim();
@@ -983,7 +997,7 @@ pub(super) fn extract_message_link_view(msg: &ChatMessage) -> Option<(String, St
     let after = &text[pos..];
     let end = after.find(char::is_whitespace).unwrap_or(after.len());
     let url = after[..end].trim_end_matches(|c: char| matches!(c, ')' | ']' | ',' | ';' | '>'));
-    if url.len() < 10 || crate::chat::is_zalo_photo_cdn_url(url) {
+    if url.len() < 10 || is_chat_photo_source(url) {
         return None;
     }
     let caption = format!("{}{}", &text[..pos], &after[end..])
@@ -1262,7 +1276,7 @@ fn photo_display_size(available: f32, [width, height]: [usize; 2]) -> Vec2 {
     source * scale
 }
 
-fn photo_preview_size(message: &ChatMessage, available: f32) -> Vec2 {
+fn media_dimensions(message: &ChatMessage) -> Option<[usize; 2]> {
     use serde_json::Value;
     let decode = |value: &Value| {
         value.as_str().filter(|text| text.trim_start().starts_with('{'))
@@ -1280,7 +1294,7 @@ fn photo_preview_size(message: &ChatMessage, available: f32) -> Vec2 {
     let content = fields.get("content")
         .or_else(|| fields.get("message").map(|value| value.get("content").unwrap_or(value)))
         .or_else(|| fields.get("msg"));
-    let size = [content, message.history_source.as_ref()].into_iter().flatten().find_map(|content| {
+    [content, message.history_source.as_ref()].into_iter().flatten().find_map(|content| {
         let decoded = decode(content);
         let content = decoded.as_ref().unwrap_or(content);
         read_size(content).or_else(|| {
@@ -1288,8 +1302,17 @@ fn photo_preview_size(message: &ChatMessage, available: f32) -> Vec2 {
             let decoded = decode(params);
             read_size(decoded.as_ref().unwrap_or(params))
         })
-    });
-    size.map(|size| photo_display_size(available, size))
+    })
+}
+
+fn fitted_preview(slot: Rect, texture: &TextureHandle) -> Rect {
+    let size = texture.size_vec2().max(Vec2::splat(1.0));
+    let scale = (slot.width() / size.x).min(slot.height() / size.y);
+    Rect::from_center_size(slot.center(), size * scale)
+}
+
+fn photo_preview_size(message: &ChatMessage, available: f32) -> Vec2 {
+    media_dimensions(message).map(|size| photo_display_size(available, size))
         .unwrap_or_else(|| Vec2::new(available.min(280.0), 150.0))
 }
 
@@ -2462,7 +2485,9 @@ fn render_markdown_inline_rich(
             .on_hover_text(&url)
             .clicked()
         {
-            open_external_url(&url);
+            if let Some(BubbleAction::OpenZaloLink { url, title }) = handle_link_click(&url, "") {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new("chat-markdown-link"), (url, title)));
+            }
         }
     }
 }
@@ -2703,7 +2728,48 @@ pub(super) fn same_message_cluster(a: &ChatMessage, b: &ChatMessage) -> bool {
 
 /// Whether a file-card message is a Zalo video (poster card with inline playback).
 pub(super) fn is_video_card(msg: &ChatMessage, trimmed_text: &str) -> bool {
-    msg.link_src.as_deref() == Some("Video Zalo") || trimmed_text.starts_with("[Video]")
+    use crate::message_model::MessageKind;
+    msg.kind == MessageKind::Video || msg.link_src.as_deref() == Some("Video Zalo")
+        || (msg.kind == MessageKind::Unknown && trimmed_text.starts_with("[Video]"))
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub(super) enum OpenTarget {
+    Unavailable, Dedicated, Video, Photo, Voice, Document, File, Link,
+}
+
+pub(super) fn classify_open_target(msg: &ChatMessage) -> OpenTarget {
+    use crate::message_model::MessageKind;
+    use OpenTarget::*;
+    if msg.text.trim() == "[Tin nhắn đã thu hồi]" || msg.text.trim_start().starts_with("[Đã thu hồi]") {
+        return Unavailable;
+    }
+    match msg.kind {
+        MessageKind::Delete | MessageKind::Recall => return Unavailable,
+        MessageKind::Sticker | MessageKind::Contact | MessageKind::Gif | MessageKind::Location => return Dedicated,
+        MessageKind::Video => return Video,
+        MessageKind::Photo => return Photo,
+        MessageKind::Voice => return Voice,
+        _ => {}
+    }
+    if is_sticker_message(msg).is_some() || crate::chat::poll::parse_poll_from_message(msg).is_some() {
+        return Dedicated;
+    }
+    if is_voice_message(msg) {
+        return Voice;
+    }
+    if is_zalo_file_or_video_message(msg) {
+        if is_video_card(msg, msg.text.trim()) {
+            return Video;
+        }
+        let name = crate::chat::resolve_attachment_file_name(
+            msg.link_title.as_deref(), msg.text.trim(), msg.link_url.as_deref().unwrap_or_default(),
+        );
+        return if crate::doc_preview::supports(&name) { Document } else { File };
+    }
+    if is_zalo_photo_message(msg) { Photo }
+    else if extract_message_link_view(msg).is_some() { Link }
+    else { Unavailable }
 }
 
 /// Maximum poster width when the source dimensions are not available yet.
@@ -2725,7 +2791,7 @@ fn video_card_size(max_text_width: f32, texture_size: Option<[usize; 2]>) -> Vec
     Vec2::new(source_width * scale, source_height * scale)
 }
 
-fn message_duration_seconds(msg: &ChatMessage) -> Option<f32> {
+pub(super) fn message_duration_seconds(msg: &ChatMessage) -> Option<f32> {
     msg.history_source
         .as_ref()
         .and_then(|source| source.get("duration_seconds"))
@@ -2786,8 +2852,10 @@ fn paint_playback_icon(
 }
 
 fn is_voice_message(msg: &ChatMessage) -> bool {
-    msg.kind == crate::message_model::MessageKind::Voice
-        || msg.link_src.as_deref() == Some("Thoại Zalo")
+    use crate::message_model::MessageKind;
+    msg.kind == MessageKind::Voice
+        || (matches!(msg.kind, MessageKind::Unknown | MessageKind::Text | MessageKind::File)
+            && msg.link_src.as_deref() == Some("Thoại Zalo"))
 }
 
 fn has_payload(value: &serde_json::Value) -> bool {
@@ -2911,22 +2979,18 @@ fn message_body_text(msg: &ChatMessage) -> &str {
     }
 }
 
-fn handle_link_click(url: &str, title: &str) -> Option<BubbleAction> {
+pub(super) fn handle_link_click(url: &str, title: &str) -> Option<BubbleAction> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() { return None; }
     use crate::chat::zalo_link::{classify_zalo_link, ZaloLinkKind};
     match classify_zalo_link(url) {
-        Some(ZaloLinkKind::Phone(_) | ZaloLinkKind::Uid(_)) => Some(BubbleAction::OpenZaloLink {
+        Some(ZaloLinkKind::Phone(_) | ZaloLinkKind::Uid(_) | ZaloLinkKind::Username(_)) => Some(BubbleAction::OpenZaloLink {
             url: url.to_string(),
             title: title.to_string(),
         }),
         Some(ZaloLinkKind::GroupInvite { url, .. }) => {
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::ResolveZaloGroupLink { url });
-            }
-            None
-        }
-        Some(ZaloLinkKind::Username(username)) => {
-            if let Some(tx) = WORKER_TX.get() {
-                let _ = tx.send(WorkerCmd::LookupUsername { username });
             }
             None
         }
@@ -3154,7 +3218,16 @@ pub(super) fn render_message_body(
         let poll_id = notice.poll_id.as_deref().filter(|id| id.parse::<i64>().is_ok_and(|id| id > 0));
         let panel = poll_scope.and_then(|(thread_id, panel)| panel.for_thread(thread_id));
         let confirmed = panel.and_then(|panel| panel.confirmed(poll_id?)).filter(|_| !notice.closed);
-        let poll = confirmed.unwrap_or(&notice);
+        // A detail response may omit privacy flags carried by the original notice.
+        let restricted = confirmed.filter(|p|
+            (notice.hide_vote_preview && !p.hide_vote_preview) || (notice.is_anonymous && !p.is_anonymous)
+        ).map(|p| {
+            let mut card = p.clone();
+            card.hide_vote_preview |= notice.hide_vote_preview;
+            card.is_anonymous |= notice.is_anonymous;
+            card
+        });
+        let poll = restricted.as_ref().or(confirmed).unwrap_or(&notice);
         let can_vote = confirmed.is_some() && !notice.closed && panel.is_some_and(|panel| panel.can_vote());
         let loading = panel.is_some_and(|panel| poll_id.is_some_and(|id| panel.is_pending(id)));
         let click_id = poll_id.filter(|_| poll_scope.is_some_and(|(_, panel)| !panel.pending || loading));
@@ -3186,6 +3259,8 @@ pub(super) fn render_message_body(
         if let Some(primary_url) = photo_primary_url(msg) {
             let slot = photo_preview_size(msg, max_text_width);
             let (slot_rect, response) = ui.allocate_exact_size(slot, Sense::click());
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new("chat-photo"), slot_rect.center()));
             let key = format!("thumb_{}", crate::crypto::md5_hex(primary_url));
             let command = |loading: &media_cache::PendingImages| WorkerCmd::FetchChatPhoto {
                 ticket: loading.ticket(&key),
@@ -3203,28 +3278,10 @@ pub(super) fn render_message_body(
             let open_target = msg
                 .link_url
                 .as_deref()
-                .filter(|u| !u.is_empty() && crate::chat::is_zalo_photo_cdn_url(u))
+                .filter(|u| !u.is_empty() && is_chat_photo_source(u))
                 .unwrap_or(primary_url)
                 .to_string();
-            let title_label = msg
-                .link_title
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| {
-                    !t.is_empty()
-                        && !t.starts_with("http://")
-                        && !t.starts_with("https://")
-                        && !t.ends_with(".zdn.vn")
-                        && !t.ends_with(".zadn.vn")
-                        && !t.ends_with(".dlfl.vn")
-                        && !t.contains("zpcloud")
-                        && !t.contains("zpg-r")
-                        && !t.contains("photo-stal")
-                        && !t.contains("photo-zmp")
-                })
-                .unwrap_or("Hình ảnh")
-                .to_string();
-
+            let title_label = photo_title(msg);
             if let Some(tex) = texture {
                 let [tw, th] = tex.size();
                 if tw <= 2 || th <= 2 {
@@ -3238,10 +3295,13 @@ pub(super) fn render_message_body(
                         "Ảnh đã hết hạn trên Zalo", FontId::proportional(12.5), text_col.linear_multiply(0.6));
                     if response
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Bấm để thử mở liên kết ảnh gốc")
+                        .on_hover_text("Bấm để thử xem ảnh gốc trong ZaLite")
                         .clicked()
                     {
-                        open_external_url(&open_target);
+                        body_action = Some(BubbleAction::OpenImagePopup {
+                            tex_key: key, full_url: open_target, title: title_label,
+                            sender: sender_label, time: msg.time.clone(),
+                        });
                     }
                 } else {
                     let scale = (slot.x / tw as f32).min(slot.y / th as f32).min(1.0);
@@ -3435,6 +3495,8 @@ pub(super) fn render_message_body(
         let progress = media_progress_fraction(elapsed, duration);
         let card_size = Vec2::new(max_text_width.min(292.0), 62.0);
         let (rect, response) = ui.allocate_exact_size(card_size, Sense::click());
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("chat-voice"), rect.center()));
         let play_center = Pos2::new(rect.left() + 22.0, rect.center().y);
         ui.painter().circle_filled(
             play_center,
@@ -3543,8 +3605,10 @@ pub(super) fn render_message_body(
                 .filter(|url| crate::session::is_trusted_zalo_url(url));
             let poster_key =
                 poster.map(|url| format!("video_thumb_{}", crate::crypto::md5_hex(url)));
+            let card_size = video_card_size(max_text_width, media_dimensions(msg));
+            let (rect, response) = ui.allocate_exact_size(card_size, Sense::click());
             if let (Some(url), Some(key)) = (poster, poster_key.as_ref()) {
-                if !sticker_textures.contains_key(key) && loading_stickers.insert(key.clone()) {
+                if ui.is_rect_visible(rect) && !sticker_textures.contains_key(key) && loading_stickers.insert(key.clone()) {
                     if let Some(tx) = WORKER_TX.get() {
                         let _ = tx.send(WorkerCmd::FetchStickerImage {
                             ticket: loading_stickers.ticket(key),
@@ -3560,14 +3624,15 @@ pub(super) fn render_message_body(
             let texture = poster_key
                 .as_deref()
                 .and_then(|key| sticker_textures.get(key));
-            let card_size = video_card_size(max_text_width, texture.map(|texture| texture.size()));
-            let (rect, response) = ui.allocate_exact_size(card_size, Sense::click());
+
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new("chat-video"), rect.center()));
             ui.painter()
                 .rect_filled(rect, Rounding::same(8.0), pal.bg_input);
             if let Some(texture) = texture {
                 ui.painter().image(
                     texture.id(),
-                    rect,
+                    fitted_preview(rect, texture),
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
@@ -3613,14 +3678,7 @@ pub(super) fn render_message_body(
                 .on_hover_text("Phát video")
                 .clicked()
             {
-                if let Some(url) = msg.link_url.as_deref().filter(|url| !url.is_empty()) {
-                    return Some(BubbleAction::OpenVideo {
-                        url: url.to_string(),
-                        file_name: video_display_title(msg.link_title.as_deref(), trimmed_text),
-                        message_id: msg.id.clone(),
-                        duration_seconds: message_duration_seconds(msg),
-                    });
-                }
+                return Some(BubbleAction::OpenVideo { message_id: msg.id.clone() });
             }
             return None;
         }
@@ -3672,21 +3730,10 @@ pub(super) fn render_message_body(
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     if let Some(selected) = doc_preview_ui::file_actions(ui, has_url) {
-                        action = Some(match selected {
-                            doc_preview_ui::FileAction::Reveal => BubbleAction::RevealFile {
-                                url: url_str.to_owned(),
-                            },
-                            doc_preview_ui::FileAction::Download => BubbleAction::DownloadFile {
-                                url: url_str.to_owned(),
-                                file_name: resolved_file_name.clone(),
-                            },
-                        });
+                        action = Some(BubbleAction::Attachment(Some(selected)));
                     }
                     if supports_preview && ui.button("Xem trước").clicked() {
-                        action = Some(BubbleAction::PreviewDoc {
-                            url: url_str.to_owned(),
-                            file_name: resolved_file_name.clone(),
-                        });
+                        action = Some(BubbleAction::Attachment(None));
                     }
                 });
             });
@@ -3756,40 +3803,30 @@ pub(super) fn render_message_body(
         .unwrap_or(&domain)
         .to_string();
 
-    // Fit the preview within the bubble without stretching the source image.
-    if let Some(thumb_url) = msg.link_thumb.as_deref().filter(|u| !u.is_empty()) {
-        let key = format!("thumb_{}", crate::crypto::md5_hex(thumb_url));
-        if !sticker_textures.contains_key(&key)
-            && (thumb_url.starts_with("http://") || thumb_url.starts_with("https://"))
-            && loading_stickers.insert(key.clone())
-        {
-            if let Some(tx) = WORKER_TX.get() {
-                let _ = tx.send(WorkerCmd::FetchStickerImage {
-                    ticket: loading_stickers.ticket(&key),
-                    key: key.clone(),
-                    url: thumb_url.to_string(),
-                });
+    // Reserve space before requesting a thumbnail so a late texture never moves the next row.
+    if let Some(thumb) = msg.link_thumb.as_deref().filter(|u| !u.is_empty()) {
+        let size = link_thumbnail_size(
+            link_thumbnail_width(max_text_width.min(ui.available_width())),
+            media_dimensions(msg).unwrap_or([16, 9]),
+        );
+        let (slot, response) = ui.allocate_exact_size(size, Sense::click());
+        if ui.is_rect_visible(slot) {
+            let key = format!("thumb_{}", crate::crypto::md5_hex(thumb));
+            if let Some(texture) = sticker_textures.get(&key) {
+                egui::Image::new(texture).rounding(Rounding::same(6.0))
+                    .paint_at(ui, fitted_preview(slot, texture));
+            } else if crate::session::is_trusted_zalo_url(thumb) {
+                if let Some(tx) = WORKER_TX.get().filter(|_| loading_stickers.insert(key.clone())) {
+                    let _ = tx.send(WorkerCmd::FetchStickerImage {
+                        ticket: loading_stickers.ticket(&key), key, url: thumb.to_owned(),
+                    });
+                }
             }
-        }
-        if let Some(tex) = sticker_textures.get(&key) {
-            let size = link_thumbnail_size(
-                link_thumbnail_width(max_text_width.min(ui.available_width())),
-                tex.size(),
-            );
-            let img = egui::Image::new(tex)
-                .fit_to_exact_size(size)
-                .rounding(Rounding::same(6.0))
-                .sense(Sense::click());
-            if ui
-                .add(img)
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(&url)
-                .clicked()
-            {
+            if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&url).clicked() {
                 body_action = handle_link_click(&url, &link_title_hint);
             }
-            ui.add_space(5.0);
         }
+        ui.add_space(5.0);
     }
 
     // 2b. No preview metadata from Zalo (no thumbnail, title, or description): render a
@@ -3969,20 +4006,33 @@ pub(super) fn render_message_body(
 }
 
 pub(super) fn is_zalo_file_or_video_message(msg: &ChatMessage) -> bool {
+    use crate::message_model::MessageKind;
+    if is_voice_message(msg) { return false; }
+    match msg.kind {
+        MessageKind::File | MessageKind::Video => return true,
+        MessageKind::Unknown | MessageKind::Text => {}
+        _ => return false,
+    }
     let trimmed = msg.text.trim();
     matches!(
         msg.link_src.as_deref(),
         Some("Tập tin Zalo") | Some("Video Zalo")
-    ) || trimmed.starts_with("[Tập tin]")
-        || trimmed.starts_with("[Video]")
-        || trimmed.starts_with("[Tin nhắn thoại]")
+    ) || (msg.kind == MessageKind::Unknown &&
+        (trimmed.starts_with("[Tập tin]") || trimmed.starts_with("[Video]")))
         || msg
             .link_url
             .as_deref()
             .is_some_and(|u| u.to_ascii_lowercase().contains("/renewmedia"))
 }
 
-fn video_display_title(title: Option<&str>, fallback: &str) -> String {
+pub(super) fn attachment_source(msg: &ChatMessage) -> Option<std::borrow::Cow<'_, str>> {
+    if !is_voice_message(msg) && is_video_card(msg, msg.text.trim()) {
+        return crate::chat::video_message_url(msg).map(std::borrow::Cow::Owned);
+    }
+    msg.link_url.as_deref().filter(|u| !u.trim().is_empty()).map(std::borrow::Cow::Borrowed)
+}
+
+pub(super) fn video_display_title(title: Option<&str>, fallback: &str) -> String {
     let candidate = title.unwrap_or(fallback).trim();
     let lower = candidate.to_ascii_lowercase();
     let has_video_extension = [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"]
@@ -4007,23 +4057,33 @@ fn video_display_title(title: Option<&str>, fallback: &str) -> String {
     }
 }
 
+pub(super) fn photo_title(msg: &ChatMessage) -> String {
+    msg.link_title.as_deref().map(str::trim)
+        .filter(|t| !t.is_empty() && !t.starts_with("http://") && !t.starts_with("https://")
+            && !t.ends_with(".zdn.vn") && !t.ends_with(".zadn.vn") && !t.ends_with(".dlfl.vn")
+            && !t.contains("zpcloud") && !t.contains("zpg-r")
+            && !t.contains("photo-stal") && !t.contains("photo-zmp"))
+        .unwrap_or("Hình ảnh").to_owned()
+}
+
 pub(super) fn photo_primary_url(msg: &ChatMessage) -> Option<&str> {
+    let valid = |u: &str| is_chat_photo_source(u) && (msg.is_outgoing || !u.starts_with("local://"));
     if let Some(lu) = msg
         .link_url
         .as_deref()
-        .filter(|u| !u.is_empty() && crate::chat::is_zalo_photo_cdn_url(u))
+        .filter(|u| !u.is_empty() && valid(u))
     {
         return Some(lu);
     }
     if let Some(th) = msg
         .link_thumb
         .as_deref()
-        .filter(|u| !u.is_empty() && crate::chat::is_zalo_photo_cdn_url(u))
+        .filter(|u| !u.is_empty() && valid(u))
     {
         return Some(th);
     }
     let t = msg.text.trim();
-    if crate::chat::is_zalo_photo_cdn_url(t) {
+    if valid(t) {
         return Some(t);
     }
     if let Some(pos) = t.find("https://").or_else(|| t.find("http://")) {
@@ -4031,7 +4091,7 @@ pub(super) fn photo_primary_url(msg: &ChatMessage) -> Option<&str> {
         let end = after.find(char::is_whitespace).unwrap_or(after.len());
         let candidate =
             after[..end].trim_end_matches(|c: char| matches!(c, ')' | ']' | ',' | ';' | '>'));
-        if crate::chat::is_zalo_photo_cdn_url(candidate) {
+        if valid(candidate) {
             return Some(candidate);
         }
     }
@@ -4040,12 +4100,15 @@ pub(super) fn photo_primary_url(msg: &ChatMessage) -> Option<&str> {
 
 pub(super) fn photo_fallback_url<'a>(msg: &'a ChatMessage, primary: &str) -> Option<&'a str> {
     msg.link_thumb.as_deref().filter(|url| {
-        *url != primary && crate::chat::is_zalo_photo_cdn_url(url)
+        *url != primary && is_chat_photo_source(url)
     })
 }
 
 pub(super) fn is_zalo_photo_message(msg: &ChatMessage) -> bool {
-    if is_sticker_message(msg).is_some()
+    use crate::message_model::MessageKind;
+    if matches!(msg.kind, MessageKind::Sticker | MessageKind::Contact
+        | MessageKind::Recall | MessageKind::Delete | MessageKind::Link)
+        || is_voice_message(msg) || is_sticker_message(msg).is_some()
         || is_zalo_file_or_video_message(msg)
         || crate::chat::poll::parse_poll_from_message(msg).is_some()
     {
@@ -4053,7 +4116,7 @@ pub(super) fn is_zalo_photo_message(msg: &ChatMessage) -> bool {
     }
     // If link_url points to a non-image webpage (e.g. YouTube, Google Docs, News), it is a rich link card, not a photo message.
     if let Some(ref lu) = msg.link_url {
-        if !lu.is_empty() && !crate::chat::is_zalo_photo_cdn_url(lu) {
+        if !lu.is_empty() && !is_chat_photo_source(lu) {
             let photo_type = msg.wire_ref.original_type.as_ref().is_some_and(|kind| {
                 matches!(kind.as_i64(), Some(2 | 11))
                     || kind.as_str().is_some_and(|kind| {
@@ -4073,12 +4136,12 @@ pub(super) fn is_zalo_photo_message(msg: &ChatMessage) -> bool {
         || msg
             .link_url
             .as_deref()
-            .is_some_and(crate::chat::is_zalo_photo_cdn_url)
+            .is_some_and(is_chat_photo_source)
         || msg
             .link_thumb
             .as_deref()
-            .is_some_and(crate::chat::is_zalo_photo_cdn_url)
-        || crate::chat::is_zalo_photo_cdn_url(trimmed)
+            .is_some_and(is_chat_photo_source)
+        || is_chat_photo_source(trimmed)
         || photo_primary_url(msg).is_some()
 }
 
@@ -4331,16 +4394,7 @@ pub(super) fn render_chat_bubble(
             photo_w
         }
     } else if is_file_card && is_video_card(msg, msg.text.trim()) {
-        let poster = msg
-            .link_thumb
-            .as_deref()
-            .filter(|url| crate::session::is_trusted_zalo_url(url));
-        let texture_size = poster
-            .map(|url| format!("video_thumb_{}", crate::crypto::md5_hex(url)))
-            .as_deref()
-            .and_then(|key| sticker_textures.get(key))
-            .map(|texture| texture.size());
-        video_card_size(max_text_width, texture_size).x
+        video_card_size(max_text_width, media_dimensions(msg)).x
     } else if is_file_card {
         max_text_width.min(420.0)
     } else if (has_link_card || msg.kind == crate::message_model::MessageKind::Contact)
@@ -4824,23 +4878,9 @@ pub(super) enum BubbleAction {
     },
     #[cfg(target_os = "windows")]
     CopyImage(String),
-    PreviewDoc {
-        url: String,
-        file_name: String,
-    },
-    DownloadFile {
-        url: String,
-        file_name: String,
-    },
-    RevealFile {
-        url: String,
-    },
-    OpenVideo {
-        url: String,
-        file_name: String,
-        message_id: String,
-        duration_seconds: Option<f32>,
-    },
+    /// No explicit file action means opening the default viewer.
+    Attachment(Option<doc_preview_ui::FileAction>),
+    OpenVideo { message_id: String },
     OpenVoice {
         url: String,
         message_id: String,
@@ -5124,19 +5164,16 @@ fn message_extra_menu_items(
     }
 
     // 7. Nếu là file / video: Lưu tập tin
-    if is_zalo_file_or_video_message(msg) {
-        if let Some(url) = msg.link_url.as_deref().filter(|u| !u.is_empty()) {
+    if is_zalo_file_or_video_message(msg) || is_voice_message(msg) {
+        if let Some(url) = attachment_source(msg) {
             let resolved_name = crate::chat::resolve_attachment_file_name(
                 msg.link_title.as_deref(),
                 msg.text.trim(),
-                url,
+                &url,
             );
             let label = format!("Lưu \"{}\"", truncate_chars(&resolved_name, 18));
             if menu_item(ui, lucide::PAPERCLIP, &label, pal.text_primary).clicked() {
-                *action = Some(BubbleAction::DownloadFile {
-                    url: url.to_string(),
-                    file_name: resolved_name,
-                });
+                *action = Some(BubbleAction::Attachment(Some(doc_preview_ui::FileAction::Download)));
                 *close_menu = true;
             }
         }
@@ -7083,6 +7120,52 @@ mod timeline_content_regressions {
     }
 
     #[test]
+    fn video_and_link_keep_next_row_position() {
+        let ctx = egui::Context::default();
+        setup_custom_fonts(&ctx);
+        let thumb = "https://test.zdn.vn/preview.jpg";
+        let mut shifts = Vec::new();
+        for i in 0..20 {
+            let video = i % 2 == 0;
+            let has_thumb = i % 5 != 4;
+            let msg = ChatMessage {
+                id: format!("preview-{i}"),
+                text: if video { "[Video]" } else { "Ghi chú" }.into(),
+                link_url: Some(if video { "https://test.zdn.vn/clip.mp4" } else { "https://example.invalid/article" }.into()),
+                link_src: video.then(|| "Video Zalo".into()),
+                link_thumb: has_thumb.then(|| thumb.into()),
+                link_title: Some("Tài liệu".into()),
+                history_source: (i % 4 >= 2).then(|| serde_json::json!({"width":1080,"height":1920})),
+                ..Default::default()
+            };
+            let key = format!("{}thumb_{}", if video { "video_" } else { "" }, crate::crypto::md5_hex(thumb));
+            let width = if i < 10 { 300.0 } else { 173.0 };
+            let mut positions = Vec::new();
+            for pixels in [None, Some([108, 192]), None, Some([192, 108]), Some([1, 1])] {
+                let mut cache = media_cache::TextureCache::default();
+                if let Some(size) = pixels {
+                    let texture = ctx.load_texture("preview", egui::ColorImage::new(size, Color32::WHITE), Default::default());
+                    cache.insert(key.clone(), texture);
+                }
+                let mut bottom = 0.0;
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = render_message_body(ui, &msg, "Nhóm thử", &ThemePalette::dark(), false, width,
+                            &cache, &mut media_cache::PendingImages::default(), &HashMap::new(), None);
+                        bottom = ui.next_widget_position().y;
+                    });
+                });
+                positions.push(bottom);
+            }
+            assert!(positions[0] > 10.0);
+            if positions.windows(2).any(|pair| (pair[0] - pair[1]).abs() > 0.1) {
+                shifts.push((i, positions));
+            }
+        }
+        assert!(shifts.is_empty(), "unstable rows {shifts:?}");
+    }
+
+    #[test]
     fn delayed_photo_texture_keeps_the_next_row_at_the_same_y() {
         let ctx = egui::Context::default();
         setup_custom_fonts(&ctx);
@@ -7197,6 +7280,24 @@ mod timeline_content_regressions {
             !loading.contains("thumb_"),
             "bare link card must never trigger external HTTP preview fetches"
         );
+    }
+
+    #[test]
+    fn shared_link_matrix_agrees_for_bubble_text_and_drawer() {
+        for (url, internal, opens) in [
+            ("https://zalo.me/fixtureuser", true, 0),
+            ("https://zalo.me/0912345678", true, 0),
+            ("https://zalo.me/9007199254740993", true, 0),
+            ("https://zalo.me/g/testgroup", false, 0),
+            ("https://zalo.me/oa/sample", false, 1),
+            ("https://zaloapp.com/qr/p/abcd", false, 1),
+            ("https://example.invalid/movie.mp4", false, 1),
+            ("invalid", false, 0),
+        ] {
+            TEST_EXTERNAL_OPENS.set(0);
+            assert_eq!(handle_link_click(url, "Tên").is_some(), internal);
+            assert_eq!(TEST_EXTERNAL_OPENS.get(), opens);
+        }
     }
 
     #[test]

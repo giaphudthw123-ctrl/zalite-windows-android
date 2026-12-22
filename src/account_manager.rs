@@ -543,7 +543,8 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 3);
-        let _ = std::fs::remove_dir_all(&base);
+        drop(s);
+        std::fs::remove_dir_all(&base).expect("remove account merge fixture");
     }
 
     #[test]
