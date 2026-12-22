@@ -16,6 +16,7 @@ pub mod emoji_raster;
 pub mod endpoints;
 pub mod feed;
 pub mod gui;
+mod rush;
 pub mod history_sync;
 pub mod logger;
 pub mod login;

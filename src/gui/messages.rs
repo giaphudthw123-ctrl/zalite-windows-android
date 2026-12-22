@@ -3154,7 +3154,16 @@ pub(super) fn render_message_body(
         let poll_id = notice.poll_id.as_deref().filter(|id| id.parse::<i64>().is_ok_and(|id| id > 0));
         let panel = poll_scope.and_then(|(thread_id, panel)| panel.for_thread(thread_id));
         let confirmed = panel.and_then(|panel| panel.confirmed(poll_id?)).filter(|_| !notice.closed);
-        let poll = confirmed.unwrap_or(&notice);
+        // A detail response may omit privacy flags carried by the original notice.
+        let restricted = confirmed.filter(|p|
+            (notice.hide_vote_preview && !p.hide_vote_preview) || (notice.is_anonymous && !p.is_anonymous)
+        ).map(|p| {
+            let mut card = p.clone();
+            card.hide_vote_preview |= notice.hide_vote_preview;
+            card.is_anonymous |= notice.is_anonymous;
+            card
+        });
+        let poll = restricted.as_ref().or(confirmed).unwrap_or(&notice);
         let can_vote = confirmed.is_some() && !notice.closed && panel.is_some_and(|panel| panel.can_vote());
         let loading = panel.is_some_and(|panel| poll_id.is_some_and(|id| panel.is_pending(id)));
         let click_id = poll_id.filter(|_| poll_scope.is_some_and(|(_, panel)| !panel.pending || loading));

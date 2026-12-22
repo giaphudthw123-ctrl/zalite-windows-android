@@ -712,6 +712,15 @@ impl ReactionInbox {
 
     /// Recompute counts for every loaded message that has events. Returns `true` if any changed.
     pub fn apply_to(&mut self, messages: &mut [crate::chat::ChatMessage]) -> bool {
+        self.apply_tracking(messages, |_| {})
+    }
+
+    /// Report only rows whose effective reaction summaries changed during replay.
+    pub(crate) fn apply_tracking(
+        &mut self,
+        messages: &mut [crate::chat::ChatMessage],
+        mut on_change: impl FnMut(&str),
+    ) -> bool {
         let mut changed = false;
         for msg in messages.iter_mut() {
             let keys = message_keys(msg);
@@ -769,6 +778,7 @@ impl ReactionInbox {
                 msg.reactions = legacy_emojis(&msg.reaction_summaries);
                 msg.reaction_snapshot = true;
                 trace_count_change("ReactionInbox::apply_to", &msg.id, before, after);
+                on_change(&msg.id);
                 changed = true;
             }
         }

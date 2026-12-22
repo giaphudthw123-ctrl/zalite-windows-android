@@ -894,6 +894,7 @@ impl ZaloGuiApp {
                 // Sort threads: "Cloud của tôi" pinned first, then descending by latest message timestamp
                 let query = self.search_query.trim().to_lowercase();
                 let query_folded = fold_vn_search(&query);
+                self.search_released_chats(ctx, &query);
                 let query_digits: String = self
                     .search_query
                     .chars()
@@ -1037,6 +1038,9 @@ impl ZaloGuiApp {
                         if query.chars().count() >= 2 {
                             let mut hits = Vec::new();
                             for (t_idx, t) in self.threads.iter().enumerate() {
+                                if self.is_thread_hidden(t) && !self.hidden_chat.granted {
+                                    continue;
+                                }
                                 for m in t.messages.iter().rev() {
                                     if matches_vn_query(&m.text, &query, &query_folded) {
                                         hits.push((
@@ -1054,6 +1058,17 @@ impl ZaloGuiApp {
                                 }
                                 if hits.len() >= 25 {
                                     break;
+                                }
+                            }
+                            for (tid, mid, text, ts) in self.history_pages.search_hits() {
+                                if hits.len() >= 25 {
+                                    break;
+                                }
+                                let Some((index, thread)) = self.threads.iter().enumerate().find(|(_, thread)| {
+                                    &thread.id == tid && (!self.is_thread_hidden(thread) || self.hidden_chat.granted)
+                                }) else { continue; };
+                                if !hits.iter().any(|(found, _, _, _, _, id)| *found == index && id == mid) {
+                                    hits.push((index, thread.name.clone(), text.clone(), crate::clock::message_time(*ts), thread.is_group, mid.clone()));
                                 }
                             }
                             hits
@@ -1764,7 +1779,7 @@ impl ZaloGuiApp {
                         .unwrap_or(0);
                     self.in_chat_search_last_query = q_str;
                     if let Some(tid) = self.threads.get(idx).map(|t| t.id.clone()) {
-                        if !m_id.is_empty() {
+                        if !m_id.is_empty() && !self.reload_for_quote(&tid, m_id.clone()) {
                             self.quote_jump = Some(QuoteJump {
                                 thread_id: tid,
                                 reference: m_id,
@@ -1848,7 +1863,7 @@ impl ZaloGuiApp {
                         .threads
                         .get(resolved_idx)
                         .map_or(true, |t| t.messages.is_empty());
-                    if (is_group || is_cloud) && needs_history {
+                    if !cfg!(target_os = "windows") && (is_group || is_cloud) && needs_history {
                         if let Some(tx) = WORKER_TX.get() {
                             let _ = tx.send(WorkerCmd::LoadGroupHistory {
                                 group_id: tid,
@@ -2770,6 +2785,7 @@ impl ZaloGuiApp {
                 if let Some((thread_id, thread_name, thread_avatar, is_group, _msg_count)) =
                     thread_meta
                 {
+                    self.load_recent_chat_page(&thread_id);
                     let is_cloud_thread = thread_name.contains("Cloud của tôi");
                     if !is_group
                         && !is_cloud_thread
@@ -3067,6 +3083,7 @@ impl ZaloGuiApp {
                                         }
                                         if ff_ok {
                                         self.active_call = Some(ActiveCallOverlay {
+                                            incoming_id: 0,
                                             partner_id: thread_id.clone(),
                                             partner_name: thread_name.clone(),
                                             is_video: true,
@@ -3132,6 +3149,7 @@ impl ZaloGuiApp {
                                         .clicked()
                                     {
                                         self.active_call = Some(ActiveCallOverlay {
+                                            incoming_id: 0,
                                             partner_id: thread_id.clone(),
                                             partner_name: thread_name.clone(),
                                             is_video: false,
@@ -4069,7 +4087,8 @@ impl ZaloGuiApp {
                     if switched_thread {
                         self.chat_render_window = (thread_id.clone(), CHAT_RENDER_STEP);
                         self.chat_reading_history = false;
-                        self.chat_bottom_stack_h = 0.0;
+                        // Reuse the measured composer until this chat has been laid out.
+                        // A fresh estimate can consume the timeline's only sizing retry.
                         self.history_prepend_anchor = None;
                         self.telex_state.invalidate();
                     }
@@ -4078,7 +4097,7 @@ impl ZaloGuiApp {
                             .get(self.selected_thread_index)
                             .and_then(|thread| jump.target_index(&thread_id, &thread.messages))
                     });
-                    if jump_index.is_none() {
+                    if jump_index.is_none() && !self.quote_history_pending(&thread_id) {
                         self.quote_jump = None;
                     }
                     let jump_scroll_pending = self
@@ -4140,8 +4159,10 @@ impl ZaloGuiApp {
                         && self.threads.get(self.selected_thread_index)
                             .is_some_and(|thread| thread.messages.iter().any(message_has_timeline_content));
                     let jump_to_bottom = self.force_scroll_to_bottom;
-                    let instant_switch = switched_thread && jump_to_bottom && jump_index.is_none();
-                    if instant_switch {
+                    // Local history can expand the timeline several frames after selection.
+                    let snap_to_tail = jump_to_bottom && jump_index.is_none()
+                        && (switched_thread || !self.chat_reading_history);
+                    if snap_to_tail {
                         self.force_scroll_to_bottom = false;
                     }
                     if self.in_chat_search_open || self.filter_starred_only || jump_index.is_some() {
@@ -4157,7 +4178,7 @@ impl ZaloGuiApp {
                     });
                     let chat_scroll_out = layout::show_chat_timeline(
                         ui, Id::new(("chat_scroll", &thread_id)), msg_area_height,
-                        jump_index.is_none(), align_short, instant_switch, |ui| {
+                        jump_index.is_none(), align_short, snap_to_tail, |ui| {
                             egui::Frame::none()
                                 .inner_margin(Margin::symmetric(18.0, 12.0))
                                 .show(ui, |ui| {
@@ -4517,9 +4538,13 @@ impl ZaloGuiApp {
                     let should_request_history = (load_older_clicked || (can_auto_load && !has_more_in_memory))
                         && !self.history_reached_start.contains(&thread_id)
                         && self.history_auto_load_inflight.is_none();
-                    let requested_history = should_request_history && WORKER_TX.get().is_some_and(|tx| {
-                        tx.send(WorkerCmd::LoadGroupHistory { group_id: thread_id.clone(), is_group, have: msg_total }).is_ok()
-                    });
+                    let requested_history = should_request_history && if cfg!(target_os = "windows") {
+                        self.load_older_chat_page(&thread_id)
+                    } else {
+                        WORKER_TX.get().is_some_and(|tx| {
+                            tx.send(WorkerCmd::LoadGroupHistory { group_id: thread_id.clone(), is_group, have: msg_total }).is_ok()
+                        })
+                    };
                     if requested_history {
                         self.history_auto_load_inflight = Some((thread_id.clone(), msg_total));
                     }
@@ -4592,7 +4617,7 @@ impl ZaloGuiApp {
                                             scroll_pending: true,
                                         });
                                         ctx.request_repaint();
-                                    } else {
+                                    } else if !self.reload_for_quote(&thread_id, reference) {
                                         self.show_toast("Chưa có tin nhắn gốc đã tải với ID duy nhất. Hãy tải thêm lịch sử rồi thử lại.");
                                     }
                                 }
@@ -4683,6 +4708,7 @@ impl ZaloGuiApp {
                                 BubbleAction::ScheduleReminder => { self.open_local_reminder(thread_id.clone(), m); }
                                 BubbleAction::CallAgain { is_video } => {
                                     self.active_call = Some(ActiveCallOverlay {
+                                        incoming_id: 0,
                                         partner_id: thread_id.clone(),
                                         partner_name: thread_name.clone(),
                                         is_video,
@@ -4890,6 +4916,7 @@ impl ZaloGuiApp {
                     }
 
                     // 3b. Reply banner (quoted message preview above the composer)
+                    self.render_failed_sends(ui, &thread_id);
                     if self.replying_to.is_some() {
                         let mut cancel = false;
                         if let Some(q) = &self.replying_to {
@@ -5425,19 +5452,7 @@ impl ZaloGuiApp {
                                                 .on_hover_text("Gửi hình ảnh")
                                                 .clicked()
                                             {
-                                                let cap = self.input_message.trim().to_string();
-                                                self.input_message.clear();
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ =
-                                                        tx.send(WorkerCmd::PickAndSendAttachment {
-                                                            to_id: thread_id.clone(),
-                                                            is_group,
-                                                            images_only: true,
-                                                            caption: cap,
-                                                            preset_path: None,
-                                                            original_hd: self.send_hd_original,
-                                                        });
-                                                }
+                                                self.enqueue_composer_file(WORKER_TX.get(), &thread_id, is_group, true, None);
                                             }
 
                                             // HD Original Quality Toggle Button
@@ -5527,19 +5542,7 @@ impl ZaloGuiApp {
                                                 .on_hover_text("Đính kèm File / Video")
                                                 .clicked()
                                             {
-                                                let cap = self.input_message.trim().to_string();
-                                                self.input_message.clear();
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ =
-                                                        tx.send(WorkerCmd::PickAndSendAttachment {
-                                                            to_id: thread_id.clone(),
-                                                            is_group,
-                                                            images_only: false,
-                                                            caption: cap,
-                                                            preset_path: None,
-                                                            original_hd: self.send_hd_original,
-                                                        });
-                                                }
+                                                self.enqueue_composer_file(WORKER_TX.get(), &thread_id, is_group, false, None);
                                             }
 
                                             let contact = RichText::new(lucide::CONTACT)
@@ -6050,68 +6053,11 @@ impl ZaloGuiApp {
                                         && (self.pending_clipboard_image.is_some()
                                             || !self.pending_drop_files.is_empty())
                                     {
-                                        // Pasted image first, then dropped files; the typed text is
-                                        // the caption of the first one only.
-                                        let mut outgoing: Vec<(std::path::PathBuf, bool)> = Vec::new();
-                                        if let Some((clip_path, _, _, _)) =
-                                            self.pending_clipboard_image.take()
-                                        {
-                                            outgoing.push((clip_path, true));
-                                        }
-                                        outgoing.extend(
-                                            self.pending_drop_files.drain(..).map(|f| (f.path, false)),
-                                        );
-                                        let mut cap = emoji_input::expand_for_send(self.input_message.trim()).into_owned();
-                                        self.input_message.clear();
-                                        self.dismissed_sticker_suggest_for.clear();
-                                        self.composer_sticker_selected = None;
+                                        self.enqueue_pending_files(WORKER_TX.get(), &thread_id, is_group);
                                         response.request_focus();
-                                        if let Some(tx) = WORKER_TX.get() {
-                                            for (path, images_only) in outgoing {
-                                                let _ = tx.send(WorkerCmd::PickAndSendAttachment {
-                                                    to_id: thread_id.clone(),
-                                                    is_group,
-                                                    images_only,
-                                                    caption: std::mem::take(&mut cap),
-                                                    preset_path: Some(path),
-                                                    original_hd: self.send_hd_original,
-                                                });
-                                            }
-                                        }
                                     } else if (send_clicked || enter_pressed) && can_send {
-                                        let text = emoji_input::expand_for_send(self.input_message.trim()).into_owned();
-                                        self.input_message.clear();
-                                        self.dismissed_sticker_suggest_for.clear();
-                                        self.composer_sticker_selected = None;
+                                        self.enqueue_composer(WORKER_TX.get(), &thread_id, is_group);
                                         response.request_focus();
-                                        let quoted = self.replying_to.take();
-                                        self.reply_auto_mention = None;
-                                        if let Some(tx) = WORKER_TX.get() {
-                                            if let Some(quoted) = quoted {
-                                                let _ = tx.send(WorkerCmd::SendQuote {
-                                                    to_id: thread_id.clone(),
-                                                    text,
-                                                    quoted,
-                                                    is_group,
-                                                    mentions: if is_group {
-                                                        std::mem::take(&mut self.composer_mentions)
-                                                    } else {
-                                                        Vec::new()
-                                                    },
-                                                });
-                                            } else {
-                                                let _ = tx.send(WorkerCmd::SendMessage {
-                                                    to_id: thread_id.clone(),
-                                                    text,
-                                                    is_group,
-                                                    mentions: if is_group {
-                                                        std::mem::take(&mut self.composer_mentions)
-                                                    } else {
-                                                        Vec::new()
-                                                    },
-                                                });
-                                            }
-                                        }
                                     } else if enter_pressed {
                                         response.request_focus();
                                     }
@@ -6822,6 +6768,8 @@ impl ZaloGuiApp {
     ) {
         if let Some(tx) = WORKER_TX.get() {
             let _ = tx.send(WorkerCmd::PickAndSendAttachment {
+                owner_uid: self.user_uin.clone(),
+                epoch: self.thread_persist_epoch,
                 to_id: thread_id.to_string(),
                 is_group,
                 images_only: true,
@@ -7558,6 +7506,8 @@ impl ZaloGuiApp {
                 if let Some(tx) = WORKER_TX.get() {
                     for path in files {
                         let _ = tx.send(WorkerCmd::PickAndSendAttachment {
+                            owner_uid: self.user_uin.clone(),
+                            epoch: self.thread_persist_epoch,
                             to_id: thread_id.to_string(),
                             is_group,
                             images_only: false,

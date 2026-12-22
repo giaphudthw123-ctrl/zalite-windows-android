@@ -244,6 +244,7 @@ pub struct MediaHandle {
     mic_muted: Arc<AtomicBool>,
     cam_enabled: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+    pending_group_start: bool,
 }
 impl MediaHandle {
     pub fn start(rtp_addr: String, local_port: u16) -> Result<Self> {
@@ -278,6 +279,74 @@ impl MediaHandle {
         gui_tx: Option<crate::gui::GuiTx>,
         egui_ctx: Option<eframe::egui::Context>,
     ) -> Result<Self> {
+        Self::launch_with_sockets(
+            rtp_addr, rtcp_addr, from_uid_u32, partner_uid_u32, is_caller, relay_token,
+            udp_rtp_sock, udp_rtcp_sock, local_port, is_video, gui_tx, egui_ctx, None,
+        )
+    }
+
+    /// Start outgoing group media only after the audio streams and codecs are ready.
+    ///
+    /// # Errors
+    /// Returns an error if the relay is unusable, device setup fails or startup times out.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_group_with_sockets(
+        rtp_addr: String,
+        rtcp_addr: String,
+        from_uid_u32: u32,
+        partner_uid_u32: u32,
+        is_caller: bool,
+        relay_token: u32,
+        udp_rtp_sock: Option<Arc<tokio::net::UdpSocket>>,
+        udp_rtcp_sock: Option<Arc<tokio::net::UdpSocket>>,
+        local_port: u16,
+        is_video: bool,
+        gui_tx: Option<crate::gui::GuiTx>,
+        egui_ctx: Option<eframe::egui::Context>,
+    ) -> Result<Self> {
+        if !rtp_addr.parse::<std::net::SocketAddr>()
+            .is_ok_and(|addr| addr.port() != 0 && !addr.ip().is_unspecified())
+        {
+            anyhow::bail!("Địa chỉ máy chủ cuộc gọi nhóm không hợp lệ.");
+        }
+        let (ready, receiver) = tokio::sync::oneshot::channel();
+        let handle = Self::launch_with_sockets(
+            rtp_addr, rtcp_addr, from_uid_u32, partner_uid_u32, is_caller, relay_token,
+            udp_rtp_sock, udp_rtcp_sock, local_port, is_video, gui_tx, egui_ctx, Some(ready),
+        )?;
+        handle.await_group_ready(receiver, Duration::from_secs(5)).await
+    }
+
+    async fn await_group_ready(
+        mut self,
+        receiver: tokio::sync::oneshot::Receiver<()>,
+        limit: Duration,
+    ) -> Result<Self> {
+        tokio::time::timeout(limit, receiver)
+            .await
+            .map_err(|_| anyhow::anyhow!("Quá thời gian khởi động âm thanh cuộc gọi nhóm."))?
+            .map_err(|_| anyhow::anyhow!("Không thể khởi động âm thanh. Hãy kiểm tra mic và loa."))?;
+        self.pending_group_start = false;
+        Ok(self)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_with_sockets(
+        rtp_addr: String,
+        rtcp_addr: String,
+        from_uid_u32: u32,
+        partner_uid_u32: u32,
+        is_caller: bool,
+        relay_token: u32,
+        udp_rtp_sock: Option<Arc<tokio::net::UdpSocket>>,
+        udp_rtcp_sock: Option<Arc<tokio::net::UdpSocket>>,
+        local_port: u16,
+        is_video: bool,
+        gui_tx: Option<crate::gui::GuiTx>,
+        egui_ctx: Option<eframe::egui::Context>,
+        ready: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<Self> {
+        let pending_group_start = ready.is_some();
         let stop = Arc::new(AtomicBool::new(false));
         let mic_muted = Arc::new(AtomicBool::new(false));
         let cam_enabled = Arc::new(AtomicBool::new(is_video));
@@ -298,7 +367,7 @@ impl MediaHandle {
         let stop_t = stop.clone();
         let mute_t = mic_muted.clone();
         let cam_t = cam_enabled.clone();
-        let t = thread::spawn(move || {
+        let t = thread::Builder::new().spawn(move || {
             run_media_loop(
                 stop_t,
                 mute_t,
@@ -316,8 +385,9 @@ impl MediaHandle {
                 is_video,
                 gui_tx,
                 egui_ctx,
+                ready,
             );
-        });
+        })?;
         threads.push(t);
 
         Ok(Self {
@@ -325,6 +395,7 @@ impl MediaHandle {
             mic_muted,
             cam_enabled,
             threads,
+            pending_group_start,
         })
     }
 
@@ -340,6 +411,19 @@ impl MediaHandle {
 impl Drop for MediaHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // A driver can still be opening when a call is cancelled. Keep the timeout
+        // bounded and let a blocking worker reap the thread once the driver returns.
+        if self.pending_group_start && !self.threads.is_empty() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let threads = std::mem::take(&mut self.threads);
+                runtime.spawn_blocking(move || {
+                    for thread in threads {
+                        let _ = thread.join();
+                    }
+                });
+                return;
+            }
+        }
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -1583,37 +1667,47 @@ fn run_media_loop(
     is_video: bool,
     gui_tx: Option<crate::gui::GuiTx>,
     egui_ctx: Option<eframe::egui::Context>,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
 ) {
     let (h264_tx, h264_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(120);
     let (cam_au_tx, cam_au_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
     let video_synced = Arc::new(AtomicBool::new(false));
     let want_keyframe = Arc::new(AtomicBool::new(false));
-    let mut decoder_active = false;
+    let decoder_active = gui_tx.is_some() && egui_ctx.is_some();
     let tex_key = if slot_idx == 0 {
         "call_remote_video".to_string()
     } else {
         format!("call_remote_video_{slot_idx}")
     };
-    if let (Some(tx), Some(ctx)) = (gui_tx.clone(), egui_ctx.clone()) {
-        let stop_v = stop.clone();
-        let synced_v = video_synced.clone();
-        decoder_active = true;
-        thread::spawn(move || {
-            run_h264_ffmpeg_decoder(stop_v, h264_rx, tx, ctx, synced_v, tex_key);
-        });
-    }
     let gui_tx_extra = gui_tx.clone();
     let egui_ctx_extra = egui_ctx.clone();
-    if slot_idx == 0 {
-        spawn_camera_capture_thread(
-            stop.clone(),
-            cam_enabled.clone(),
-            want_keyframe.clone(),
-            cam_au_tx,
-            gui_tx,
-            egui_ctx,
-        );
-    }
+    let start_video = || {
+        if let (Some(tx), Some(ctx)) = (gui_tx.clone(), egui_ctx.clone()) {
+            let stop_v = stop.clone();
+            let synced_v = video_synced.clone();
+            thread::spawn(move || {
+                run_h264_ffmpeg_decoder(stop_v, h264_rx, tx, ctx, synced_v, tex_key);
+            });
+        }
+        if slot_idx == 0 {
+            spawn_camera_capture_thread(
+                stop.clone(),
+                cam_enabled.clone(),
+                want_keyframe.clone(),
+                cam_au_tx,
+                gui_tx,
+                egui_ctx,
+            );
+        }
+    };
+    // An outgoing group must not leave camera or decoder workers running after
+    // failed audio setup. Keep the existing startup order for direct calls.
+    let deferred_video = if ready.is_some() {
+        Some(start_video)
+    } else {
+        start_video();
+        None
+    };
     let mut fu_a_buf: Vec<u8> = Vec::with_capacity(65536);
     let host = cpal::default_host();
     let preferred_mic = selected_mic_device();
@@ -1700,8 +1794,14 @@ fn run_media_loop(
             return;
         }
     };
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
     if let Err(e) = input_stream.play() {
         eprintln!("media: play input err {e}");
+        if ready.is_some() {
+            return;
+        }
     }
 
     // Output stream: upsample 16000 Hz mono -> `out_rate` and duplicate across `out_channels`
@@ -1744,8 +1844,14 @@ fn run_media_loop(
             return;
         }
     };
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
     if let Err(e) = output_stream.play() {
         eprintln!("media: play output err {e}");
+        if ready.is_some() {
+            return;
+        }
     }
 
     // Opus codecs
@@ -1834,6 +1940,16 @@ fn run_media_loop(
         room_partners.push(partner_uid_u32);
     }
 
+    if let (Some(ready), Some(start_video)) = (ready, deferred_video) {
+        if stop.load(Ordering::Relaxed) || ready.is_closed() {
+            return;
+        }
+        start_video();
+        if ready.send(()).is_err() {
+            stop.store(true, Ordering::Relaxed);
+            return;
+        }
+    }
     while !stop.load(Ordering::Relaxed) {
         // --- Capture: take 320 samples (or emit comfort-noise every 20ms so peer never sees 0kbps) ---
         let mut frame: Vec<f32> = {
@@ -2920,6 +3036,60 @@ pub fn play_notification_chime() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pending_group_fixture() -> (MediaHandle, Arc<AtomicBool>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = MediaHandle {
+            stop: stop.clone(),
+            mic_muted: Arc::new(AtomicBool::new(false)),
+            cam_enabled: Arc::new(AtomicBool::new(false)),
+            threads: Vec::new(),
+            pending_group_start: true,
+        };
+        (handle, stop)
+    }
+
+    #[tokio::test]
+    async fn group_media_start_requires_ready_before_publishing() {
+        let (handle, stop) = pending_group_fixture();
+        let (ready, receiver) = tokio::sync::oneshot::channel();
+        ready.send(()).unwrap();
+        let live = handle.await_group_ready(receiver, Duration::from_secs(1)).await.unwrap();
+        assert!(!live.pending_group_start);
+        assert!(!stop.load(Ordering::Relaxed));
+        drop(live);
+        assert!(stop.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn group_media_start_rejects_device_failure() {
+        let (handle, stop) = pending_group_fixture();
+        let (ready, receiver) = tokio::sync::oneshot::channel();
+        drop(ready);
+        assert!(handle.await_group_ready(receiver, Duration::from_secs(1)).await.is_err());
+        assert!(stop.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn group_media_start_timeout_rejects_late_ready() {
+        let (handle, stop) = pending_group_fixture();
+        let (ready, receiver) = tokio::sync::oneshot::channel();
+        assert!(handle.await_group_ready(receiver, Duration::ZERO).await.is_err());
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(ready.send(()).is_err());
+    }
+
+    #[tokio::test]
+    async fn group_media_start_cancellation_stops_setup() {
+        let (handle, stop) = pending_group_fixture();
+        let (ready, receiver) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(handle.await_group_ready(receiver, Duration::from_secs(5)));
+        tokio::task::yield_now().await;
+        task.abort();
+        assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(ready.send(()).is_err());
+    }
 
     #[test]
     fn test_unwrap_zalo_relay_rtp_all_formats() {

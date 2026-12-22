@@ -57,10 +57,20 @@ pub(super) fn selection_identity(thread: &Thread) -> Thread {
 }
 
 /// Drain only consecutive chat updates; hold the first barrier for the next iteration.
-pub(super) fn coalesce(
+#[cfg(test)]
+fn coalesce(
     first: Vec<Thread>,
     rx: &Receiver<GuiEvent>,
     deferred: &mut Option<GuiEvent>,
+) -> Vec<Thread> {
+    coalesce_tracked(first, rx, deferred, &mut rush::CatchUp::default())
+}
+
+pub(super) fn coalesce_tracked(
+    first: Vec<Thread>,
+    rx: &Receiver<GuiEvent>,
+    deferred: &mut Option<GuiEvent>,
+    marker: &mut rush::CatchUp,
 ) -> Vec<Thread> {
     let mut threads = Vec::new();
     let mut indices = HashMap::new();
@@ -77,6 +87,16 @@ pub(super) fn coalesce(
                     *deferred = Some(GuiEvent::ThreadsUpdated(next));
                     break;
                 }
+                messages += count;
+                append(&mut threads, &mut indices, next);
+            }
+            Ok(GuiEvent::PolledThreads(next, poll)) => {
+                let count: usize = next.iter().map(|t| t.messages.len()).sum();
+                if messages.saturating_add(count) > MAX_MESSAGES {
+                    *deferred = Some(GuiEvent::PolledThreads(next, poll));
+                    break;
+                }
+                marker.absorb(poll);
                 messages += count;
                 append(&mut threads, &mut indices, next);
             }
@@ -148,6 +168,26 @@ mod tests {
             }).collect();
         mark_own_messages(&mut thread, "9007199254740993");
         assert_eq!(thread.messages.iter().map(|m| m.is_outgoing).collect::<Vec<_>>(), [true, true, false, false]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn first_realtime_message_coalesced_twice_has_one_row_and_badge() {
+        let ctx = egui::Context::default();
+        let mut app = ZaloGuiApp::test_stub(&ctx);
+        app.is_logged_in = true;
+        app.user_uin = "fixture-owner".into();
+        app.settings.enable_notifications = false;
+        app.settings.block_seen = true;
+        app.media_hidden = true;
+        app.unread_since_ms = 0;
+        for _ in 0..2 {
+            app.event_tx.send(GuiEvent::ThreadsUpdated(vec![delta(1)])).unwrap();
+        }
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.check_events(ctx));
+        assert_eq!(app.threads[0].messages.len(), 1);
+        assert_eq!(app.unread_counts.get("thread-fixture"), Some(&1));
+        assert!(app.event_rx.try_recv().is_err());
     }
 
     #[test]

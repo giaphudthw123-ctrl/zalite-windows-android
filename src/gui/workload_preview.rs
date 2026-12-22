@@ -162,13 +162,15 @@ impl ZaloGuiApp {
                             .ok_or_else(|| "Không tìm thấy bình chọn mẫu".into());
                         GuiEvent::GroupPollFinished { owner_uid, request_id, result }
                     }
-                    WorkerCmd::SendMessage { to_id, text, .. } => {
+                    WorkerCmd::SendMessage { owner_uid, epoch, to_id, text, .. } => {
                         sent += 1;
-                        if events.send(GuiEvent::MessageSent {
+                        if events.send(GuiEvent::ComposerSent {
+                            owner_uid,
+                            epoch,
                             client_message_id: format!("fixture-{sent}"),
                             thread_id: to_id.clone(),
                             text,
-                            msg_id: String::new(),
+                            msg_id: format!("preview-sent-{sent}"),
                             mentions: Vec::new(),
                         }).is_err() {
                             break;

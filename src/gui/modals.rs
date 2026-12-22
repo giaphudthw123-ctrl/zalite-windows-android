@@ -4708,10 +4708,16 @@ impl ZaloGuiApp {
             self.refresh_scheduled_items();
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::SendMessage {
+                    owner_uid: self.user_uin.clone(),
+                    epoch: self.thread_persist_epoch,
+                    draft: Box::new(crate::productivity::Draft {
+                        thread_id: item.thread_id.clone(),
+                        text: item.text.clone(),
+                        ..Default::default()
+                    }),
                     to_id: item.thread_id,
                     text: item.text,
                     is_group: item.is_group,
-                    mentions: Vec::new(),
                 });
             }
             self.show_toast("Đang gửi ngay tin nhắn hẹn giờ…");
@@ -5370,6 +5376,7 @@ impl ZaloGuiApp {
                                         {
                                             if let Some(tx) = WORKER_TX.get() {
                                                 let _ = tx.send(WorkerCmd::AnswerCall {
+                                                    call_id: call.incoming_id,
                                                     accept: false,
                                                     cam_start_off: false,
                                                 });
@@ -5417,6 +5424,7 @@ impl ZaloGuiApp {
                                                 call.state_label = "Đang kết nối cuộc gọi…".into();
                                                 if let Some(tx) = WORKER_TX.get() {
                                                     let _ = tx.send(WorkerCmd::AnswerCall {
+                                                        call_id: call.incoming_id,
                                                         accept: true,
                                                         cam_start_off: true,
                                                     });
@@ -5462,6 +5470,7 @@ impl ZaloGuiApp {
                                             call.state_label = "Đang kết nối cuộc gọi…".into();
                                             if let Some(tx) = WORKER_TX.get() {
                                                 let _ = tx.send(WorkerCmd::AnswerCall {
+                                                    call_id: call.incoming_id,
                                                     accept: true,
                                                     cam_start_off: false,
                                                 });
