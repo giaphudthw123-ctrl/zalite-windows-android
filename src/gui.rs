@@ -594,6 +594,7 @@ struct ActiveCallOverlay {
 
 #[derive(Debug, Clone)]
 struct ImageViewerModal {
+    origin: Option<(String, String)>,
     tex_key: String,
     hd_tex_key: Option<String>,
     full_url: String,
@@ -1211,6 +1212,8 @@ pub struct ZaloGuiApp {
     thread_persist_epoch: u64,
     #[cfg(test)]
     test_thread_writes: Vec<WorkerCmd>,
+    #[cfg(test)]
+    test_media_commands: Vec<WorkerCmd>,
     history_pages: history_pages::HistoryPages,
     shared_archive_cache: Option<(String, usize, std::rc::Rc<workspace::SharedArchive>)>,
 }
@@ -1760,6 +1763,8 @@ impl ZaloGuiApp {
             thread_persist_epoch: 0,
             #[cfg(test)]
             test_thread_writes: Vec::new(),
+            #[cfg(test)]
+            test_media_commands: Vec::new(),
             history_pages: Default::default(),
             shared_archive_cache: None,
         };
@@ -1866,7 +1871,12 @@ impl ZaloGuiApp {
     }
 
     fn queue_thread_persist(&mut self, scope: ThreadPersistScope) {
-        self.shared_archive_cache = None;
+        if self.shared_archive_cache.as_ref().is_some_and(|(id, _, _)| match &scope {
+            ThreadPersistScope::All => true,
+            ThreadPersistScope::Changed(rows) => rows.contains_key(id),
+        }) {
+            self.shared_archive_cache = None;
+        }
         self.member_lookup_cache = None;
         self.thread_persist_pending = Some(match (self.thread_persist_pending.take(), scope) {
             (Some(ThreadPersistScope::All), _) | (_, ThreadPersistScope::All) => {
@@ -3072,10 +3082,9 @@ impl ZaloGuiApp {
                         .filter(|player| player.generation == generation && player.playing)
                     {
                         player.progress = 1.0;
-                        player.status = "Đang phát".into();
-                        player.finished = false;
-                        player.playing = true;
-                        player.started_at = Some(std::time::Instant::now());
+                        if player.started_at.is_none() {
+                            player.status = "Đang giải mã video…".into();
+                        }
                         if duration_seconds.is_some() {
                             player.duration_seconds = duration_seconds;
                         }
@@ -3086,8 +3095,12 @@ impl ZaloGuiApp {
                     if let Some(player) = self
                         .video_player
                         .as_mut()
-                        .filter(|player| player.generation == generation)
+                        .filter(|player| player.generation == generation && player.playing)
                     {
+                        if player.started_at.is_none() {
+                            player.status = "Đang phát".into();
+                            player.started_at = Some(std::time::Instant::now());
+                        }
                         if let Some(texture) = player.texture.as_mut() {
                             texture.set(image, TextureOptions::LINEAR);
                         } else {
@@ -3103,9 +3116,13 @@ impl ZaloGuiApp {
                     if let Some(player) = self
                         .video_player
                         .as_mut()
-                        .filter(|player| player.generation == generation)
+                        .filter(|player| player.generation == generation && player.playing)
                     {
-                        player.status = "Đã phát xong".into();
+                        player.status = if player.started_at.is_some() {
+                            "Đã phát xong".into()
+                        } else {
+                            "Video kết thúc trước khi có hình ảnh.".into()
+                        };
                         player.finished = true;
                         player.playing = false;
                         let elapsed = player
@@ -3955,6 +3972,9 @@ impl eframe::App for ZaloGuiApp {
         #[cfg(target_os = "windows")]
         self.app_lock.tick(ctx);
         self.check_events(ctx);
+        self.close_stale_video();
+        #[cfg(target_os = "windows")]
+        if self.app_lock.blocked() { self.stop_open_video(); }
         self.release_saved_history(self.media_hidden);
         if rush::enabled() {
             rush::window_state(self.media_hidden, ctx.input(|i| i.viewport().minimized.unwrap_or(false)));
@@ -4833,6 +4853,7 @@ impl ZaloGuiApp {
     }
 
     fn reset_history_writes(&mut self) {
+        self.stop_open_video();
         self.thread_persist_pending = None;
         self.pending_catch_up = rush::CatchUp::default();
         self.thread_persist_ready = false;

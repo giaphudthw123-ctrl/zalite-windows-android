@@ -6359,6 +6359,58 @@ fn extract_link_info(
         _ => (None, None, None, None, None),
     }
 }
+/// A poster and a playable source are different resources, including on legacy rows.
+pub(crate) fn playable_video_url(url: &str, poster: Option<&str>) -> bool {
+    if !crate::session::is_trusted_zalo_media_url(url) || poster == Some(url) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else { return false; };
+    if parsed.scheme() != "https" || !parsed.username().is_empty()
+        || parsed.password().is_some() || parsed.port().is_some() {
+        return false;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    if path == "/" {
+        return false;
+    }
+    ![".jpg", ".jpeg", ".webp", ".png", ".gif", ".bmp", ".jxl", ".avif", ".html", ".pdf", ".zip"]
+        .iter().any(|ext| path.ends_with(ext))
+}
+
+fn video_content_url(content: &Value, poster: Option<&str>) -> Option<String> {
+    let decoded = content.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let content = decoded.as_ref().unwrap_or(content);
+    let params = content.get("params");
+    let nested = params.and_then(Value::as_str).and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let params = nested.as_ref().or(params);
+    for field in ["videoUrl", "playUrl", "href", "oriUrl", "hdUrl", "normalUrl", "url"] {
+        for obj in [Some(content), params].into_iter().flatten() {
+            if let Some(url) = obj.get(field).and_then(Value::as_str).map(str::trim)
+                .filter(|url| playable_video_url(url, poster)) {
+                return Some(url.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn video_message_url(msg: &ChatMessage) -> Option<String> {
+    use crate::message_model::MessageKind;
+    if !matches!(msg.kind, MessageKind::Video | MessageKind::Unknown | MessageKind::File | MessageKind::Text)
+        || !(msg.kind == MessageKind::Video || msg.link_src.as_deref() == Some("Video Zalo")
+            || (msg.kind == MessageKind::Unknown && msg.text.trim_start().starts_with("[Video]"))) {
+        return None;
+    }
+    let poster = msg.link_thumb.as_deref();
+    let fields = &msg.wire_ref.fields;
+    let content = fields.get("content")
+        .or_else(|| fields.get("message").map(|v| v.get("content").unwrap_or(v)))
+        .or_else(|| fields.get("msg"));
+    content.and_then(|value| video_content_url(value, poster)).or_else(|| {
+        msg.link_url.as_deref().filter(|url| playable_video_url(url, poster)).map(str::to_owned)
+    })
+}
+
 fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
     let msg_type = normalize_msg_type(it);
 
@@ -6377,7 +6429,7 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
     {
         sticker_meta = extract_sticker_info(it);
     }
-    let (link_url, mut link_title, link_desc, mut link_thumb, mut link_src) = raw_content_val
+    let (mut link_url, mut link_title, link_desc, mut link_thumb, mut link_src) = raw_content_val
         .map(extract_link_info)
         .unwrap_or((None, None, None, None, None));
 
@@ -6428,6 +6480,8 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
         }
     } else if is_video_msg && sticker_meta.is_none() {
         link_src = Some("Video Zalo".to_string());
+        link_url = raw_content_val.and_then(|raw| video_content_url(raw, link_thumb.as_deref()))
+            .or_else(|| link_url.filter(|url| playable_video_url(url, link_thumb.as_deref())));
         let resolved_name = resolve_attachment_file_name(
             link_title.as_deref(),
             &content,
@@ -11108,6 +11162,68 @@ mod send_identity_tests {
         let msg_b = parse_chat_message(&raw_file_no_ext).expect("must parse file message");
         assert_eq!(msg_b.link_src.as_deref(), Some("Tập tin Zalo"));
         assert_eq!(msg_b.link_title.as_deref(), Some("De_cuong_mon_hoc.doc"));
+    }
+
+    #[test]
+    fn video_source_survives_store_reload() -> anyhow::Result<()> {
+        let expected = "https://f141-zvc.dlmd.me/mc/object?sig=test&v=2";
+        let poster = "https://test.zdn.vn/poster";
+        let clip = parse_chat_message(&json!({
+            "msgId":"10011","msgType":"chat.video","uidFrom":"fixture","ts":1700000003000_i64,
+            "content":{"href":poster,"thumb":poster,"params":json!({"playUrl":expected,"fileName":"CLIP.MP4"}).to_string()}
+        })).unwrap();
+        let thread = Thread {id:"group_fixture".into(),is_group:true, messages:vec![clip], ..Default::default()};
+        let mut store = crate::store::MessageStore::open(":memory:")?;
+        crate::store::persist_threads(&mut store, std::slice::from_ref(&thread))?;
+        let mut snapshot = startup_thread_snapshot(std::slice::from_ref(&thread));
+        store.hydrate_threads(&mut snapshot, 20)?;
+        merge_thread_into(&mut snapshot[0], thread.clone(), true);
+        let page = store.timeline_page("group_fixture", None, 20)?;
+        assert_eq!(page.len(), 1);
+        for row in [&thread.messages[0], &snapshot[0].messages[0], &page[0]] {
+            assert_eq!(video_message_url(row).as_deref(), Some(expected));
+            assert_eq!(row.link_thumb.as_deref(), Some(poster));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn video_source_rejects_poster_only_and_untrusted_input() {
+        let mut msg = ChatMessage {
+            link_url: Some("https://test.zdn.vn/poster".into()),
+            link_thumb: Some("https://test.zdn.vn/poster".into()),
+            link_src: Some("Video Zalo".into()), ..Default::default()
+        };
+        assert_eq!(video_message_url(&msg), None);
+        for url in ["https://example.invalid/movie.mp4", "https://test.zdn.vn/thumb.JPG?q=2",
+            "https://test.zdn.vn/cover.png#fragment", "https://test.zdn.vn:987/chart"] {
+            msg.link_url = Some(url.into());
+            assert_eq!(video_message_url(&msg), None);
+        }
+        msg.link_url = Some("https://test.zdn.vn/movie.MP4".into());
+        assert!(video_message_url(&msg).is_some());
+        for kind in [crate::message_model::MessageKind::Photo, crate::message_model::MessageKind::Recall,
+            crate::message_model::MessageKind::Delete] {
+            msg.kind = kind;
+            assert_eq!(video_message_url(&msg), None);
+        }
+    }
+
+    #[test]
+    fn parse_chat_video_never_selects_a_poster_as_content() {
+        let poster = "https://test.zdn.vn/cover.jpg";
+        let video = "https://f141-zvc.dlmd.me/mc/fixture?x=1";
+        for content in [
+            json!({"href":poster, "thumb":poster, "videoUrl":video}),
+            json!({"normalUrl":poster, "playUrl":video}),
+            json!({"href":poster, "params":json!({"videoUrl":video}).to_string()}),
+        ] {
+            let msg = parse_chat_message(&json!({"msgId":"111", "msgType":"chat.video", "content":content})).unwrap();
+            assert_eq!(msg.link_url.as_deref(), Some(video));
+        }
+        let msg = parse_chat_message(&json!({"msgId":"112", "msgType":"chat.video", "content":{"thumb":poster}})).unwrap();
+        assert!(msg.link_url.is_none());
+        assert_eq!(msg.link_thumb.as_deref(), Some(poster));
     }
 
     #[test]

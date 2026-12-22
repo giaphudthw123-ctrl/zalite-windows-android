@@ -12,6 +12,8 @@ enum Editor {
 }
 pub(super) struct State {
     client: Client,
+    #[cfg(test)]
+    _fixture: Option<tests::Fixture>,
     view: View,
     sequence: u64,
     pending: bool,
@@ -35,6 +37,8 @@ impl State {
         crate::app_lock::block_notifications(true);
         let mut state = Self {
             client,
+            #[cfg(test)]
+            _fixture: None,
             view: View {
                 phase: Phase::Loading,
                 policy: Policy::default(),
@@ -400,9 +404,16 @@ impl ZaloGuiApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    struct Fixture(std::path::PathBuf);
+    pub(super) struct Fixture(std::path::PathBuf);
+
+    pub(in crate::gui) fn isolated_gate() -> State {
+        let fixture = Fixture::new();
+        let mut state = fixture.state();
+        state._fixture = Some(fixture);
+        state
+    }
     impl Fixture {
         fn new() -> Self {
             let nonce = std::time::SystemTime::now()

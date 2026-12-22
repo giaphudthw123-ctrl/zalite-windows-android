@@ -1,5 +1,129 @@
 use super::*;
 
+/// Cached originals may be left by older builds that accepted arbitrary HTTP 200 bodies.
+fn invalid_video_prefix(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes).trim_start().to_ascii_lowercase();
+    bytes.len() < 8 || bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with(b"\x89PNG")
+        || bytes.starts_with(b"GIF8") || bytes.get(8..12) == Some(b"WEBP")
+        || text.starts_with('<') || text.starts_with('{') || text.starts_with("#extm3u")
+}
+
+/// Probe only a private cache entry. A missing decoder or timeout never invalidates a file.
+async fn cached_video_valid(path: &std::path::Path) -> Result<bool, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await.map_err(|_| "Không đọc được tệp đệm video.")?;
+    let mut prefix = [0u8; 128];
+    let n = file.read(&mut prefix).await.map_err(|_| "Không đọc được tệp đệm video.")?;
+    if invalid_video_prefix(&prefix[..n]) {
+        return Ok(false);
+    }
+    let mut probe = tokio::process::Command::from(crate::video_tools::ffmpeg_command());
+    probe.args(["-nostdin", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-i"])
+        .arg(path).args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=2:2", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).kill_on_drop(true);
+    #[cfg(windows)]
+    probe.creation_flags(0x08000000);
+    let out = tokio::time::timeout(Duration::from_secs(15), probe.output()).await
+        .map_err(|_| "Quá thời gian kiểm tra video.")?
+        .map_err(|_| "Không khởi động được FFmpeg để kiểm tra video.")?;
+    Ok(out.status.success() && out.stdout.len() == 16)
+}
+
+fn video_download_error(error: crate::media_resources::MediaError) -> String {
+    use crate::media_resources::MediaError::*;
+    match error {
+        TooLarge => "Video vượt giới hạn cache 512 MB.",
+        Cancelled => "Đã dừng tải video.",
+        Timeout => "Quá thời gian tải video. Hãy thử lại.",
+        Offline => "Kết nối tải video bị gián đoạn.",
+        NotFound | Http(410) => "Video không còn trên máy chủ hoặc đã hết hạn.",
+        Http(401 | 403) => "Máy chủ từ chối truy cập video. Liên kết có thể đã hết hạn.",
+        Http(300..=399) => "Máy chủ chuyển hướng tải video. ZaLite đã dừng để bảo vệ phiên.",
+        Http(code) => return format!("Máy chủ tải video trả lỗi HTTP {code}."),
+        Io => "Không thể ghi tệp video vào bộ nhớ đệm.",
+        Decoder => "Dữ liệu nhận được không phải video hợp lệ.",
+        AccountMismatch => "Phiên xem video đã thay đổi.",
+    }.to_string()
+}
+
+/// A failed cache probe permits exactly one fresh download. The replacement is atomic.
+async fn ensure_video_cache<F, Fut>(path: &std::path::Path, fetch: F) -> Result<bool, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    if path.is_file() && cached_video_valid(path).await? {
+        return Ok(false);
+    }
+    fetch().await?;
+    if !cached_video_valid(path).await? {
+        return Err("Tệp tải về không chứa khung hình video hợp lệ.".into());
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod video_cache_tests {
+    use super::*;
+    #[tokio::test]
+    async fn video_startup_recovers_bad_cache_once() {
+        let root = std::env::temp_dir().join(format!("zalite-play-{}", std::process::id()));
+        let cache = crate::media_resources::PrivateMediaCache::new(&root, "fixture").unwrap();
+        let key = crate::media_resources::MediaKey {
+            account: "fixture".into(), thread: "two".into(), message: "22".into(),
+            quality: crate::media_resources::MediaQuality::Original,
+        };
+        let path = cache.path_for(&key).unwrap();
+        for bad in [&b""[..], b"<html>error", b"\xff\xd8\xff000000", b"GIF89a0000"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(!cached_video_valid(&path).await.unwrap());
+            let mut downloads = 0;
+            let result = ensure_video_cache(&path, || async {
+                downloads += 1;
+                std::fs::write(&path, bad).unwrap();
+                Ok(())
+            }).await;
+            assert!(result.is_err());
+            assert_eq!(downloads, 1);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        use crate::media_resources::MediaError;
+        assert!(video_download_error(MediaError::Http(302)).contains("chuyển hướng"));
+        assert_ne!(video_download_error(MediaError::NotFound), video_download_error(MediaError::Io));
+    }
+}
+
+/// The worker serializes starts and stops; only the active generation may cancel its job.
+#[derive(Default)]
+struct VideoJob {
+    current: Option<(u64, tokio::task::JoinHandle<()>)>,
+}
+
+impl VideoJob {
+    async fn cancel(&mut self, generation: Option<u64>) -> bool {
+        if generation.is_some_and(|id| !self.current.as_ref().is_some_and(|(active, _)| *active == id)) {
+            return false;
+        }
+        if let Some((id, task)) = self.current.take() {
+            task.abort();
+            let _ = task.await;
+            crate::video_player::stop(id);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn video_lifecycle_stale_stop_cannot_cancel_next_play() {
+    let mut video = VideoJob { current: Some((77, tokio::spawn(std::future::pending()))) };
+    assert!(!video.cancel(Some(76)).await);
+    assert_eq!(video.current.as_ref().map(|entry| entry.0), Some(77));
+    assert!(video.cancel(Some(77)).await);
+    assert!(video.current.is_none());
+}
+
 const STARTUP_CACHE_INTERVAL: Duration = Duration::from_millis(900);
 
 fn extend_push_roster(threads: &mut Vec<Thread>, known: &[(String, String, bool)]) {
@@ -1205,6 +1329,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
 
                 let mut voice_control:Option<(u64,std::sync::mpsc::Sender<bool>,std::sync::Arc<std::sync::atomic::AtomicBool>)>=None;
                 let video_requests = crate::media_resources::RequestGeneration::default();
+                let mut video_job = VideoJob::default();
                 let voice_playback_requests = crate::media_resources::RequestGeneration::default();
                 let mut pending_startup_cache: Option<StartupCacheBatch> = None;
                 loop {
@@ -1234,16 +1359,21 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             start_at_seconds,
                             volume,
                         } => {
+                            if session.lock().await.login.as_ref().is_none_or(|login| login.uin != account) {
+                                let _ = gui_tx.send(GuiEvent::VideoFailed { generation, error: "Phiên xem video đã thay đổi.".into() });
+                                continue;
+                            }
                             video_requests.cancel();
+                            video_job.cancel(None).await;
                             crate::video_player::stop_all();
                             let ticket = video_requests.capture();
                             let requests = video_requests.clone();
                             let session = session.clone();
                             let tx = gui_tx.clone();
                             let ctx = egui_ctx.clone();
-                            tokio::spawn(async move {
+                            let job = tokio::spawn(async move {
                                 let result = async {
-                                    if !crate::session::is_trusted_zalo_media_url(&url) {
+                                    if !crate::chat::playable_video_url(&url, None) {
                                         return Err("Liên kết video không thuộc máy chủ Zalo tin cậy.".to_string());
                                     }
                                     if !crate::video_tools::available() {
@@ -1255,7 +1385,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     )
                                     .map_err(|_| "Không tạo được bộ nhớ đệm video riêng tư.".to_string())?;
                                     let key = crate::media_resources::MediaKey {
-                                        account,
+                                        account: account.clone(),
                                         thread,
                                         message,
                                         quality: crate::media_resources::MediaQuality::Original,
@@ -1263,9 +1393,8 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     let path = cache
                                         .path_for(&key)
                                         .map_err(|_| "Không tạo được đường dẫn cache video.".to_string())?;
-                                    if path.is_file() {
-                                        let _ = cache.touch(&key);
-                                    } else {
+                                    let downloaded = ensure_video_cache(&path, || async {
+                                        requests.check(ticket).map_err(video_download_error)?;
                                         let client = if crate::session::is_trusted_zalo_url(&url) {
                                             session.lock().await.clone().http
                                         } else {
@@ -1288,20 +1417,21 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             },
                                         )
                                         .await
-                                        .map_err(|error| match error {
-                                            crate::media_resources::MediaError::TooLarge => {
-                                                "Video vượt giới hạn cache 512 MB.".to_string()
-                                            }
-                                            crate::media_resources::MediaError::Cancelled => {
-                                                "Đã dừng tải video.".to_string()
-                                            }
-                                            _ => "Không tải được video từ Zalo.".to_string(),
-                                        })?;
+                                        .map_err(video_download_error)?;
+                                        Ok(())
+                                    }).await?;
+                                    if downloaded {
                                         let _ = cache.prune();
+                                    } else {
+                                        let _ = cache.touch(&key);
                                     }
                                     requests
                                         .check(ticket)
                                         .map_err(|_| "Đã dừng tải video.".to_string())?;
+                                    if session.lock().await.login.as_ref().is_none_or(|login| login.uin != account) {
+                                        return Err("Phiên xem video đã thay đổi.".into());
+                                    }
+                                    requests.check(ticket).map_err(video_download_error)?;
                                     crate::video_player::start(
                                         path,
                                         generation,
@@ -1320,10 +1450,12 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     }
                                 }
                             });
+                            video_job.current = Some((generation, job));
                         }
                         WorkerCmd::StopVideo { generation } => {
-                            video_requests.cancel();
-                            crate::video_player::stop(generation);
+                            if video_job.cancel(Some(generation)).await {
+                                video_requests.cancel();
+                            }
                         }
                         WorkerCmd::SetVideoVolume { generation, volume } => {
                             crate::video_player::set_volume(generation, volume);
@@ -1559,6 +1691,8 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             }
                         }
                         WorkerCmd::Logout => {
+                            video_requests.cancel();
+                            video_job.cancel(None).await;
                             StartupCacheBatch::flush(&mut pending_startup_cache).await;
                             if let Some((_,control,cancelled))=voice_control.take(){cancelled.store(true,std::sync::atomic::Ordering::Relaxed);let _=control.send(true);}
                             crate::history_sync::PHONE_SYNC_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1603,6 +1737,8 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             egui_ctx.request_repaint();
                         }
                         WorkerCmd::SwitchAccount { target_uin } => {
+                            video_requests.cancel();
+                            video_job.cancel(None).await;
                             StartupCacheBatch::flush(&mut pending_startup_cache).await;
                             if let Some((_,control,cancelled))=voice_control.take(){cancelled.store(true,std::sync::atomic::Ordering::Relaxed);let _=control.send(true);}
                             crate::history_sync::PHONE_SYNC_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5186,6 +5322,16 @@ async fn download_attachment_with_original_name(
     download_dir: &str,
 ) -> Result<(String, std::path::PathBuf), String> {
     let clean_name = crate::chat::resolve_attachment_file_name(Some(file_name), file_name, url);
+    let public_client;
+    let client = if crate::session::is_trusted_zalo_url(url) {
+        client
+    } else if crate::session::is_trusted_zalo_media_url(url) {
+        public_client = crate::media_resources::credential_free_client()
+            .map_err(|_| "Không chuẩn bị được kết nối tải tệp.")?;
+        &public_client
+    } else {
+        return Err("Nguồn tệp không thuộc máy chủ Zalo tin cậy.".into());
+    };
     let resp = client
         .get(url)
         .send()
